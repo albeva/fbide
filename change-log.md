@@ -1,3 +1,8 @@
+# Changes since 0.5.2
+
+- Updated wxWidgets to 3.4.0.
+- Fixed FBIde hanging when pressing F1 on a keyword with several help topics (e.g. `function`, `sub`, `for`) on Windows.
+
 # Changes since 0.5.1
 
 - Added theme selector (system, dark, light) on systems that support it.
