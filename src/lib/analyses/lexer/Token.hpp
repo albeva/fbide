@@ -100,6 +100,16 @@ enum class KeywordKind {
     Private,
     Public,
     Protected,
+    // Procedure qualifiers — `Const` / `Static` / `Virtual` preceding a Sub /
+    // Function / ... (`Private Const Function Foo.Bar`, `Static Sub Main`).
+    // Transparent to block dispatch like the access modifiers (see
+    // `isTransparentPrefix`). On their own (`Const X = 1`, `Static x As
+    // Integer`) the next word is not a structural keyword, so the line stays a
+    // plain statement. `Abstract` is deliberately absent: abstract methods have
+    // no body, so `Abstract Function` must never open a block.
+    Const,
+    Static,
+    Virtual,
     // Early-exit statements (prevent following block keyword from opening a scope)
     Exit,
     Continue,
@@ -131,6 +141,20 @@ constexpr auto isAccessModifier(const KeywordKind kind) noexcept -> bool {
     return kind == KeywordKind::Private
         || kind == KeywordKind::Public
         || kind == KeywordKind::Protected;
+}
+
+/// True when `kind` is a procedure qualifier (`Const` / `Static` / `Virtual`).
+constexpr auto isProcedureQualifier(const KeywordKind kind) noexcept -> bool {
+    return kind == KeywordKind::Const
+        || kind == KeywordKind::Static
+        || kind == KeywordKind::Virtual;
+}
+
+/// True when `kind` is a transparent statement prefix — an access modifier or
+/// a procedure qualifier. Structural dispatch skips these so the following
+/// keyword decides (`Private Const Function Foo` opens a function block).
+constexpr auto isTransparentPrefix(const KeywordKind kind) noexcept -> bool {
+    return isAccessModifier(kind) || isProcedureQualifier(kind);
 }
 
 /// Classification of symbol operators for formatting.

@@ -27,9 +27,10 @@ auto firstKeyword(const std::vector<Token>& tokens) -> KeywordKind {
     // FB reuses keywords inside other statements (e.g. `Open ... For Input As #f`).
     // Indent dispatch must look only at the first word-like token of the line —
     // not scan past it for a structural keyword somewhere later. Access
-    // modifiers (`Private` / `Public` / `Protected`) are transparent prefixes
-    // of Sub / Function / Type / ... and are skipped so the next word-like
-    // token decides. A non-word-like token at the head of the line means there
+    // modifiers (`Private` / `Public` / `Protected`) and procedure qualifiers
+    // (`Const` / `Static` / `Virtual`) are transparent prefixes of Sub /
+    // Function / Type / ... and are skipped so the next word-like token
+    // decides. A non-word-like token at the head of the line means there
     // is no leading keyword — return None and the dispatch falls through to a
     // plain statement (no indent change).
     for (const auto& t : tokens) {
@@ -45,7 +46,7 @@ auto firstKeyword(const std::vector<Token>& tokens) -> KeywordKind {
         if (!isWordLike(t.kind)) {
             return KeywordKind::None;
         }
-        if (isAccessModifier(t.keywordKind)) {
+        if (isTransparentPrefix(t.keywordKind)) {
             continue;
         }
         return t.keywordKind;
@@ -61,7 +62,7 @@ auto secondStructuralKeyword(const std::vector<Token>& tokens) -> KeywordKind {
         }
         // Access modifiers (`Public Type Foo As Integer`) are transparent —
         // skip so `Type` registers as the first structural keyword.
-        if (isAccessModifier(t.keywordKind)) {
+        if (isTransparentPrefix(t.keywordKind)) {
             continue;
         }
         if (t.keywordKind != KeywordKind::None && t.keywordKind != KeywordKind::Other) {
@@ -99,7 +100,8 @@ auto hasBlockCloserAfterFirst(const std::vector<Token>& tokens) -> bool {
             continue;
         }
         if (!seenFirst) {
-            if (t.keywordKind != KeywordKind::None && t.keywordKind != KeywordKind::Other) {
+            if (t.keywordKind != KeywordKind::None && t.keywordKind != KeywordKind::Other
+                && !isTransparentPrefix(t.keywordKind)) {
                 seenFirst = true;
             }
             continue;

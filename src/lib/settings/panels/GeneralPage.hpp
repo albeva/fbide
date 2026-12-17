@@ -37,6 +37,7 @@ private:
     bool m_codeCompletion;       ///< Symbol / keyword completion at statement start.
     bool m_braceHighlight;       ///< Highlight matching braces.
     bool m_highlightOccurrences; ///< Highlight occurrences of the identifier under the caret.
+    bool m_caretLine;            ///< Highlight the line holding the caret.
     bool m_autoReload;           ///< Auto-reload documents changed outside the editor.
     wxString m_encoding;         ///< Default `TextEncoding` config key (e.g. "UTF-8").
     wxString m_eolMode;          ///< Default `EolMode` config key ("LF" / "CRLF" / "CR").

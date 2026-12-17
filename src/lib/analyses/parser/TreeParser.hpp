@@ -75,6 +75,8 @@ private:
     /// True when the segment collected so far is a single-line `If … Then <stmt>`:
     /// its colons separate statements of the condition and must not split it.
     [[nodiscard]] auto isSingleLineIf() const -> bool;
+    /// True when the current segment is a preprocessor directive line.
+    [[nodiscard]] auto isPreprocessorLine() const -> bool;
 
     ParseOptions m_options; ///< Parse options pinned for this parser.
 
