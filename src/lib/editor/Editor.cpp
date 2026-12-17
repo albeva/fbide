@@ -200,6 +200,7 @@ void Editor::applyEditorSettings() {
         SetViewEOL(false);
         SetIndentationGuides(wxSTC_IV_NONE);
         SetViewWhiteSpace(wxSTC_WS_INVISIBLE);
+        SetCaretLineVisible(false);
         // Prevent horizontal scrollbar flashing on content changes
         SetScrollWidthTracking(false);
         m_changeTracking = false;
@@ -217,6 +218,7 @@ void Editor::applyEditorSettings() {
     SetIndentationGuides(editor.get_or("indentGuide", false) ? wxSTC_IV_LOOKFORWARD : wxSTC_IV_NONE);
     SetEdgeMode(editor.get_or("longLine", false) ? wxSTC_EDGE_LINE : wxSTC_EDGE_NONE);
     SetViewWhiteSpace(editor.get_or("whiteSpace", false) ? wxSTC_WS_VISIBLEALWAYS : wxSTC_WS_INVISIBLE);
+    SetCaretLineVisible(editor.get_or("caretLine", true));
 
     // Line number margin
     SetMarginCount(3);
@@ -334,6 +336,7 @@ void Editor::applyTheme() {
     const auto& sel = theme.getSelection();
     SetSelForeground(true, theme.foreground(sel.foreground));
     SetSelBackground(true, theme.background(sel.background));
+    SetCaretLineBackground(theme.background(theme.getCaretLine().background));
 
     // Brace matching
     applyStyle(wxSTC_STYLE_BRACELIGHT, theme.getBrace(), theme);

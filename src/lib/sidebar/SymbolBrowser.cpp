@@ -26,6 +26,7 @@ struct ApiBucket {
 };
 constexpr ApiBucket kApiBuckets[] = {
     { SymbolKind::Type, &SymbolTable::getTypes, false },
+    { SymbolKind::TypeAlias, &SymbolTable::getTypeAliases, false },
     { SymbolKind::Union, &SymbolTable::getUnions, false },
     { SymbolKind::Enum, &SymbolTable::getEnums, false },
     { SymbolKind::Sub, &SymbolTable::getSubs, true },
@@ -93,6 +94,8 @@ auto SymbolBrowser::kindKeywords(const SymbolKind kind) -> wxString {
         return "macro";
     case SymbolKind::Include:
         return "include";
+    case SymbolKind::TypeAlias:
+        return "alias typedef";
     }
     return {};
 }
@@ -128,6 +131,8 @@ auto SymbolBrowser::localeLabelFor(const SymbolKind kind) const -> wxString {
         return m_ctx.tr("sidebar.symbols.macros");
     case SymbolKind::Include:
         return m_ctx.tr("sidebar.symbols.includes");
+    case SymbolKind::TypeAlias:
+        return m_ctx.tr("sidebar.symbols.aliases");
     }
     return {};
 }
@@ -269,15 +274,32 @@ void SymbolBrowser::appendTypeTree(const wxString& label) {
         return;
     }
 
+    // A synthetic owner (negative line) is a type whose methods are defined
+    // here but which is declared elsewhere — typically in an included `.bi`.
+    // Resolve it against the include closure so it still navigates to its
+    // declaration; only a type declared nowhere stays a group header.
+    const auto tables = sourceTables();
+    const auto findDeclaration = [&tables](const wxString& name) -> std::optional<Entry> {
+        for (std::size_t ti = 1; ti < tables.size(); ti++) { // [0] is this document
+            const auto& imported = tables[ti]->getTypes();
+            for (std::size_t idx = 0; idx < imported.size(); idx++) {
+                if (imported[idx].line >= 0 && imported[idx].name.IsSameAs(name, false)) {
+                    return Entry { .tableIndex = ti, .kind = SymbolKind::Type, .index = idx };
+                }
+            }
+        }
+        return std::nullopt;
+    };
+
     const auto folder = AppendItem(GetRootItem(), label, typeImage, typeImage);
     SetItemBold(folder, true);
     for (const auto& typeNode : kept) {
         const auto& type = types[typeNode.typeIdx];
         const auto node = AppendItem(folder, type.name, typeImage, typeImage);
-        // A declared type navigates to its source line; a synthetic owner
-        // (negative line) is a group header only.
         if (type.line >= 0) {
             m_entries[node.GetID()] = { .tableIndex = 0, .kind = SymbolKind::Type, .index = typeNode.typeIdx };
+        } else if (const auto declared = findDeclaration(type.name)) {
+            m_entries[node.GetID()] = *declared;
         }
         for (const auto& member : typeNode.members) {
             const auto image = static_cast<int>(member.kind);
@@ -444,6 +466,7 @@ SymbolBrowser::SymbolBrowser(Context& ctx, wxWindow* parent)
         SymbolKind::Enum,
         SymbolKind::Macro,
         SymbolKind::Include,
+        SymbolKind::TypeAlias,
     };
     const auto& art = m_ctx.getUIManager().getArtProvider();
     const auto sample = art.getBitmap(SymbolKind::Sub);
@@ -525,6 +548,7 @@ void SymbolBrowser::rebuild() {
         clearTree();
         appendIncludes(m_ctx.tr("sidebar.symbols.includes"), m_currentTable->getIncludes());
         appendTypeTree(m_ctx.tr("sidebar.symbols.types"));
+        appendBucket(SymbolKind::TypeAlias, m_ctx.tr("sidebar.symbols.aliases"), &SymbolTable::getTypeAliases);
         appendBucket(SymbolKind::Sub, m_ctx.tr("sidebar.symbols.subs"), &SymbolTable::getSubs);
         appendBucket(SymbolKind::Function, m_ctx.tr("sidebar.symbols.functions"), &SymbolTable::getFunctions);
         appendBucket(SymbolKind::Operator, m_ctx.tr("sidebar.symbols.operators"), &SymbolTable::getOperators);
@@ -624,6 +648,9 @@ void SymbolBrowser::dispatch(const Entry& entry) {
         break;
     case SymbolKind::Type:
         gotoSymbol(table->getTypes(), entry.index);
+        break;
+    case SymbolKind::TypeAlias:
+        gotoSymbol(table->getTypeAliases(), entry.index);
         break;
     case SymbolKind::Union:
         gotoSymbol(table->getUnions(), entry.index);

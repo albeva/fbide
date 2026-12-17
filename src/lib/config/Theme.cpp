@@ -287,6 +287,7 @@ void Theme::load(const wxString& themePath, const bool reset) {
     // a real colour rather than an empty swatch.
     seedChangesPaletteDefaults();
     seedWordHighlightDefault();
+    seedCaretLineDefault();
 
     // Qualified to disambiguate from the `reset` bool parameter.
     this->reset();
@@ -310,6 +311,7 @@ void Theme::loadDefaults() {
     };
     seedChangesPaletteDefaults();
     seedWordHighlightDefault();
+    seedCaretLineDefault();
     derivePpEntriesFromBase();
     reset();
 }
@@ -354,6 +356,19 @@ void Theme::seedWordHighlightDefault() {
     }
     if (!m_wordHighlight.background.IsOk()) {
         m_wordHighlight.background = blendColour(def.background, def.foreground, 0.20);
+    }
+}
+
+void Theme::seedCaretLineDefault() {
+    // Background of the line holding the caret. Only the background is used;
+    // text keeps its syntax colours. Kept fainter than the occurrence
+    // highlight so a highlighted identifier stays visible on the caret line.
+    const auto& def = m_categories[+ThemeCategory::Default].colors;
+    if (!def.foreground.IsOk() || !def.background.IsOk()) {
+        return; // no base to derive from
+    }
+    if (!m_caretLine.background.IsOk()) {
+        m_caretLine.background = blendColour(def.background, def.foreground, 0.07);
     }
 }
 
@@ -503,6 +518,8 @@ void Theme::loadV4(const wxString& themePath) {
         m_categories[static_cast<std::size_t>(+pp)] = {};
     }
     derivePpEntriesFromBase();
+    // ... nor a current-line colour.
+    seedCaretLineDefault();
 
     reset();
 }

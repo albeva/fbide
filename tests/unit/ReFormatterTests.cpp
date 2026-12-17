@@ -308,6 +308,70 @@ TEST_F(ReFormatterTests, PrivateSubOpensBlock) {
         "End Sub\n");
 }
 
+// Procedure qualifiers (Const/Static/Virtual) are transparent prefixes too,
+// alone or after an access modifier (#139).
+TEST_F(ReFormatterTests, QualifiedProcedureOpensBlock) {
+    EXPECT_EQ(format(
+                  "Private Const Function Foo.GetX() As Integer\n"
+                  "Return 1\n"
+                  "End Function\n"
+              ),
+        "Private Const Function Foo.GetX() As Integer\n"
+        "    Return 1\n"
+        "End Function\n");
+    EXPECT_EQ(format(
+                  "Private Virtual Function Foo.Draw() As Integer\n"
+                  "Return 1\n"
+                  "End Function\n"
+              ),
+        "Private Virtual Function Foo.Draw() As Integer\n"
+        "    Return 1\n"
+        "End Function\n");
+    EXPECT_EQ(format(
+                  "Static Sub Main()\n"
+                  "Print 1\n"
+                  "End Sub\n"
+              ),
+        "Static Sub Main()\n"
+        "    Print 1\n"
+        "End Sub\n");
+}
+
+TEST_F(ReFormatterTests, QualifierAloneStaysStatement) {
+    // Without a following procedure keyword the qualifier starts a plain
+    // declaration statement.
+    EXPECT_EQ(format(
+                  "Const X = 1\n"
+                  "Static y As Integer\n"
+                  "Print X\n"
+              ),
+        "Const X = 1\n"
+        "Static y As Integer\n"
+        "Print X\n");
+}
+
+TEST_F(ReFormatterTests, AbstractMethodDeclarationDoesNotOpenBlock) {
+    EXPECT_EQ(format(
+                  "Type Shape Extends Object\n"
+                  "Declare Abstract Function Area() As Double\n"
+                  "Declare Const Virtual Function Name() As String\n"
+                  "End Type\n"
+              ),
+        "Type Shape Extends Object\n"
+        "    Declare Abstract Function Area() As Double\n"
+        "    Declare Const Virtual Function Name() As String\n"
+        "End Type\n");
+}
+
+// A colon inside a preprocessor directive belongs to the directive — it is
+// not a statement separator (#139).
+TEST_F(ReFormatterTests, DefineKeepsColon) {
+    EXPECT_EQ(format("#define MAX(a, b) ((a) > (b)) ? (a) : (b)\n"),
+        "#define MAX(a, b) ((a) > (b)) ? (a) : (b)\n");
+    EXPECT_EQ(format("#define TWO Print 1 : Print 2\n"),
+        "#define TWO Print 1 : Print 2\n");
+}
+
 TEST_F(ReFormatterTests, PublicTypeOpensBlock) {
     EXPECT_EQ(format(
                   "Public Type Foo\n"
@@ -827,26 +891,24 @@ TEST_F(ReFormatterTests, AlignPPIsIdempotent) {
     // Align PP pads between `#` and the directive. Re-formatting its own
     // output must give the same text: same padding, same structure, and the
     // object-like macro keeps its space before `(`.
-    const char* source =
-        "sub Main\n"
-        "#define LEFT1 (sprite1.x)\n"
-        "do\n"
-        "#if defined(__FB_WIN32__)\n"
-        "loop until x>3\n"
-        "#else\n"
-        "loop until x>4\n"
-        "#endif\n"
-        "end sub\n";
-    const char* expected =
-        "sub Main\n"
-        "#   define LEFT1 (sprite1.x)\n"
-        "    do\n"
-        "#       if defined(__FB_WIN32__)\n"
-        "            loop until x > 3\n"
-        "#       else\n"
-        "            loop until x > 4\n"
-        "#       endif\n"
-        "end sub\n";
+    const char* source = "sub Main\n"
+                         "#define LEFT1 (sprite1.x)\n"
+                         "do\n"
+                         "#if defined(__FB_WIN32__)\n"
+                         "loop until x>3\n"
+                         "#else\n"
+                         "loop until x>4\n"
+                         "#endif\n"
+                         "end sub\n";
+    const char* expected = "sub Main\n"
+                           "#   define LEFT1 (sprite1.x)\n"
+                           "    do\n"
+                           "#       if defined(__FB_WIN32__)\n"
+                           "            loop until x > 3\n"
+                           "#       else\n"
+                           "            loop until x > 4\n"
+                           "#       endif\n"
+                           "end sub\n";
     const auto first = format(source, true);
     EXPECT_EQ(first, expected);
     EXPECT_EQ(format(first.c_str(), true), expected);

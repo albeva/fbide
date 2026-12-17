@@ -721,19 +721,29 @@ TEST_F(SymbolTableTests, ExplicitEnumMembersNotCaptured) {
 }
 
 TEST_F(SymbolTableTests, TypeAliasIsCaptured) {
-    // `Type NAME As <target>` is a typedef — captured as a typename for
-    // completion. (The UDT `Type ... End Type` form is captured separately.)
+    // `Type NAME As <target>` is a typedef — captured as its own kind, not as a
+    // UDT (#139), but still completes as a typename. (The UDT `Type ... End
+    // Type` form is captured separately.)
     const auto table = extract(
         "Type AliasName As Integer\n"
         "Type PFunc As Function(ByVal x As Integer) As Integer\n"
+        "Public Type PubAlias As Double\n"
     );
-    ASSERT_EQ(table.getTypes().size(), 2U);
-    EXPECT_EQ(table.getTypes()[0].name, "AliasName");
-    EXPECT_EQ(table.getTypes()[1].name, "PFunc");
+    EXPECT_TRUE(table.getTypes().empty());
+    ASSERT_EQ(table.getTypeAliases().size(), 3U);
+    EXPECT_EQ(table.getTypeAliases()[0].name, "AliasName");
+    EXPECT_EQ(table.getTypeAliases()[0].kind, SymbolKind::TypeAlias);
+    EXPECT_EQ(table.getTypeAliases()[1].name, "PFunc");
+    EXPECT_EQ(table.getTypeAliases()[2].name, "PubAlias");
+
+    std::vector<wxString> out;
+    table.globalSymbolCompletions(out);
+    EXPECT_NE(std::ranges::find(out, wxString("AliasName")), out.end());
 
     // Malformed `Type As <type>` (no name) must not capture the `As` keyword.
     const auto bad = extract("Type As Integer\n");
     EXPECT_TRUE(bad.getTypes().empty());
+    EXPECT_TRUE(bad.getTypeAliases().empty());
 }
 
 TEST_F(SymbolTableTests, ControlFlowBlocksIgnored) {

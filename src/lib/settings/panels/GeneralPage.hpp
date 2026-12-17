@@ -30,34 +30,35 @@ private:
         return getContext().getConfigManager().locale().get_or(path, "");
     }
 
-    // Left column
-    bool m_autoIndent;        ///< Auto-indent on Enter.
-    bool m_transformKeywords; ///< Master on/off for the per-group case transform.
-    bool m_indentGuide;       ///< Show indent guides.
-    bool m_showWhiteSpaces;   ///< Visualise whitespace characters.
-    bool m_showLineEndings;   ///< Visualise line-ending characters.
-    bool m_braceHighlight;    ///< Highlight matching braces.
-    bool m_highlightOccurrences; ///< Highlight occurrences of the identifier under the caret.
+    // Editor settings, left column: editing and saving
+    bool m_syntaxHighlight;      ///< Enable syntax highlighting.
+    bool m_transformKeywords;    ///< Master on/off for the per-group case transform.
+    bool m_autoIndent;           ///< Auto-indent on Enter.
     bool m_codeCompletion;       ///< Symbol / keyword completion at statement start.
+    bool m_braceHighlight;       ///< Highlight matching braces.
+    bool m_highlightOccurrences; ///< Highlight occurrences of the identifier under the caret.
+    bool m_caretLine;            ///< Highlight the line holding the caret.
+    bool m_autoReload;           ///< Auto-reload documents changed outside the editor.
+    wxString m_encoding;         ///< Default `TextEncoding` config key (e.g. "UTF-8").
+    wxString m_eolMode;          ///< Default `EolMode` config key ("LF" / "CRLF" / "CR").
 
-    // Right column
-    bool m_syntaxHighlight;          ///< Enable syntax highlighting.
-    bool m_showLineNumbers;          ///< Show line-number margin.
-    bool m_showRightMargin;          ///< Show right margin guide line.
-    bool m_foldMargin;               ///< Show fold margin.
-    bool m_changeTracking;           ///< Show change-tracking (since-save) margin.
-    bool m_autoReload;               ///< Auto-reload documents changed outside the editor.
+    // Editor settings, right column: display
+    bool m_showLineNumbers; ///< Show line-number margin.
+    bool m_foldMargin;      ///< Show fold margin.
+    bool m_changeTracking;  ///< Show change-tracking (since-save) margin.
+    bool m_indentGuide;     ///< Show indent guides.
+    bool m_showWhiteSpaces; ///< Visualise whitespace characters.
+    bool m_showLineEndings; ///< Visualise line-ending characters.
+    bool m_showRightMargin; ///< Show right margin guide line.
+    int m_edgeColumn;       ///< Right margin column.
+    int m_tabSize;          ///< Tab width in columns.
+
+    // FBIde settings
+    wxString m_appearance;           ///< `appearance=` config value: system / dark / light (empty = platform default).
+    wxString m_language;             ///< Selected locale identifier (filename stem).
     bool m_splashScreen;             ///< Show splash screen on startup.
-    bool m_configurationInStatusBar; ///< Compiler-config selector lives in the status bar (true) or toolbar (false).
     bool m_checkUpdatesOnLoad;       ///< Check GitHub for a newer release on startup.
-
-    // Bottom row
-    int m_edgeColumn;    ///< Right margin column.
-    int m_tabSize;       ///< Tab width in columns.
-    wxString m_encoding; ///< Default `TextEncoding` config key (e.g. "UTF-8").
-    wxString m_eolMode;  ///< Default `EolMode` config key ("LF" / "CRLF" / "CR").
-    wxString m_language; ///< Selected locale identifier (filename stem).
-    wxString m_appearance; ///< `appearance=` config value: system / dark / light (empty = platform default).
+    bool m_configurationInStatusBar; ///< Compiler-config selector lives in the status bar (true) or toolbar (false).
 };
 
 } // namespace fbide

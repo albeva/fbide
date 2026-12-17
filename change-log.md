@@ -1,7 +1,14 @@
 # Changes since 0.5.2
 
+- Added current line highlight, with an option in General settings and a "Current line" colour in themes; existing themes get a matching default (#139).
+- Added a "Type aliases" group to the symbol browser for `Type NAME As ...` declarations, which were listed as types before (#139).
 - Updated wxWidgets to 3.4.0.
+- Changed the General settings tab layout: editor options are grouped by editing and display, and application options (splash screen, update check, status bar) moved to the FBIde section.
 - Fixed FBIde hanging when pressing F1 on a keyword with several help topics (e.g. `function`, `sub`, `for`) on Windows.
+- Fixed formatter and auto-indent not indenting the body of a `Const`, `Static` or `Virtual` sub/function (#139).
+- Fixed the formatter splitting `#define` lines at a `:` (e.g. `#define MAX(a, b) (a) > (b) ? (a) : (b)`) (#139).
+- Fixed `Select Case` blocks not folding as a whole when `Case` lines are at the same indent as `Select` (#139).
+- Fixed the symbol browser not opening types declared in an included file (#139).
 
 # Changes since 0.5.1
 
