@@ -144,7 +144,11 @@ void TreeParser::processLine() {
         // segment so the original inline layout survives.
         // A single-line `If c Then a : b` is the exception: both statements
         // belong to the condition, so the colon stays inside the segment.
-        if (tkn.operatorKind == OperatorKind::Colon && m_options.reFormat && !isSingleLineIf()) {
+        // A preprocessor line is never split either: a colon in a directive
+        // belongs to it (`#define MAX(a, b) (a) > (b) ? (a) : (b)`, or a
+        // multi-statement macro body `#define X a : b`).
+        if (tkn.operatorKind == OperatorKind::Colon && m_options.reFormat && !isSingleLineIf()
+            && !isPreprocessorLine()) {
             // `Public:` / `Private:` / `Protected:` inside a Type body are
             // visibility labels, not a statement separator — the colon belongs
             // to the label and must survive the split.
@@ -301,7 +305,7 @@ void TreeParser::dispatch() {
             // Access modifiers (`Public Type Foo As Integer`) are transparent —
             // skip so `Type` registers as the first structural keyword and the
             // following `As` registers as the second.
-            if (isAccessModifier(tkn.keywordKind)) {
+            if (isTransparentPrefix(tkn.keywordKind)) {
                 continue;
             }
             if (tkn.keywordKind != KeywordKind::None && tkn.keywordKind != KeywordKind::Other) {
@@ -384,13 +388,25 @@ auto TreeParser::isSingleLineIf() const -> bool {
     return false;
 }
 
+auto TreeParser::isPreprocessorLine() const -> bool {
+    for (const auto& tkn : m_segment) {
+        if (tkn.kind == TokenKind::Whitespace || tkn.kind == TokenKind::Newline
+            || tkn.kind == TokenKind::Comment || tkn.kind == TokenKind::CommentBlock) {
+            continue;
+        }
+        return tkn.kind == TokenKind::Preprocessor;
+    }
+    return false;
+}
+
 auto TreeParser::firstKeyword() const -> KeywordKind {
     // FB reuses keywords inside other statements (e.g. `Open ... For Input As #f`).
     // Block dispatch must look only at the first word-like token of the line —
     // not scan past it for a structural keyword somewhere later. Access
-    // modifiers (`Private` / `Public` / `Protected`) are transparent prefixes
-    // of Sub / Function / Type / ... and are skipped so the next word-like
-    // token decides. A non-word-like token at the head of the line means there
+    // modifiers (`Private` / `Public` / `Protected`) and procedure qualifiers
+    // (`Const` / `Static` / `Virtual`) are transparent prefixes of Sub /
+    // Function / Type / ... and are skipped so the next word-like token
+    // decides. A non-word-like token at the head of the line means there
     // is no leading keyword — return None and the dispatch falls through to a
     // plain statement.
     for (const auto& tkn : m_segment) {
@@ -401,7 +417,7 @@ auto TreeParser::firstKeyword() const -> KeywordKind {
         if (!isWordLike(tkn.kind)) {
             return KeywordKind::None;
         }
-        if (isAccessModifier(tkn.keywordKind)) {
+        if (isTransparentPrefix(tkn.keywordKind)) {
             continue;
         }
         return tkn.keywordKind;
@@ -455,7 +471,8 @@ auto TreeParser::hasBlockCloserAfterFirst() const -> bool {
             continue;
         }
         if (!seenFirstStructural) {
-            if (tkn.keywordKind != KeywordKind::None && tkn.keywordKind != KeywordKind::Other) {
+            if (tkn.keywordKind != KeywordKind::None && tkn.keywordKind != KeywordKind::Other
+                && !isTransparentPrefix(tkn.keywordKind)) {
                 seenFirstStructural = true;
             }
             continue;

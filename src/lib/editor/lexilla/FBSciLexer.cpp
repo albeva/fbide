@@ -940,6 +940,40 @@ auto lineIndent(Lexilla::LexAccessor& styler, const Sci_Position line) -> int {
     return -1; // ran to end of document with no content
 }
 
+// True when the first word of `line` is the `Case` keyword (any letter case).
+// Comment-covered lines never get here (handled before plain folding), and a
+// `'` / `Rem` comment can't start with the word `case`, so text alone decides.
+auto lineStartsWithCase(Lexilla::LexAccessor& styler, const Sci_Position line) -> bool {
+    Sci_Position pos = styler.LineStart(line);
+    const Sci_Position end = styler.LineStart(line + 1);
+    while (pos < end && (styler.SafeGetCharAt(pos) == ' ' || styler.SafeGetCharAt(pos) == '\t')) {
+        pos++;
+    }
+    static constexpr std::string_view kCase = "case";
+    for (const char expected : kCase) {
+        if (pos >= end || std::tolower(static_cast<unsigned char>(styler.SafeGetCharAt(pos))) != expected) {
+            return false;
+        }
+        pos++;
+    }
+    const auto next = static_cast<unsigned char>(styler.SafeGetCharAt(pos));
+    return std::isalnum(next) == 0 && next != '_';
+}
+
+// Indentation used for fold levels. `Case` lines count one column deeper than
+// they are written: formatted code keeps `Case` at its `Select`'s indent, so
+// without this the `Select` line never becomes a fold header and the block
+// can't be folded as a whole — only its individual cases. The extra column
+// makes `Select` a header over its cases, each `Case` still a header over its
+// deeper body, and `End Select` (at the `Select` indent) closes the fold.
+auto foldIndent(Lexilla::LexAccessor& styler, const Sci_Position line) -> int {
+    const int indent = lineIndent(styler, line);
+    if (indent < 0 || !lineStartsWithCase(styler, line)) {
+        return indent;
+    }
+    return std::min(indent + 1, kMaxFoldIndent);
+}
+
 // `/'` nesting depth at the end of `line`, read back from the per-line state
 // the lexer already persisted (LineState::commentNestLevel) — no re-lexing.
 auto commentNestAtEnd(const Lexilla::LexAccessor& styler, const Sci_Position line) -> int {
@@ -1116,7 +1150,7 @@ void SCI_METHOD FBSciLexer::Fold(
         }
 
         // --- Plain indentation folding -------------------------------------
-        const int indent = lineIndent(styler, line);
+        const int indent = foldIndent(styler, line);
         if (indent < 0) {
             // Mark the start of a blank run if we aren't already in one.
             // Level resolution is deferred to the next code line via

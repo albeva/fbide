@@ -165,7 +165,7 @@ private:
     std::vector<wxString> m_filterWords;                               ///< Active filter words (lowercased); empty = no filter.
     /// Memoized localized kind labels, indexed by `SymbolKind`. Filled once
     /// in the constructor (the locale is fixed for a session).
-    std::array<wxString, static_cast<std::size_t>(SymbolKind::Include) + 1> m_kindLabels;
+    std::array<wxString, static_cast<std::size_t>(SymbolKind::TypeAlias) + 1> m_kindLabels;
 
     /// Tree id → entry payload. Rebuilt in `rebuild`, cleared in `clearTree`.
     /// `wxTreeItemId::Type` is the underlying void* the control hands out.

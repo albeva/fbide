@@ -102,6 +102,7 @@ GeneralPage::GeneralPage(Context& ctx, wxWindow* parent)
     m_showLineEndings = editor.get_or("displayEOL", false);
     m_braceHighlight = editor.get_or("braceHighlight", true);
     m_highlightOccurrences = editor.get_or("highlightOccurrences", true);
+    m_caretLine = editor.get_or("caretLine", true);
     m_codeCompletion = editor.get_or("codeCompletion", true);
     m_syntaxHighlight = editor.get_or("syntaxHighlight", true);
     m_showLineNumbers = editor.get_or("lineNumbers", true);
@@ -143,6 +144,7 @@ void GeneralPage::create() {
             checkBox(m_codeCompletion, tr("dialogs.settings.general.codeCompletion"));
             checkBox(m_braceHighlight, tr("dialogs.settings.general.braceHighlight"));
             checkBox(m_highlightOccurrences, tr("dialogs.settings.general.highlightOccurrences"));
+            checkBox(m_caretLine, tr("dialogs.settings.general.caretLine"));
             checkBox(m_autoReload, tr("dialogs.settings.general.autoReload"));
             alignLabels({
                 choiceRow(tr("dialogs.settings.general.encoding"), [&] {
@@ -255,6 +257,7 @@ void GeneralPage::apply() {
     editor["displayEOL"] = m_showLineEndings;
     editor["braceHighlight"] = m_braceHighlight;
     editor["highlightOccurrences"] = m_highlightOccurrences;
+    editor["caretLine"] = m_caretLine;
     editor["codeCompletion"] = m_codeCompletion;
     editor["syntaxHighlight"] = m_syntaxHighlight;
     editor["lineNumbers"] = m_showLineNumbers;

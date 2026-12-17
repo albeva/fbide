@@ -441,7 +441,8 @@ auto Renderer::isDefinition(const BlockNode& block) -> bool {
     }
     // Check the first structural keyword in the opener
     for (const auto& tkn : block.opener->tokens) {
-        if (tkn.keywordKind == KeywordKind::None || tkn.keywordKind == KeywordKind::Other) {
+        if (tkn.keywordKind == KeywordKind::None || tkn.keywordKind == KeywordKind::Other
+            || isTransparentPrefix(tkn.keywordKind)) {
             continue;
         }
         switch (tkn.keywordKind) {

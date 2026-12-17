@@ -144,7 +144,7 @@ auto findFirstKeyword(const std::vector<Token>& tokens) -> FirstKeyword {
         if (tkn.kind == TokenKind::Whitespace || tkn.kind == TokenKind::Newline) {
             continue;
         }
-        if (isAccessModifier(tkn.keywordKind)) {
+        if (isTransparentPrefix(tkn.keywordKind)) {
             continue;
         }
         if (tkn.keywordKind != KeywordKind::None && tkn.keywordKind != KeywordKind::Other) {
@@ -558,7 +558,7 @@ auto openerKeywordToken(const BlockNode& block) -> const Token* {
         return nullptr;
     }
     for (const auto& tok : block.opener->tokens) {
-        if (tok.keywordKind == KeywordKind::None || isAccessModifier(tok.keywordKind)) {
+        if (tok.keywordKind == KeywordKind::None || isTransparentPrefix(tok.keywordKind)) {
             continue;
         }
         return &tok;
@@ -1222,6 +1222,7 @@ void SymbolTable::globalSymbolCompletions(std::vector<wxString>& out) const {
         }
     };
     addAll(m_types);
+    addAll(m_typeAliases);
     addAll(m_unions);
     addAll(m_enums);
     addAll(m_macros);
@@ -1313,7 +1314,7 @@ auto SymbolTable::findSymbol(const wxString& name, const bool preferDeclaration,
     const auto scan = [&consider](const SymbolTable& table, const bool own) {
         for (const auto* vec : { &table.m_subs, &table.m_functions, &table.m_constructors,
                  &table.m_destructors, &table.m_operators, &table.m_properties, &table.m_types,
-                 &table.m_unions, &table.m_enums, &table.m_macros, &table.m_enumMembers }) {
+                 &table.m_typeAliases, &table.m_unions, &table.m_enums, &table.m_macros, &table.m_enumMembers }) {
             for (const auto& sym : *vec) {
                 consider(sym, table.m_sourcePath, own);
             }
@@ -1403,12 +1404,13 @@ void SymbolTable::walkNodes(std::span<const Node> nodes) {
             } else if (first.kind == KeywordKind::Type) {
                 // A single-line `Type NAME As <target>` is a type alias (typedef);
                 // the UDT form (`Type ... End Type`) is a block handled by
-                // walkBlock. Capture the alias name so it completes as a typename.
+                // walkBlock. Captured as its own kind (it has no fields or members,
+                // so it is not a UDT) yet still completes as a typename.
                 // Require an identifier after `Type` so malformed `Type As ...`
                 // (no name) doesn't capture the `As` keyword as a bogus type.
                 if (const Token* name = findWordlikeAfter(stmt->tokens, first.index + 1);
                     name != nullptr && name->kind == TokenKind::Identifier) {
-                    emit(SymbolKind::Type, stmt->tokens, first.index);
+                    emit(SymbolKind::TypeAlias, stmt->tokens, first.index);
                 }
             }
         }
@@ -1592,6 +1594,9 @@ void SymbolTable::emit(
     case SymbolKind::Type:
         m_types.push_back(std::move(sym));
         break;
+    case SymbolKind::TypeAlias:
+        m_typeAliases.push_back(std::move(sym));
+        break;
     case SymbolKind::Union:
         m_unions.push_back(std::move(sym));
         break;
@@ -1615,6 +1620,7 @@ void SymbolTable::computeHash() {
     hash = hashVector(hash, SymbolKind::Operator, m_operators);
     hash = hashVector(hash, SymbolKind::Property, m_properties);
     hash = hashVector(hash, SymbolKind::Type, m_types);
+    hash = hashVector(hash, SymbolKind::TypeAlias, m_typeAliases);
     hash = hashVector(hash, SymbolKind::Union, m_unions);
     hash = hashVector(hash, SymbolKind::Enum, m_enums);
     hash = hashVector(hash, SymbolKind::Enum, m_enumMembers);

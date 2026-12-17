@@ -27,6 +27,7 @@ namespace XPM {
 #include "icons/run.xpm"
 #include "icons/save.xpm"
 #include "icons/saveall.xpm"
+#include "icons/sym_alias.xpm"
 #include "icons/sym_constructor.xpm"
 #include "icons/sym_destructor.xpm"
 #include "icons/sym_enum.xpm"

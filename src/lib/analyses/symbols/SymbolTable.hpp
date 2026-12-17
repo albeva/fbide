@@ -26,6 +26,7 @@ enum class SymbolKind : std::uint8_t {
     Enum,        ///< `Enum` declaration.
     Macro,       ///< `#macro` definition.
     Include,     ///< `#include` directive.
+    TypeAlias,   ///< `Type NAME As <target>` alias (typedef).
 };
 
 /// One captured declaration. `line` is 0-based and refers to the opener
@@ -167,6 +168,8 @@ public:
     [[nodiscard]] auto getProperties() const -> const std::vector<Symbol>& { return m_properties; }
     /// `Type` declarations in source order.
     [[nodiscard]] auto getTypes() const -> const std::vector<Symbol>& { return m_types; }
+    /// `Type NAME As <target>` aliases in source order.
+    [[nodiscard]] auto getTypeAliases() const -> const std::vector<Symbol>& { return m_typeAliases; }
     /// `Union` declarations in source order.
     [[nodiscard]] auto getUnions() const -> const std::vector<Symbol>& { return m_unions; }
     /// `Enum` declarations in source order.
@@ -262,6 +265,7 @@ private:
     std::vector<Symbol> m_operators;                                  ///< `Operator` definitions.
     std::vector<Symbol> m_properties;                                 ///< `Property` definitions.
     std::vector<Symbol> m_types;                                      ///< `Type` declarations.
+    std::vector<Symbol> m_typeAliases;                                ///< `Type NAME As <target>` aliases.
     std::vector<Symbol> m_unions;                                     ///< `Union` declarations.
     std::vector<Symbol> m_enums;                                      ///< `Enum` declarations.
     std::vector<Symbol> m_enumMembers;                                ///< Enumerators of non-explicit enums (imported into scope).

@@ -19,6 +19,7 @@ namespace fbide {
     _( LineNumber,    lineNumber,    Colors    )  \
     _( Selection,     selection,     Colors    )  \
     _( WordHighlight, wordHighlight, Colors    )  \
+    _( CaretLine,     caretLine,     Colors    )  \
     _( FoldMargin,    foldMargin,    Colors    )  \
     _( Brace,         brace,         Entry     )  \
     _( BadBrace,      badBrace,      Entry     )
@@ -175,6 +176,10 @@ private:
     /// theme carries no `[wordhighlight]` section: foreground = the default
     /// foreground, background = a subtle foreground-over-background blend.
     void seedWordHighlightDefault();
+    /// Derive a default current-line background when the loaded theme
+    /// carries no `[caretLine]` section: a faint foreground-over-background
+    /// blend, so existing custom themes get a fitting highlight.
+    void seedCaretLineDefault();
     /// Invalidate the cached runtime font.
     void reset();
     /// Build the runtime wxFont, substituting the system monospace face

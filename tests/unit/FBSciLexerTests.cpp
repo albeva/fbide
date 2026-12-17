@@ -801,6 +801,34 @@ TEST_F(FBSciLexerTests, FoldWorkedExample) {
     );
 }
 
+// `Case` lines fold one column deeper than written, so a `Select` whose cases
+// sit at its own indent still folds as a whole (#139).
+TEST_F(FBSciLexerTests, FoldSelectWithUnindentedCases) {
+    EXPECT_EQ(
+        fold("select case x\ncase 1\n    print 1\ncase else\n    print 2\nend select\n"),
+        "0H|1H|4|1H|4|0"
+    );
+}
+
+TEST_F(FBSciLexerTests, FoldSelectWithIndentedCases) {
+    EXPECT_EQ(
+        fold("select case x\n    case 1\n        print 1\nend select\n"),
+        "0H|5H|8|0"
+    );
+}
+
+TEST_F(FBSciLexerTests, FoldSingleLineCasesAreNotHeaders) {
+    EXPECT_EQ(
+        fold("select case x\nCASE 1: print 1\ncase 2: print 2\nend select\n"),
+        "0H|1|1|0"
+    );
+}
+
+TEST_F(FBSciLexerTests, FoldCaseWordPrefixIsNotCase) {
+    // An identifier merely starting with "case" is not the keyword.
+    EXPECT_EQ(fold("cases = 1\ncase_x = 2\n"), "0|0");
+}
+
 TEST_F(FBSciLexerTests, FoldIndentedRunWithoutOpenerDoesNotFold) {
     // Indented lines with no opener above them are not foldable — no header.
     // The leading blank inherits the body's indent via look-ahead.
