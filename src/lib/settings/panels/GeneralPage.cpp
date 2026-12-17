@@ -34,6 +34,22 @@ auto eolModeChoices() -> wxArrayString {
     return names;
 }
 
+/// Give stacked "label: dropdown" rows the width of their widest label so
+/// the dropdowns start at the same x. Null entries (hidden rows) are skipped.
+void alignLabels(const std::initializer_list<wxStaticText*> labels) {
+    int width = 0;
+    for (const auto* label : labels) {
+        if (label != nullptr) {
+            width = std::max(width, label->GetBestSize().x);
+        }
+    }
+    for (auto* label : labels) {
+        if (label != nullptr) {
+            label->SetMinSize(wxSize(width, -1));
+        }
+    }
+}
+
 /// One entry in the language dropdown: the file we persist back to
 /// config (`locales/<file>`) plus the human-readable display name we
 /// pull from the file's `name=` header (falling back to the filename
@@ -105,21 +121,36 @@ GeneralPage::GeneralPage(Context& ctx, wxWindow* parent)
 }
 
 void GeneralPage::create() {
+    // A "label: dropdown" row. Returns the label so stacked rows can be
+    // given a common label width (see alignLabels) and their dropdowns
+    // line up.
+    const auto choiceRow = [&](const wxString& labelText, const auto& addChoice) {
+        Unowned<wxStaticText> label;
+        hbox({ .alignment = SmartBoxSizer::Alignment::Center, .margin = false }, [&] {
+            label = text(labelText, { .expand = false });
+            addChoice()->SetMinSize(wxSize(160, -1));
+        });
+        return label;
+    };
+
+    // Editor settings. Left column: how text is edited and saved. Right
+    // column: what the editor displays. Both end with their value controls.
     hbox(tr("dialogs.settings.general.editorSettings"), { .margin = false }, [&] {
         vbox({ .proportion = 1, .margin = false }, [&] {
             checkBox(m_syntaxHighlight, tr("dialogs.settings.general.syntaxHighlight"));
-            checkBox(m_autoIndent, tr("dialogs.settings.general.autoIndent"));
             checkBox(m_transformKeywords, tr("dialogs.settings.general.transformKeywords"));
-            checkBox(m_indentGuide, tr("dialogs.settings.general.indentGuides"));
-            checkBox(m_showWhiteSpaces, tr("dialogs.settings.general.whitespace"));
-            checkBox(m_showLineEndings, tr("dialogs.settings.general.lineEndings"));
+            checkBox(m_autoIndent, tr("dialogs.settings.general.autoIndent"));
+            checkBox(m_codeCompletion, tr("dialogs.settings.general.codeCompletion"));
             checkBox(m_braceHighlight, tr("dialogs.settings.general.braceHighlight"));
             checkBox(m_highlightOccurrences, tr("dialogs.settings.general.highlightOccurrences"));
-            checkBox(m_codeCompletion, tr("dialogs.settings.general.codeCompletion"));
-            spinCtrl(m_edgeColumn, tr("dialogs.settings.general.rightMarginWidth"), 1, 200, {});
-            hbox({ .alignment = SmartBoxSizer::Alignment::Center, .margin = false }, [&] {
-                text(tr("dialogs.settings.general.encoding"), { .expand = false });
-                choice(m_encoding, encodingChoices(), { .expand = false })->SetMinSize(wxSize(160, -1));
+            checkBox(m_autoReload, tr("dialogs.settings.general.autoReload"));
+            alignLabels({
+                choiceRow(tr("dialogs.settings.general.encoding"), [&] {
+                    return choice(m_encoding, encodingChoices(), { .expand = false });
+                }),
+                choiceRow(tr("dialogs.settings.general.eolMode"), [&] {
+                    return choice(m_eolMode, eolModeChoices(), { .expand = false });
+                }),
             });
         });
 
@@ -127,29 +158,23 @@ void GeneralPage::create() {
 
         vbox({ .proportion = 1, .margin = false }, [&] {
             checkBox(m_showLineNumbers, tr("dialogs.settings.general.lineNumbers"));
-            checkBox(m_showRightMargin, tr("dialogs.settings.general.rightMargin"));
             checkBox(m_foldMargin, tr("dialogs.settings.general.foldMargin"));
             checkBox(m_changeTracking, tr("dialogs.settings.general.changeTracking"));
-            checkBox(m_autoReload, tr("dialogs.settings.general.autoReload"));
-            checkBox(m_splashScreen, tr("dialogs.settings.general.splashScreen"));
-            checkBox(m_configurationInStatusBar, tr("dialogs.settings.general.configurationInStatusBar"));
-            checkBox(m_checkUpdatesOnLoad, tr("dialogs.settings.general.checkUpdatesOnLoad"));
+            checkBox(m_indentGuide, tr("dialogs.settings.general.indentGuides"));
+            checkBox(m_showWhiteSpaces, tr("dialogs.settings.general.whitespace"));
+            checkBox(m_showLineEndings, tr("dialogs.settings.general.lineEndings"));
+            checkBox(m_showRightMargin, tr("dialogs.settings.general.rightMargin"));
+            spinCtrl(m_edgeColumn, tr("dialogs.settings.general.rightMarginWidth"), 1, 200, {});
             spinCtrl(m_tabSize, tr("dialogs.settings.general.tabSize"), 1, 16, {});
-            hbox({ .alignment = SmartBoxSizer::Alignment::Center, .margin = false }, [&] {
-                text(tr("dialogs.settings.general.eolMode"), { .expand = false });
-                choice(m_eolMode, eolModeChoices(), { .expand = false })->SetMinSize(wxSize(160, -1));
-            });
         });
     });
 
-    // FBIde settings: theme (light/dark) and language, laid out in the same
-    // two equal-weight columns as the editor settings above so the columns
-    // line up. Theme is hidden where wxWidgets can't switch it (e.g. Windows
-    // before 10 1903); Language then takes the first column.
+    // FBIde settings. Left column: theme (light/dark) and language. Right
+    // column: application behaviour. Theme is hidden where wxWidgets can't
+    // switch it (e.g. Windows before 10 1903).
     const bool showTheme = isAppearanceSupported();
     const auto themeRow = [&] {
-        hbox({ .alignment = SmartBoxSizer::Alignment::Center, .margin = false }, [&] {
-            text(tr("dialogs.settings.general.appearance"), { .expand = false });
+        return choiceRow(tr("dialogs.settings.general.appearance"), [&] {
             static constexpr std::array kOptions { wxApp::Appearance::System, wxApp::Appearance::Dark, wxApp::Appearance::Light };
             wxArrayString names;
             names.Add(tr("dialogs.settings.general.appearanceSystem"));
@@ -159,7 +184,6 @@ void GeneralPage::create() {
             // An unset value shows as System.
             const auto current = parseAppearance(m_appearance).value_or(wxApp::Appearance::System);
             const auto ctrl = choice(names, { .expand = false });
-            ctrl->SetMinSize(wxSize(160, -1));
             ctrl->SetSelection(static_cast<int>(std::ranges::find(kOptions, current) - kOptions.begin()));
             ctrl->Bind(wxEVT_CHOICE, [this](const wxCommandEvent& evt) {
                 const auto idx = evt.GetSelection();
@@ -167,14 +191,14 @@ void GeneralPage::create() {
                     m_appearance = appearanceConfigKey(kOptions[static_cast<std::size_t>(idx)]);
                 }
             });
+            return ctrl;
         });
     };
     const auto languageRow = [&] {
         // The dropdown shows each locale's `name=` header (falling back to
         // the filename) sorted alphabetically; `m_language` keeps storing
         // the filename so the on-disk config shape doesn't change.
-        hbox({ .alignment = SmartBoxSizer::Alignment::Center, .margin = false }, [&] {
-            text(tr("dialogs.settings.general.language"), { .expand = false });
+        return choiceRow(tr("dialogs.settings.general.language"), [&] {
             const auto languages = loadLanguageOptions(getContext());
 
             wxArrayString displayNames;
@@ -187,7 +211,6 @@ void GeneralPage::create() {
             }
 
             const auto ctrl = choice(displayNames, { .expand = false });
-            ctrl->SetMinSize(wxSize(160, -1));
             if (selected != wxNOT_FOUND) {
                 ctrl->SetSelection(selected);
             } else if (!displayNames.IsEmpty()) {
@@ -199,28 +222,22 @@ void GeneralPage::create() {
                     m_language = languages[static_cast<std::size_t>(idx)].fileName;
                 }
             });
+            return ctrl;
         });
     };
 
     hbox(tr("dialogs.settings.general.ideSettings"), { .margin = false }, [&] {
         vbox({ .proportion = 1, .margin = false }, [&] {
-            if (showTheme) {
-                themeRow();
-            } else {
-                languageRow();
-            }
+            const Unowned<wxStaticText> themeLabel = showTheme ? themeRow() : nullptr;
+            alignLabels({ themeLabel, languageRow() });
         });
 
         separator();
 
         vbox({ .proportion = 1, .margin = false }, [&] {
-            if (showTheme) {
-                languageRow();
-            } else {
-                // wx treats a sizer with no shown items as hidden and would
-                // collapse this column; a spacer keeps it at its share.
-                spacer(0);
-            }
+            checkBox(m_splashScreen, tr("dialogs.settings.general.splashScreen"));
+            checkBox(m_checkUpdatesOnLoad, tr("dialogs.settings.general.checkUpdatesOnLoad"));
+            checkBox(m_configurationInStatusBar, tr("dialogs.settings.general.configurationInStatusBar"));
         });
     });
 

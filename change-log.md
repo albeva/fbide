@@ -1,6 +1,7 @@
 # Changes since 0.5.2
 
 - Updated wxWidgets to 3.4.0.
+- Changed the General settings tab layout: editor options are grouped by editing and display, and application options (splash screen, update check, status bar) moved to the FBIde section.
 - Fixed FBIde hanging when pressing F1 on a keyword with several help topics (e.g. `function`, `sub`, `for`) on Windows.
 
 # Changes since 0.5.1
