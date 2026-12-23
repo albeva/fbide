@@ -1,0 +1,13 @@
+texts
+ 19The|fox|quick|brown fox
+THE QUICK BROWN FOXthe quick brown fox
+ 5 13 0 18
+ 1:The 3
+ 2:quick 5
+ 3:brown 5
+last:fox 3 1.5 true
+[x][x][x][   ][----]
+Hi6567 3.25 16 42
+say "hello"	tab\            column         5
+-1-1 0
+fox

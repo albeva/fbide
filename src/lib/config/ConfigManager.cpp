@@ -5,6 +5,7 @@
 // https://github.com/albeva/fbide
 //
 #include "ConfigManager.hpp"
+#include "utils/ConsoleOutput.hpp"
 #include "utils/PathConversions.hpp"
 using namespace fbide;
 namespace fs = std::filesystem;
@@ -32,11 +33,18 @@ void dismissSplash() {
     wxYield();
 }
 
+/// Set by `ConfigManager::reportFatalErrorsOnConsole`.
+bool fatalErrorsOnConsole = false;
+
 /// Show a fatal-error dialog in plain English and terminate. Used for
 /// missing files we cannot meaningfully run without (config / layout /
 /// locale) — locale strings aren't available at this point, so the
 /// message is hard-coded.
 [[noreturn]] void fatalAndExit(const wxString& message) {
+    if (fatalErrorsOnConsole) {
+        ConsoleOutput::writeError(message);
+        std::exit(1);
+    }
     dismissSplash();
     wxMessageBox(message, "FBIde - fatal error", wxOK | wxICON_ERROR);
     std::exit(1);
@@ -468,6 +476,10 @@ ConfigManager::ConfigManager(
         wxLogWarning("No 'theme' entry found in config '%s' — using built-in default", toWxString(entry.strategy.basePath()));
         m_theme.loadDefaults();
     }
+}
+
+void ConfigManager::reportFatalErrorsOnConsole() {
+    fatalErrorsOnConsole = true;
 }
 
 void ConfigManager::setCategoryPath(const Category category, const wxString& path) {

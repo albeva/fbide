@@ -1,0 +1,40 @@
+ 1 0
+ 2 0 1 1
+ 1[one 1-2.5     columntrue]
+ 2[ 1             2            x]
+ 3[]
+ 4[open line]
+ 5[1,"te"xt, more",-0.456,true,10000000000,""]
+ 6[1,"end"]
+ 7[appended]
+[]-1
+ 1[end]false 0[]
+ 0[]|
+[first value ][quoted, value]
+ 12 5
+ 6 7
+[open][rest]
+[mid"dle"][ 0]
+ 0 0
+-4 2.5
+ 255true
+false
+true
+false
+[0][7]
+[] 0
+[] 0
+[x] 0
+[y] 0
+[] 0
+[last  ]-1
+[]-1
+[]-1
+ 0 0
+-1
+c             c2|dd2
+ 1
+ 0 0
+ 0 239 187 191text
+text
+ 3 1

@@ -1,0 +1,57 @@
+' Binary files: Get, Put, Seek
+Dim n As Integer = 258, d As Double = 1.5, b As Boolean = True, s As String = "text"
+Print Open("a.bin" For Binary As #1); Lof(1); Seek(1); Loc(1); Eof(1)
+Put #1, , n
+Put #1, , d
+Put #1, , b
+Put #1, , s
+Put #1, , "more"
+Print Lof(1); Seek(1); Loc(1); Eof(1)
+
+Dim n2 As Integer, d2 As Double, b2 As Boolean, s2 As String = Space(4)
+Seek #1, 1
+Get #1, , n2
+Get #1, , d2
+Get #1, , b2
+Get #1, , s2
+Print n2; d2; b2; s2; Seek(1)
+Get #1, 9, d2
+Print d2; Seek(1)
+Dim got As Integer
+Get #1, 24, s2, , got
+Print Left(s2, 2); Len(s2); 0 + Asc(s2, 3); got; Eof(1)
+Get #1, , n2, , got
+Print n2; got; Eof(1)
+Print Get(#1, 1, s2); 0 + Asc(s2); 0 + Asc(s2, 2)
+
+Dim list(2) As Integer = {1, 2, 3}, copy(1 To 3) As Integer, flags(1) As Boolean = {False, True}
+Put #1, 1, list()
+Put #1, , flags()
+Print Seek(1)
+Get #1, 1, copy()
+Print copy(1); copy(3); LBound(copy)
+Get #1, 17, copy(1)
+Print copy(1)
+flags(1) = False
+Get #1, 25, flags()
+Print flags(0); flags(1)
+Close #1
+
+Open "a.bin" For Binary Access Read As #1
+Print Put(#1, , "x"); Lof(1); Get(#1, 1, n2); n2
+Seek #1, 100
+Print Seek(1); Eof(1)
+Close
+Print Open("b.bin" For Binary Access Read As #1); Open("a.bin" For Binary Access Write As #1); Lof(1)
+Close
+Open "b.bin" For Binary Access Read Write As #1
+Put #1, 5, "x"
+Put #1, 2, "abc"
+Seek #1, 1
+s = Input(9, #1)
+Print Len(s); 0 + Asc(s); 0 + Asc(s, 2); 0 + Asc(s, 5)
+Print #1, "line"
+Seek #1, 6
+Line Input #1, s
+Print s
+Close #1

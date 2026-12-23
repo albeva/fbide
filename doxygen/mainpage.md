@@ -18,6 +18,7 @@ the high-level shape, then dive into the subsystem you care about.
 - @subpage editor — Editor surface: themes, transforms, folding, hotspots.
 - @subpage compiler — Compile/Run/QuickRun lifecycle, error nav, fbc probe.
 - @subpage format — Lexer to Tree to Renderer formatter pipeline.
+- @subpage scripting — Script language, bytecode machine, providing names.
 - @subpage settings — SettingsDialog tabs + ConfigManager hot-reload chain.
 - @subpage theming — Theme schema, .fbt/.ini, ThemeCategory dispatch.
 - @subpage ui — UIManager / SideBarManager / freeze locks.

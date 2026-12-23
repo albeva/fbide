@@ -91,6 +91,11 @@ private:
         bool formatApplyCase = false;  ///< `--apply-case`.
         bool formatHtml = false;       ///< `--html`.
         std::optional<TextEncoding> formatEncoding; ///< `--encoding <name>`; nullopt → detect.
+        // `script <file>` subcommand — `scriptRequested` set → run + exit.
+        bool scriptRequested = false;  ///< `script` subcommand seen.
+        bool scriptCheck = false;      ///< `--check`.
+        wxString scriptFile;           ///< Script to run.
+        wxArrayString scriptArguments; ///< Everything after the file.
         std::optional<wxString> ignoredEncoding;    ///< `--encoding` given without `format` (logged, ignored).
         int waitForPid = 0;            ///< `--wait-for-pid <pid>` (0 = no wait).
         bool newWindow = false;        ///< `--new-window`.

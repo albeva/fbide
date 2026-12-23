@@ -72,6 +72,35 @@ target_sources(fbide_lib
     markdown/MarkdownLayout.cpp
     markdown/MarkdownRenderer.cpp
     markdown/MarkdownView.cpp
+    script/Ast.cpp
+    script/Bytecode.cpp
+    script/BytecodeFile.cpp
+    script/Checker.cpp
+    script/Environment.cpp
+    script/Generator.cpp
+    script/Lexer.cpp
+    script/Machine.cpp
+    script/Operators.cpp
+    script/Parser.cpp
+    script/ParserFiles.cpp
+    script/Script.cpp
+    script/ScriptCommand.cpp
+    script/Token.cpp
+    script/Value.cpp
+    script/library/CoreLibrary.cpp
+    script/library/DirSearch.cpp
+    script/library/FileLibrary.cpp
+    script/library/FileStatements.cpp
+    script/library/Files.cpp
+    script/library/FolderGuard.cpp
+    script/library/Glob.cpp
+    script/library/Numbers.cpp
+    script/library/Process.cpp
+    script/library/ProcessLibrary.cpp
+    script/library/ProcessPosix.cpp
+    script/library/ProcessWindows.cpp
+    script/library/ScriptFile.cpp
+    script/library/System.cpp
     settings/SettingsDialog.cpp
     settings/panels/CompilerPage.cpp
     settings/panels/GeneralPage.cpp
@@ -173,6 +202,34 @@ target_sources(fbide_lib
     markdown/MarkdownLayout.hpp
     markdown/MarkdownRenderer.hpp
     markdown/MarkdownView.hpp
+    script/Ast.hpp
+    script/Bytecode.hpp
+    script/BytecodeFile.hpp
+    script/Bytes.hpp
+    script/Checker.hpp
+    script/Diagnostic.hpp
+    script/Environment.hpp
+    script/Generator.hpp
+    script/HostTypes.hpp
+    script/Lexer.hpp
+    script/Machine.hpp
+    script/Operators.hpp
+    script/Parser.hpp
+    script/Paths.hpp
+    script/Script.hpp
+    script/ScriptCommand.hpp
+    script/Token.hpp
+    script/Value.hpp
+    script/library/DirSearch.hpp
+    script/library/FileStatements.hpp
+    script/library/Files.hpp
+    script/library/FolderGuard.hpp
+    script/library/Glob.hpp
+    script/library/Library.hpp
+    script/library/Numbers.hpp
+    script/library/Process.hpp
+    script/library/ScriptFile.hpp
+    script/library/System.hpp
     settings/SettingsDialog.hpp
     settings/panels/CompilerPage.hpp
     settings/panels/GeneralPage.hpp

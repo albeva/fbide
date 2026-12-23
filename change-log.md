@@ -1,5 +1,6 @@
 # Changes since 0.5.2
 
+- Added `fbide script <file>`, which runs scripts in a small FreeBASIC-like language, for example to copy files or run tools before a release. See `docs/scripting.md`.
 - Added current line highlight, with an option in General settings and a "Current line" colour in themes; existing themes get a matching default (#139).
 - Added a "Type aliases" group to the symbol browser for `Type NAME As ...` declarations, which were listed as types before (#139).
 - Updated wxWidgets to 3.4.0.

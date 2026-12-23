@@ -51,6 +51,21 @@ add_executable(tests
     unit/ValueDiffTests.cpp
     unit/ValueMergeTests.cpp
     unit/VersionTests.cpp
+    unit/script/ScriptBytecodeTests.cpp
+    unit/script/ScriptCheckerTests.cpp
+    unit/script/ScriptCommandTests.cpp
+    unit/script/ScriptEnvironmentTests.cpp
+    unit/script/ScriptFileLibraryTests.cpp
+    unit/script/ScriptFileStatementTests.cpp
+    unit/script/ScriptLexerTests.cpp
+    unit/script/ScriptLibraryTests.cpp
+    unit/script/ScriptParserTests.cpp
+    unit/script/ScriptPathTests.cpp
+    unit/script/ScriptProcessTests.cpp
+    unit/script/ScriptRunTests.cpp
+    unit/script/ScriptSampleTests.cpp
+    unit/script/ScriptSaveTests.cpp
+    unit/script/ScriptValueTests.cpp
 )
 
 target_compile_definitions(tests PRIVATE

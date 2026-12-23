@@ -1,0 +1,14 @@
+' Programs: Shell, Open Pipe, SetEnviron
+Print Shell("exit 3"); Shell("exit 0")
+Shell "echo hello"
+Print Exec("no-such-program", ""); Chain("no-such-program")
+Dim s As String
+Print Open Pipe("echo from a pipe" For Input As #1);
+Line Input #1, s
+Print "["; s; "]"; Eof(1); Close(1)
+Open Pipe "sort" For Output As #2
+Print #2, "b"
+Print #2, "a"
+Close #2
+Print SetEnviron("FBIDE_TEST=value"); Environ("FBIDE_TEST"); SetEnviron("wrong")
+Print SetEnviron("FBIDE_TEST="); "["; Environ("FBIDE_TEST"); "]"

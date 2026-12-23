@@ -1,0 +1,168 @@
+# Spec Delta
+
+## Purpose
+
+Defines how an application, the host, runs scripts: the context of functions, constants, variables and data that it provides to them, and how checking, output, errors, cancelling and limits work.
+
+## ADDED Requirements
+
+### Requirement: The host provides the context of a script
+The host SHALL define what a script can use besides the language itself: functions, constants, variables, and arrays as data. A name that neither the script nor the host defines is an error before the script runs. Nothing is available that the host didn't provide.
+
+#### Scenario: Function of the host
+- **WHEN** the host provides a function `Greeting` that takes a `String` and returns a `String`, and a script runs `Print Greeting("Ann")`
+- **THEN** the host's function is called with `Ann`, and its result is printed
+
+#### Scenario: Name that isn't provided
+- **WHEN** the host doesn't provide `FileCopy` and a script uses it
+- **THEN** the script is refused, and the message names `FileCopy`
+
+### Requirement: What the host provides is typed
+Everything that the host provides SHALL have types of the script language, and uses of it are checked before the script runs, like those of the script's own names. This includes the number and types of arguments, and default values. A function can change arguments passed by reference, also arrays. It can't return an array. Records stay inside a script.
+
+#### Scenario: Wrong type for a host function
+- **WHEN** the host provides `Greeting(who As String)` and a script contains `Greeting(5)`
+- **THEN** the script is refused at that argument, and nothing runs
+
+#### Scenario: Default value
+- **WHEN** the host provides `Define(symbol As String, value As String = "")` and a script runs `Define "DEBUG"`
+- **THEN** the host's function gets `DEBUG` and an empty string
+
+#### Scenario: Array from the host
+- **WHEN** the host provides the variable `Project.Files`, an array of three strings
+- **THEN** a script can use `UBound(Project.Files)` and `Project.Files(0)`
+
+#### Scenario: Array filled by the host
+- **WHEN** a script passes an array to a function of the host that fills it with three strings
+- **THEN** the array has these three elements, and keeps its lower bound
+
+### Requirement: Host functions can be overloaded
+The host SHALL be able to provide several functions with the same name that differ in the number or types of their parameters. An exact match wins over one that needs a conversion. A call that fits several equally well is an error.
+
+#### Scenario: Optional first argument
+- **WHEN** a script runs `Print InStr("hello", "l"); InStr(4, "hello", "l")`
+- **THEN** it prints ` 3 4`
+
+### Requirement: Constants and variables of the host
+The host SHALL be able to provide constants, whose value is known when the script is checked, and variables, which are read from the host each time the script uses them. A variable can be read-only. Assigning to a constant or a read-only variable is an error before the script runs.
+
+#### Scenario: Variable that changes
+- **WHEN** the host changes the value behind a variable while the script runs
+- **THEN** the script sees the new value at its next use
+
+#### Scenario: Writing to the host
+- **WHEN** the host provides a writable variable and the script assigns to it
+- **THEN** the host receives the new value
+
+#### Scenario: Read-only variable
+- **WHEN** a script assigns to a read-only variable of the host
+- **THEN** it is refused, and nothing runs
+
+### Requirement: Names in groups
+The host SHALL be able to put names in a group, which a script uses as `Group.Name`. Groups have one level and belong to the host; scripts can't define them.
+
+#### Scenario: Value in a group
+- **WHEN** the host provides the constant `App.Version`
+- **THEN** a script can use `App.Version`, and `Version` alone is an unknown name
+
+#### Scenario: Unknown name in a group
+- **WHEN** a script uses `App.Nothing`
+- **THEN** it is refused, and the message names both the group and `Nothing`
+
+### Requirement: Names of a script win over names of the host
+A variable, constant or procedure of a script SHALL hide a host name or group with the same name. So a script keeps working when a later version of the host provides more names.
+
+#### Scenario: Variable named like a host function
+- **WHEN** the host provides a function `FileName` and a script runs `Dim fileName As String = "a"`
+- **THEN** `fileName` is the script's variable in that scope
+
+### Requirement: Errors from the host
+A host function SHALL be able to fail with a message. The script then stops at the call, with that message and the position. An unexpected error inside a host function also stops the script, and never ends the application.
+
+#### Scenario: Failing function
+- **WHEN** a host function called in line 12 fails with `no such target`
+- **THEN** the script stops, and the error has line 12 and the text `no such target`
+
+### Requirement: An ignored failure stops the script
+The host SHALL be able to mark the result of a function as a status, an `Integer` where 0 means success. When a script calls such a function as a statement and the status is a failure, the script stops with the reason. When the script uses the result, it continues. A status can also be a number that isn't a failure, such as the exit code of a program.
+
+#### Scenario: Ignored result
+- **WHEN** a script runs `FileCopy "missing.txt", "b.txt"`
+- **THEN** it stops with an error that names the files and the reason
+
+#### Scenario: Used result
+- **WHEN** a script runs `If FileCopy("missing.txt", "b.txt") <> 0 Then Print "skipped"`
+- **THEN** it prints `skipped` and continues
+
+### Requirement: A script is checked before it runs
+The whole script SHALL be checked before any of it runs. All errors are reported together, in the order of the source, each with line, column, a message, and a stable code that doesn't depend on the text. A script with errors doesn't run at all.
+
+#### Scenario: Error at the end
+- **WHEN** the first line of a script deletes a file and its last line has a type error
+- **THEN** the error is reported, and the file isn't deleted
+
+#### Scenario: Several errors
+- **WHEN** lines 3 and 9 of a script each have an error
+- **THEN** both are reported
+
+### Requirement: A checked script can be saved and loaded
+A host SHALL be able to save a checked script as bytes, and to load it later without checking the source again. The loaded script behaves like the original, also in its error messages. The bytes don't depend on the platform. Loading SHALL refuse with a reason when the source, what the environment provides, or the version differs from when the script was saved, or when the bytes are damaged.
+
+#### Scenario: Loading
+- **WHEN** a script is saved, loaded with the same source and an equal environment, and run
+- **THEN** its output, exit code and errors, with their positions, are those of the original
+
+#### Scenario: Changed source
+- **WHEN** a saved script is loaded with a source that differs in one character
+- **THEN** it is refused because of the source
+
+#### Scenario: Changed constant of the host
+- **WHEN** a script that prints the constant `App.Version` is saved, and loaded with an environment where it has another value
+- **THEN** it is refused because of the environment
+
+#### Scenario: Damaged file
+- **WHEN** any byte of a saved script is changed, or its end is missing
+- **THEN** it is refused, and the host keeps running
+
+### Requirement: Errors while running
+An error while a script runs SHALL stop it, with a message, line and column, and the procedures that were active with their line. This covers an index outside the bounds, integer division by zero, errors from the host, and exceeded limits.
+
+#### Scenario: Error in a procedure
+- **WHEN** line 5 in `Sub Pack`, called from line 20, divides an integer by zero
+- **THEN** the error names line 5, `Pack`, and line 20
+
+### Requirement: Output goes to the host
+Text that a script prints SHALL go to the host in the order in which it is printed, while the script runs. The engine itself writes nothing to the console or to files.
+
+#### Scenario: Output before an error
+- **WHEN** a script prints `a` and then stops with an error
+- **THEN** the host has received `a`, and the error separately
+
+### Requirement: The host can cancel a script
+The host SHALL be able to cancel a running script from another thread. The script stops soon, also in an endless loop, and the result says that it was cancelled. Host functions that take long can see that the script was cancelled.
+
+#### Scenario: Endless loop
+- **WHEN** a script runs `Do : Loop` and the host cancels it
+- **THEN** the script stops within 100 ms and is reported as cancelled, not as failed
+
+### Requirement: Limits protect the host
+A script SHALL NOT be able to crash the host with deep recursion or nesting, on any thread. A script can have at least 5,000 nested calls. Calls, expressions, blocks or records nested beyond the limits are reported as an error of the script.
+
+#### Scenario: Endless recursion
+- **WHEN** a script calls a procedure that always calls itself
+- **THEN** the script stops with an error about too many nested calls, and the host keeps running
+
+#### Scenario: Extreme nesting
+- **WHEN** a script contains an expression with 100,000 opening parentheses
+- **THEN** the script is refused, and the host keeps running
+
+### Requirement: Runs are independent
+Running a script SHALL NOT affect other runs, except through what the host provides. A checked script can run several times, each time with fresh variables. Each run has its own current folder, environment variables and open files; those of the application never change.
+
+#### Scenario: Second run
+- **WHEN** a script increments a variable declared with `Dim Shared n As Integer`, prints it, and runs twice
+- **THEN** it prints ` 1` both times
+
+#### Scenario: Changing the folder
+- **WHEN** a script runs `ChDir "sub"` and then reads `a.txt`
+- **THEN** it reads `sub/a.txt`, and the current folder of the application is unchanged

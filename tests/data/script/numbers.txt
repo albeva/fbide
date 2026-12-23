@@ -1,0 +1,38 @@
+' Numbers, operators and Print, as in FreeBASIC
+Print "numbers"
+Const kStep = 3
+Dim total As Integer, share As Double
+For i As Integer = 0 To 20 Step kStep
+    total += i * i
+    share += i / 4
+    Print i; total, share
+Next
+Print total \ 7; total Mod 7; -total \ 7; -total Mod 7; total / 7
+Print 2 ^ 10; 2 ^ -1; -2 ^ 2; 1e10; 1.5e-3; 123456789.125; 0.1 + 0.2
+Print 5 And 3; 5 Or 3; 5 Xor 3; Not 5; 1 Shl 40; -256 Shr 4; 5 Eqv 3; 5 Imp 3
+Print 1 < 2; 2 < 1; 1 = 1.0; "a" < "b"; True And False; Not True
+Print CInt(2.5); CInt(3.5); CInt(-2.5); Int(-1.5); Fix(-1.5); Abs(-7); Sgn(-0.5)
+Print Hex(48879); " "; Oct(8); " "; Bin(10); " "; Hex(255, 4)
+Dim n As Integer = 7
+n -= 10 : Print n;
+n *= -4 : Print n;
+n \= 5 : Print n;
+n ^= 3 : Print n;
+n /= 3 : Print n
+Dim b As Boolean = n > 2
+Print b; n > 2; IIf(b, "yes", "no"); IIf(n = 2, 1, 2.5)
+Do
+    n += 5
+    If n Mod 2 = 0 Then Continue Do
+    If n > 40 Then Exit Do
+    Print n;
+Loop While n < 100
+Print
+Do Until n <= 0 : n -= 13 : Loop
+Print n
+Select Case n
+Case Is < -10 : Print "low"
+Case -10 To -1 : Print "between"
+Case 0, 1, 2 : Print "small"
+Case Else : Print "other"
+End Select

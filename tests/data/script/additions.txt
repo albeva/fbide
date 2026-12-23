@@ -1,0 +1,29 @@
+' Functions that FreeBASIC doesn't have: Split, Join, Replace and others
+Type Asset
+    source As String
+    tags(Any) As String
+End Type
+
+Sub Load(list As String, assets() As Asset)
+    Dim parts() As String, fields() As String
+    ReDim assets(Split(list, ";", parts()) - 1)
+    For i As Integer = 0 To UBound(parts)
+        Dim count As Integer = Split(parts(i), "=", fields())
+        assets(i).source = fields(0)
+        If count > 1 Then Split fields(1), ",", assets(i).tags()
+    Next
+End Sub
+
+Dim assets() As Asset
+Load "a.png=image,small;b.txt;c.png=image", assets()
+For i As Integer = 0 To UBound(assets)
+    Print assets(i).source; UBound(assets(i).tags) + 1; " "; Join(assets(i).tags(), "+")
+Next
+Print Replace("a-b-c", "-", "/"); Contains("abc", "b"); StartsWith("abc", "b"); EndsWith("abc", "c")
+
+' Every array can change its size
+Dim fixed(2) As Integer = {1, 2, 3}
+Erase fixed
+Print UBound(fixed);
+ReDim fixed(1)
+Print UBound(fixed)

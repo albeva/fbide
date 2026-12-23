@@ -1,0 +1,260 @@
+# Design
+
+## Context
+
+See proposal.md for the motivation. What shapes the approach:
+
+- `StyleLexer` classifies words with the user's keyword settings (`lexer::setFbKeywords`), and `ProgramTree` keeps a statement as a flat list of tokens. Both are right for the editor, and neither can be the front end of a language.
+- `wxExecute` works only on the main thread, and starting a process synchronously there has caused hangs (#127). Scripts start processes, so the engine must be able to run on another thread, and can't use `wxExecute`.
+- macOS builds target 11.0, and Linux CI uses GCC 13. That rules out `std::stop_token`, `std::to_chars` for `double`, and explicit object parameters.
+- `fbide format` shows how a headless command is built: `App::parseCli`, a command class, `std::exit` before any window exists.
+- `App` and `Context` can't be constructed in unit tests.
+
+## Goals / Non-Goals
+
+**Goals:**
+- An engine that knows nothing about FBIde, and is testable without `App`, `Context` or a window.
+- One way to provide names to a script, used by the library, the command line, and later projects.
+- Adding a host function takes one statement, and its script signature can't differ from its C++ signature.
+
+**Non-Goals:**
+- Speed as such. Scripts spend their time on files. No optimizer beyond calculating constants, and no machine code.
+- A sandbox. A script with the file library can do what the user can do. Whether to run a script is the host's decision.
+- Addons for FBIde: scripts that stay loaded, handle events, or are distributed compiled. The bytecode is meant to allow this later, see D7.
+
+## Decisions
+
+### D1: Module and pipeline
+
+`src/lib/script/`, namespace `fbide::script`:
+
+| File | Content |
+|---|---|
+| `Diagnostic.hpp` | `Position`, `ErrorCode`, `Diagnostic` |
+| `Lexer`, `Token.hpp` | source to a `std::vector<Token>` |
+| `Ast.hpp`, `Parser` | tokens to a tree |
+| `Value` | `Type`, `Value`, `Array`, `Record`, numbers to text and back |
+| `Operators` | what operators do with types and values, conversions |
+| `Environment`, `HostTypes.hpp` | what the host provides, and how C++ functions become functions of a script |
+| `Checker` | names, types and conversions, written into the tree |
+| `Bytecode`, `Generator` | instructions, and the translation of the checked tree to them |
+| `Machine` | executes bytecode |
+| `BytecodeFile`, `Bytes.hpp` | bytecode to bytes and back |
+| `Script` | the interface for hosts: compile, run, save and load |
+| `library/CoreLibrary`, `library/FileLibrary`, `library/ProcessLibrary` | the standard library |
+| `library/Files`, `library/ScriptFile`, `library/FileStatements` | open files, and what the file statements do |
+| `library/DirSearch`, `library/Glob`, `library/FolderGuard`, `library/System`, `library/Process` | parts of the library that don't know the engine, or only `Call` |
+| `ScriptCommand` | `fbide script` |
+
+```cpp
+auto env = std::make_shared<Environment>();
+addCoreLibrary(*env);
+addFileLibrary(*env);
+addProcessLibrary(*env);
+
+auto script = Script::compile(source, env);  // expected<Script, vector<Diagnostic>>
+auto result = script->run({ .folder = root, .print = sink, .cancelled = &flag });
+```
+
+`Script` is immutable after `compile` and holds a `shared_ptr<const Environment>`. All state of a run is in the `Machine` that `run` creates.
+
+*Alternatives:* embedding Lua with a FreeBASIC front end would save the machine, but not the parser and checker, and its integers, arrays and strings would have to be bent to FreeBASIC's rules. Existing BASIC interpreters are dynamically typed dialects of their own.
+
+### D2: Standard types only
+
+The engine uses UTF-8 `std::string` and `std::filesystem::path`, and no wx types except in `ScriptCommand`. Hosts convert at the boundary, as with `toFsPath`. This keeps the engine usable on any thread and in the console test runner.
+
+### D3: Environment, the context that the host provides
+
+```cpp
+env.constant("App.Version", "0.6.0");
+env.variable("Build.Profile", [&] { return profile; });                 // read-only
+env.variable("Build.Output", getter, setter);                           // writable
+env.function("Greeting", { "who" }, [](const std::string& who) { return "Hi " + who; });
+env.function("Define", { "symbol", { "value", "" } },
+    [&](const std::string& symbol, const std::string& value) { ... });
+env.function("ReadText", { "path" },
+    [](Call& call, const std::string& path) -> std::expected<std::string, std::string> { ... });
+```
+
+- **The signature is deduced from the C++ callable**, so it can't get out of step:
+
+  | C++ | Script |
+  |---|---|
+  | `bool`, `std::int64_t`, `double`, `std::string` | `Boolean`, `Integer`, `Double`, `String` |
+  | `std::vector<T>` of these, as a parameter or variable | array |
+  | parameter `T&` | `ByRef`; `T` and `const T&` are `ByVal` |
+  | result `void` | `Sub` |
+  | result `Status` | `Integer`, see D4 |
+  | result `std::expected<T, std::string>` | `T`, or an error with that message |
+
+  Other types don't compile. Records declared with `Type` can't be passed to the host. Parameter names and default values can't be deduced and are given in a list; names appear in error messages.
+- **An optional first parameter `Call&`** gives access to the run: resolve a path against the script's folder, print, check for cancelling, and `state<T>()`, which gives the one `T` of this run. The library keeps its open files, the search of `Dir` and changed environment variables there. So `Call` doesn't know any of them, and a host can do the same.
+- **Statements with a syntax of their own** (`Open`, `Print #`) are registered with `env.statement("Open", …)`, otherwise like a function. The parser knows how they are written, the library what they do, see D15.
+- **Groups** are part of the name, with one dot. The checker resolves `A.B` as one name.
+- **Overloads:** several functions with one name, chosen by the checker: exact types first, then implicit conversions; a tie is an error. Procedures of a script can't be overloaded, as nothing needs it.
+- **Wrong use by the host** (invalid name, same signature twice, too many defaults) throws `std::invalid_argument` when it is registered. That is a bug in the host, found by the first test that builds the environment.
+- **The library has no other way in.** `Kill` is registered like `Greeting`. Only what needs special syntax or works on any array is part of the language: `Print`, `IIf`, `LBound`, `UBound`, `ReDim`, `Erase`, `End`.
+
+An `Environment` holds declarations and values together, so a script is compiled for the environment it runs with. Compiling takes little time, and a host whose data changes provides variables or functions.
+
+*Alternatives:* an interface such as `call(name, args)` is smaller, but moves type errors to run time, after a script has already changed files. A separate declaration file for host names would be a second source of the same facts.
+
+Record types that the host declares, and values with methods, are left out. `RecordType` (D14) is the place to add them when a host needs them.
+
+### D4: Status results
+
+`Status` is a C++ result type with a code and a message. In a script it is an `Integer`. A call statement throws the value away, and the checker knows it: for such calls the machine stops the script with the message when the code isn't 0. An expression that uses the call gets the code only. `Status` also has `isFailure`, which is false for the exit code of a program.
+
+This fits FreeBASIC, where `Kill`, `FileCopy`, `Name`, `MkDir` and `RmDir` return 0 for success and can be called as statements. There a failure goes unnoticed; here it can't.
+
+### D5: Lexer and parser
+
+- The lexer makes all tokens first. That allows the parser to go back, which FreeBASIC's call statements need: `Foo (1), 2` and `Foo (1) + 1, 2` are calls without parentheses, `Foo(1, 2)` is one with them, and `a(1) = 2` is an assignment. The parser tries a name with arguments, and parses again as a list without parentheses when neither an assignment nor the end of the statement follows.
+- One table has all reserved words, including those that are only refused, each with its hint (`Long` → "use Integer"). Names of host functions aren't reserved, but words that start a statement of FreeBASIC are, such as `Open` and `Line`. After a dot, and as the name of a field, any word is accepted, as in FreeBASIC.
+- Recursive descent for statements, precedence climbing for expressions. After an error the parser continues with the next statement, so several errors are reported. Errors that follow from an earlier one are avoided in two ways: an error type that is accepted everywhere, and a list of the names in lines that couldn't be read, which aren't reported as unknown.
+- Every node stores its depth. A depth over 200 is an error, which protects the parser, the checker, the generator and the destructors of the tree. Counting nodes matters, as `a + b + c …` makes a deep tree without recursion in the parser.
+
+Precedence, highest first; all levels group from the left. Taken from the behaviour of FreeBASIC 1.10.1:
+
+| | |
+|---|---|
+| 1 | `^` |
+| 2 | `-` `+` (sign) |
+| 3 | `*` `/` |
+| 4 | `\` |
+| 5 | `Mod` |
+| 6 | `Shl` `Shr` |
+| 7 | `+` `-` |
+| 8 | `&` |
+| 9 | `=` `<>` `<` `>` `<=` `>=` |
+| 10 | `Not` |
+| 11 | `And` |
+| 12 | `Or` |
+| 13 | `Xor` `Eqv` `Imp` |
+| 14 | `AndAlso` `OrElse` |
+
+Level 14 is easy to get wrong: `1 OrElse 0 AndAlso 0` is 0.
+
+### D6: Checker
+
+Two passes: the first collects the constants, types and procedures of the main program, in this order, so they are known in the whole script. The second checks the statements. The parser knows only names, members and arguments, as it can't tell `a(1)` from a call; the checker replaces these nodes. It stores in the tree: the type of each expression, explicit conversion nodes, the slot of each variable, and the procedure or host function of each call. So the generator looks up no names and decides nothing about types.
+
+- Comparing numbers or strings gives an `Integer`, -1 or 0. Comparing two `Boolean` gives a `Boolean`.
+- `\`, `Mod`, `Shl`, `Shr` and the bitwise operators round `Double` operands first.
+- Operators on literals are calculated here. That is all `Const` needs: its value must be a literal afterwards. The same functions calculate for the machine.
+- Each variable has its own slot in its procedure. `Dim` sets it again each time it runs, also in a loop.
+- An array is not a value. The checker accepts one only as an argument, where it has to be written with `()`, as the operand of `LBound` and `UBound`, and in `ReDim` and `Erase`.
+
+### D7: Bytecode and machine
+
+A checked tree is translated to bytecode, which a stack machine executes. The tree is then discarded.
+
+- `Generator` turns each procedure into a list of instructions of fixed size: an opcode and two numbers. Constants, types and functions of the host are in tables that the numbers refer to. The position of each instruction is in a second list, which only errors need.
+- `Machine` has a stack of values, with the variables of the active procedures and intermediate results, and a list of frames. Calls of a script only add a frame, so they don't use the stack of the thread.
+- A reference (`ByRef`, or the target of an assignment) is a variable plus the steps to a part of it, such as "field 2, index 5", not a C++ pointer to that part. So `Foo a(1).name` stays valid when `Foo` changes the size of `a`: the steps are followed again at each use. References are on a stack of their own. Which parameters are references is known when the code is generated, so ordinary variables pay nothing for it.
+- The checker has inserted all conversions, so `Binary` and `Convert` are the only instructions that calculate, with the functions in `Operators` that the checker also uses for constants. Both can't differ.
+- `Value` wraps a `std::variant` of the four types, a record and an array. Integer arithmetic wraps like FreeBASIC's, computed unsigned to avoid undefined behaviour. The smallest `Integer` divided by -1 is handled as well.
+- `For` compares after each step and also notices when the step went past the largest `Integer`.
+- Errors while running and cancelling are C++ exceptions inside the machine, caught in one place, where the frames still show the active procedures. `run` also catches `std::exception` from host functions, and never throws.
+- The machine doesn't check bytecode again. It comes from the generator, or from a file that the generator's result was saved to, see D17.
+- `toText` lists the instructions, for tests and debugging. Debug builds assert that each procedure leaves the stacks as it found them.
+
+*Alternative:* walking the tree needs one class less, and was the first version. It uses the stack of the thread for calls of the script, so recursion needed a measured limit and a thread with a large stack. It also can't stop in the middle of a script and go on later. Bytecode has neither problem, and it gives a base for addons: a machine can stay alive between calls from the host, be paused, and be stepped by a debugger. None of that is part of this change.
+
+### D8: Threads, cancelling, limits
+
+- The engine starts no threads. `run` returns when the script has ended, and can be called on any thread. The host's callbacks are called on that thread.
+- Cancelling is a `const std::atomic<bool>*`, tested at each jump back, each call, and after each function of the host. Code without these ends by itself. Host functions see it through `Call`.
+- At most 10,000 nested calls. They take only memory. The limit makes an endless recursion end soon.
+- The parser, checker and generator, and copies of values, are recursive. Expressions and blocks can have 200 levels, and records 50, which fits the stack of any thread.
+- `fbide script` runs the script on the main thread, as it has nothing else to do. The IDE will run scripts on a thread of its own.
+
+### D9: Diagnostics
+
+`Diagnostic` has an `ErrorCode`, a position and an English message. The engine has no access to translations, `fbide format` reports in English too, and no text of this change appears in the GUI. The code lets the GUI translate messages later, and lets tests check the kind of an error instead of its wording.
+
+### D10: Numbers and text
+
+- `Double` to text is `%.16g` with a dot, exponents as in `1e+16`, and `inf`, `-inf`, `nan`. FreeBASIC prints exponents with three digits on Windows only; scripts are the same everywhere.
+- The C locale can be changed by wx, which affects `printf` and `strtod`. Conversions use streams with the classic locale.
+- `CInt` and implicit conversions round halves to even with `std::nearbyint`. A `Double` that doesn't fit into an `Integer` stops the script.
+- `LCase` and `UCase` change ASCII letters only.
+
+### D11: File library
+
+- Built on `std::filesystem` with `std::error_code`. Paths are converted from UTF-8 with `char8_t` strings, never with `path(std::string)`, which uses the system code page on Windows.
+- Relative paths are resolved with `Call`, never with the current folder of the process. `ChDir` changes the folder of the run.
+- Statuses have the codes of FreeBASIC 1.10.1 where it has the function: 2 for a missing file, 1 for a wrong file number, -1 for folders and `Name`.
+- `Dir` reads the whole folder at the first call and sorts it. The attributes come from the system on Windows; elsewhere they follow from the name and the permissions, as in FreeBASIC.
+- `Name` checks for the target first, as `rename` replaces it on Linux and macOS but not on Windows. Another program can create the file between the two steps; that is accepted.
+- `CopyIfChanged` compares size and time. On Windows a copy keeps the time of the source, elsewhere it gets the current time. "Older than the source" is right for both.
+- `Glob` splits the pattern into names, lists one folder per name, and sorts the final list by bytes. It never enters a link to a folder for `**`.
+- `DeleteFolder` first asks `whyKeepFolder`, which only answers and changes nothing. It walks up from each folder that is needed and asks the file system whether that is the folder to delete, so other names for it (links, another case, short names) don't matter. Then `remove_all` deletes, which doesn't follow links. Tests use roots and the home folder only with `whyKeepFolder`, never with `DeleteFolder`.
+- Reasons of failures are our own English texts for the usual error codes. The system's texts can be in any language and encoding.
+
+### D12: `fbide script`
+
+`ScriptCommand` is built like `FormatCommand`. It loads the file with `DocumentIO::load`, builds an environment with all libraries and `Command`, runs the script, and returns the exit code. `App::parseCli` treats everything after the file name as arguments of the script. As with `format`, wxGTK needs a display on Linux to start at all.
+
+### D13: Tests
+
+- Unit tests per class: `ScriptLexerTests`, `ScriptParserTests`, `ScriptCheckerTests`, `ScriptEnvironmentTests`, `ScriptRunTests`, `ScriptLibraryTests`, `ScriptFileLibraryTests`.
+- Sample scripts in `tests/data/script/` with their expected output next to them. One test runs all of them. Expected outputs of shared syntax come from the scenarios in the specs, which were checked against FreeBASIC 1.10.1 while writing them. The tests don't need FreeBASIC. Those that use only shared syntax also compile with it, which was checked by hand with a small header for the functions it lacks.
+
+### D14: Records and arrays
+
+- `RecordType` has a name and a list of fields, each with a type and, for an array, its bounds. The program owns these; `Type` and `Record` refer to them. A `Record` is a list of values in the order of the fields.
+- A field can only use types declared above it. So a type can't contain itself, and its default value is finite. FreeBASIC has the same rule.
+- Arrays and records are plain C++ values, so assigning copies deeply and nothing needs to be freed. Passing them to procedures doesn't copy. Functions of the host get a copy, and what they change is copied back.
+- All arrays are dynamic. FreeBASIC distinguishes fixed arrays, which `ReDim` refuses and `Erase` only resets. Scripts have one kind, so `Erase` always empties. This is the one place where shared syntax differs on purpose.
+- An array can have 16 million values, counting those inside its records. This turns a mistake in a bound into an error instead of using up the memory.
+- Values for a whole record (`Type<Asset>("a", 1)`) and default values of fields are left out. They can be added without changing anything here.
+
+### D15: File statements
+
+- The parser translates each statement to calls. `Open a For Input As #1` becomes the statement `Open` with the path, the mode as text, the access, the encoding and the number. `Print #1, a; b` becomes one call of `Print #` for each value, with what follows it. `Input #1, a, b` becomes one call for each variable. The number is evaluated once and kept in a slot.
+- So the checker, the generator and the machine have no code for files. Overloads by the type of the value (`Print #`, `Input #`, `Get`, `Put`) and arguments by reference are those of any host function. Only one rule is added: what a statement reads into has to be a variable.
+- Words such as `Output`, `Binary` and `Pipe` are recognized by the parser where they belong and aren't reserved.
+- `ScriptFile` reads and writes bytes with a stream in binary mode, and knows its position, size and column itself. So `Eof` costs nothing, and line ends don't depend on the C++ library.
+- `Files` has the open files of a run by number. It is a `RunState`: when a script ends without an error, the machine calls `finish`, which closes the files and reports what couldn't be written. After an error or when cancelled, files are only closed.
+
+### D16: Programs
+
+- `runProcess` is one function with an implementation for Windows (`CreateProcessW`) and one for POSIX systems (`fork`, `execve`). It starts a program with a folder, an environment and a text as its input, passes on output while it arrives, and returns the exit code. It uses no threads: it asks both pipes for data and the process whether it ended, and waits 10 ms in between when nothing happened.
+- `Shell` passes the command to `cmd.exe /c` or `/bin/sh -c` exactly as FreeBASIC does, so the same quoting works.
+- Cancelling ends the whole tree of processes, with a job on Windows and a process group elsewhere. Programs that a script leaves running in the background are not ended when the script ends normally.
+- Input comes from a temporary file that the system deletes, not from a pipe. So a program that writes while it reads can't block the script.
+- `Open Pipe` for reading runs the command to its end and keeps the output, and for writing keeps the text and runs the command at `Close`. A real pipe in both directions would need a thread or non-blocking writes, and gives a build script nothing. The difference shows only with commands that never end.
+- Output of programs is passed on as bytes. A program that writes in the code page of the console gives that text.
+
+*Alternatives:* `wxProcess` needs the main thread and an event loop. `std::system` can't capture output, uses the process-wide folder and environment, and can't be cancelled.
+
+### D17: Saved scripts
+
+`Script::save` gives the bytecode as bytes, and `Script::load` makes a script from them without reading the source again. A host uses this for a cache.
+
+```cpp
+auto script = Script::load(cached, source, env);     // expected<Script, LoadError>
+if (!script) { /* compile, then store script->save() */ }
+```
+
+- `load` answers one question: would `compile` give the same? This depends on three things, so the file has a mark of each: the version (of FBIde and of the bytecode), a hash of the source, and a hash of what the environment provides. The latter covers names, signatures, default values and the values of constants, as constants are calculated into the bytecode. When one differs, `load` refuses with the reason, and the host compiles.
+- So a host needs no rules for when a cached script is out of date, and no times of files.
+- Functions of the host are saved by name and number of the overload, not by address.
+- Numbers are written with 7 bits in each byte, the lowest first. The bytes are the same on every platform.
+- A checksum finds files that were damaged or cut off. It doesn't make a file from somebody else safe: whoever makes one on purpose can also make the checksum, and the machine trusts its bytecode. So a cache belongs in the user's own folder, never in the folder of a project, which can come from somebody else. Distributing compiled scripts, for example as addons, needs a real check of the bytecode first.
+- The engine writes no files. Where the cache is, and when it is cleaned up, is decided by the host.
+- Loading takes a tenth to a third of the time of compiling. In a release build, a script of 84 lines compiles in 0.12 ms and loads in 0.02 ms, and one of 3,500 lines in 6 ms and 0.6 ms. Reading a small file takes at least 0.03 ms. So for scripts of usual size a host gains more by keeping the `Script` in memory, and files are worth it for large ones.
+
+*Alternatives:* saving the checked tree is larger, and still needs the generator. Checking the time of the source file is quicker than reading it, but wrong after `git checkout` or copying.
+
+## Risks / Trade-offs
+
+- [Reading like FreeBASIC raises the expectation of all of FreeBASIC] → Refused features have their own message, and `docs/scripting.md` starts with what is missing.
+- [Looping over files needs an index, as there is no `For Each`] → `Glob` fills an array and returns the count, and `Dir` works as in FreeBASIC. No syntax is invented, so scripts and FreeBASIC can't drift apart.
+- [A command that never ends blocks `Open Pipe`] → The host can cancel, and the guide says it.
+- [The POSIX part of `runProcess` can't be tested on Windows] → It is small and kept in a file of its own. The unit tests run on all platforms in CI.
+- [Scripts can delete files] → Checking before running, stopping at ignored failures, and the guard of `DeleteFolder` prevent accidents. They are no protection against a harmful script. The host has to ask the user before it runs scripts of others.
+- [`std::expected` isn't used on `develop` yet] → GCC 13, current MSVC and Xcode have it. `value()` is avoided, as it needs an exception type from the system library on macOS.
+- [`Integer` is 64-bit in the 32-bit build of FBIde] → `std::int64_t` everywhere, never `long` or `size_t` in values.

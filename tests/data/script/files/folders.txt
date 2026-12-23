@@ -1,0 +1,33 @@
+' Files and folders: codes of failures, Dir
+Print MkDir("sub"); MkDir("sub"); MkDir("no/sub"); RmDir("no"); ChDir("no")
+Open "sub/a.txt" For Output As #1 : Print #1, "a"; : Close #1
+Print FileExists("sub/a.txt"); FileExists("sub"); FileExists("no"); FileLen("sub/a.txt"); FileLen("no")
+Print FileCopy("sub/a.txt", "sub/b.txt"); FileCopy("no.txt", "sub/c.txt"); FileCopy("sub/a.txt", "no/c.txt")
+Print Name("sub/b.txt", "sub/c.txt"); Name("no.txt", "x.txt"); Kill("no.txt"); Kill("sub/no.txt")
+Print Open("no/a.txt" For Output As #1); Open("no.txt" For Input As #1); Open("sub/a.txt" For Input As #0); Open("sub/a.txt" For Input As #256)
+Print Open("sub/a.txt" For Input As #1); Open("sub/a.txt" For Input As #1); Close(#1); Close(#1); Close(#300)
+Print RmDir("sub"); MkDir("sub/inner"); MkDir("sub/other")
+
+Dim found As String = Dir("sub/*.txt")
+While Len(found) > 0
+    Print found
+    found = Dir()
+Wend
+found = Dir("sub/*", fbDirectory)
+While Len(found) > 0
+    Print found
+    found = Dir
+Wend
+Print "["; Dir("sub/a.txt"); "]["; Dir("sub/x*"); "]["; Dir("sub/inner"); "]["; Dir("no/*"); "]"
+Dim attributes As Integer
+found = Dir("sub/*.*", fbNormal Or fbDirectory, attributes)
+While Len(found) > 0
+    Print found; (attributes And fbDirectory) <> 0
+    found = Dir(attributes)
+Wend
+Print attributes; fbReadOnly; fbHidden; fbSystem; fbArchive; fbNormal
+
+ChDir "sub"
+Print FileExists("a.txt"); FileExists("../sub/a.txt")
+ChDir ".."
+Print Kill("sub/a.txt"); Kill("sub/c.txt"); RmDir("sub/inner"); RmDir("sub/other"); RmDir("sub")

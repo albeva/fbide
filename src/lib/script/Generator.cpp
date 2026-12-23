@@ -1,0 +1,582 @@
+//
+// FBIde editor for FreeBASIC - https://freebasic.net
+// Copyright (c) 2026 Albert Varaksin
+// Licensed under the MIT License. See LICENSE file for details.
+// https://github.com/albeva/fbide
+//
+#include "script/Generator.hpp"
+using namespace fbide::script;
+
+Generator::Generator(Program& program)
+: m_program(program) {}
+
+auto Generator::generate() -> Bytecode {
+    m_procedures.emplace(&m_program.main, 0);
+    for (const auto& procedure : m_program.procedures) {
+        m_procedures.emplace(procedure.get(), m_procedures.size());
+    }
+    m_bytecode.procedures.push_back(generate(m_program.main));
+    m_isMain = false;
+    for (const auto& procedure : m_program.procedures) {
+        m_bytecode.procedures.push_back(generate(*procedure));
+    }
+    m_bytecode.recordTypes = std::move(m_program.types);
+    return std::move(m_bytecode);
+}
+
+auto Generator::generate(const Procedure& procedure) -> CompiledProcedure {
+    m_code = { .name = procedure.name, .instructions = {}, .positions = {}, .isFunction = procedure.isFunction };
+    m_position = procedure.position;
+    m_locations.clear();
+    for (std::size_t slot = 0; slot < procedure.slots.size(); slot++) {
+        const auto isReference = slot < procedure.signature.parameters.size() && procedure.signature.parameters[slot].isByRef;
+        m_locations.push_back({ .isReference = isReference, .index = static_cast<std::uint32_t>(isReference ? m_code.references++ : m_code.slots++) });
+    }
+    m_code.values = procedure.signature.parameters.size() - m_code.references;
+
+    if (procedure.isFunction) {
+        emit(Opcode::PushDefault, m_position, addType(procedure.signature.result));
+        emit(Opcode::StoreLocal, m_position, m_code.values);
+    }
+    if (m_isMain) {
+        // A procedure can use these before the program gets to their `Dim`.
+        for (const auto& statement : procedure.body) {
+            if (const auto* dim = std::get_if<DimStatement>(&statement->node); dim != nullptr && dim->isShared) {
+                for (const auto& variable : dim->variables) {
+                    emit(Opcode::PushDefault, variable.position, addType(variable.type));
+                    emit(Opcode::StoreLocal, variable.position, variable.slot);
+                }
+            }
+        }
+    }
+    generate(procedure.body);
+    if (m_isMain) {
+        emitConstant(0, m_position);
+        emit(Opcode::End, m_position);
+    } else {
+        emit(Opcode::Return, m_position);
+    }
+    return std::move(m_code);
+}
+
+// ---------------------------------------------------------------------------
+// Instructions
+// ---------------------------------------------------------------------------
+
+auto Generator::emit(const Opcode opcode, const Position position, const std::size_t a, const std::size_t b) -> std::size_t {
+    m_code.instructions.push_back({ .opcode = opcode, .a = static_cast<std::uint32_t>(a), .b = static_cast<std::uint32_t>(b) });
+    m_code.positions.push_back(position);
+    return m_code.instructions.size() - 1;
+}
+
+void Generator::emitConstant(Value value, const Position position) {
+    m_bytecode.constants.push_back(std::move(value));
+    emit(Opcode::PushConstant, position, m_bytecode.constants.size() - 1);
+}
+
+void Generator::emitConvert(const BaseType from, const BaseType to, const Position position) {
+    if (from != to) {
+        emit(Opcode::Convert, position, static_cast<std::size_t>(to));
+    }
+}
+
+void Generator::land(const std::size_t jump) {
+    m_code.instructions[jump].a = static_cast<std::uint32_t>(here());
+}
+
+void Generator::land(const std::vector<std::size_t>& jumps) {
+    for (const auto jump : jumps) {
+        land(jump);
+    }
+}
+
+auto Generator::addSlots(const std::size_t count) -> std::size_t {
+    return std::exchange(m_code.slots, m_code.slots + count);
+}
+
+auto Generator::addType(const Type& type) -> std::size_t {
+    auto& types = m_bytecode.types;
+    const auto it = std::ranges::find(types, type);
+    if (it != types.end()) {
+        return static_cast<std::size_t>(std::distance(types.begin(), it));
+    }
+    types.push_back(type);
+    return types.size() - 1;
+}
+
+// ---------------------------------------------------------------------------
+// Statements
+// ---------------------------------------------------------------------------
+
+void Generator::generate(const Block& block) {
+    for (const auto& statement : block) {
+        m_position = statement->position;
+        std::visit([&](const auto& node) { generate(node); }, statement->node);
+    }
+}
+
+void Generator::generate(const DimStatement& statement) {
+    for (const auto& variable : statement.variables) {
+        if (variable.value != nullptr) {
+            generate(*variable.value);
+        } else if (variable.bounds) {
+            generateArray(variable);
+        } else {
+            emit(Opcode::PushDefault, variable.position, addType(variable.type));
+        }
+        emit(Opcode::StoreLocal, variable.position, m_locations[variable.slot].index);
+    }
+}
+
+void Generator::generateArray(const VariableDeclaration& variable) {
+    const auto position = variable.position;
+    const auto count = variable.list ? variable.list->size() : 0;
+    const auto generateBound = [&](const ExpressionPtr& bound, const std::int64_t missing) {
+        if (bound != nullptr) {
+            generate(*bound);
+        } else {
+            emitConstant(missing, position);
+        }
+    };
+    generateBound(variable.bounds->lower, 0);
+    generateBound(variable.bounds->upper, static_cast<std::int64_t>(count) - 1);
+    emit(Opcode::MakeArray, position, addType(variable.type.element()), count);
+    for (std::size_t index = 0; index < count; index++) {
+        generate(*(*variable.list)[index]);
+        emit(Opcode::SetItem, position, index);
+    }
+}
+
+void Generator::generate(const ConstStatement& /* statement */) {}
+
+void Generator::generate(const TypeStatement& /* statement */) {}
+
+void Generator::generate(const ProcedureStatement& /* statement */) {}
+
+void Generator::generate(const AssignStatement& statement) {
+    const auto& target = *statement.target;
+    const auto position = target.position;
+    if (!statement.op) {
+        // FreeBASIC calculates the value before an index in the target.
+        generate(*statement.value);
+        store(target);
+        return;
+    }
+
+    const auto isPart = target.as<HostVariableExpression>() == nullptr && asSlot(target) == nullptr;
+    const auto isText = target.type.base == BaseType::String && target.isVariable();
+    if (isPart || isText) {
+        refer(target);
+    }
+    generate(*statement.value);
+    if (isText) {
+        emit(Opcode::AppendReference, position);
+        return;
+    }
+    // The value first, as it can change the target.
+    if (isPart) {
+        emit(Opcode::PeekReference, position);
+    } else {
+        generate(target);
+    }
+    emitConvert(target.type.base, statement.operand, position);
+    emit(Opcode::Swap, position);
+    emit(Opcode::Binary, position, static_cast<std::size_t>(*statement.op));
+    emitConvert(statement.operand, target.type.base, position);
+    if (isPart) {
+        emit(Opcode::StoreReference, position);
+    } else {
+        store(target);
+    }
+}
+
+void Generator::generate(const CallStatement& statement) {
+    const auto& expression = *statement.call;
+    if (const auto* host = expression.as<HostCallExpression>()) {
+        generateHostCall(expression, *host, true);
+        return;
+    }
+    generate(expression);
+    if (expression.as<CallExpression>()->procedure->isFunction) {
+        emit(Opcode::Pop, expression.position);
+    }
+}
+
+void Generator::generate(const IfStatement& statement) {
+    std::vector<std::size_t> ends;
+    for (const auto& branch : statement.branches) {
+        generate(*branch.condition);
+        const auto next = emit(Opcode::JumpIfFalse, branch.condition->position);
+        generate(branch.body);
+        ends.push_back(emit(Opcode::Jump, m_position));
+        land(next);
+    }
+    generate(statement.otherwise);
+    land(ends);
+}
+
+void Generator::generate(const SelectStatement& statement) {
+    generate(*statement.value);
+    emit(Opcode::StoreLocal, m_position, m_locations[statement.slot].index);
+
+    std::vector<std::vector<std::size_t>> matches;
+    for (const auto& branch : statement.cases) {
+        auto& jumps = matches.emplace_back();
+        for (const auto& condition : branch.conditions) {
+            generate(*condition);
+            jumps.push_back(emit(Opcode::JumpIfTrue, condition->position));
+        }
+    }
+    m_exits.push_back({ .target = JumpTarget::Select });
+    generate(statement.otherwise);
+    for (std::size_t index = 0; index < statement.cases.size(); index++) {
+        m_exits.back().exits.push_back(emit(Opcode::Jump, m_position));
+        land(matches[index]);
+        generate(statement.cases[index].body);
+    }
+    land(m_exits.back().exits);
+    m_exits.pop_back();
+}
+
+auto Generator::generateLoop(const Block& body, const JumpTarget target) -> Exits {
+    m_exits.push_back({ .target = target });
+    generate(body);
+    auto exits = std::move(m_exits.back());
+    m_exits.pop_back();
+    return exits;
+}
+
+void Generator::generate(const ForStatement& statement) {
+    const auto position = statement.position;
+    const auto& variable = *statement.variable;
+    const auto limit = addSlots(2);
+    generate(*statement.start);
+    store(variable);
+    generate(*statement.limit);
+    emit(Opcode::StoreLocal, position, limit);
+    if (statement.step != nullptr) {
+        generate(*statement.step);
+    } else if (variable.type.base == BaseType::Double) {
+        emitConstant(1.0, position);
+    } else {
+        emitConstant(1, position);
+    }
+    emit(Opcode::StoreLocal, position, limit + 1);
+
+    generate(variable);
+    emit(Opcode::ForTest, position, 0, limit);
+    const auto skip = emit(Opcode::JumpIfFalse, position);
+    const auto body = here();
+    const auto exits = generateLoop(statement.body, JumpTarget::For);
+    land(exits.continues);
+    generate(variable);
+    emit(Opcode::ForStep, position, 0, limit);
+    store(variable);
+    emit(Opcode::JumpIfTrue, position, body);
+    land(skip);
+    land(exits.exits);
+}
+
+void Generator::generate(const LoopStatement& statement) {
+    const auto position = m_position;
+    const auto start = here();
+    std::optional<std::size_t> skip;
+    if (statement.before) {
+        generate(*statement.before->expression);
+        skip = emit(statement.before->isUntil ? Opcode::JumpIfTrue : Opcode::JumpIfFalse, position);
+    }
+    const auto exits = generateLoop(statement.body, statement.isWhile ? JumpTarget::While : JumpTarget::Do);
+    land(exits.continues);
+    if (statement.after) {
+        generate(*statement.after->expression);
+        emit(statement.after->isUntil ? Opcode::JumpIfFalse : Opcode::JumpIfTrue, position, start);
+    } else {
+        emit(Opcode::Jump, position, start);
+    }
+    if (skip) {
+        land(*skip);
+    }
+    land(exits.exits);
+}
+
+void Generator::generate(const JumpStatement& statement) {
+    const auto jump = emit(Opcode::Jump, m_position);
+    for (auto& exits : m_exits | std::views::reverse) {
+        if (exits.target == statement.target) {
+            (statement.isContinue ? exits.continues : exits.exits).push_back(jump);
+            return;
+        }
+    }
+}
+
+void Generator::generate(const ReturnStatement& statement) {
+    if (statement.value != nullptr) {
+        generate(*statement.value);
+        emit(Opcode::StoreLocal, m_position, m_code.values);
+    }
+    if (statement.form != ReturnStatement::Form::SetResult) {
+        emit(Opcode::Return, m_position);
+    }
+}
+
+void Generator::generate(const PrintStatement& statement) {
+    using enum PrintStatement::Separator;
+    auto separator = None;
+    for (const auto& item : statement.items) {
+        if (item.value != nullptr) {
+            generate(*item.value);
+            emit(statement.isWrite ? Opcode::WriteValue : Opcode::PrintValue, item.value->position);
+        }
+        separator = item.separator;
+        if (separator == Comma) {
+            emit(statement.isWrite ? Opcode::WriteComma : Opcode::PrintColumn, m_position);
+        }
+    }
+    if (separator == None) {
+        emit(Opcode::PrintLine, m_position);
+    }
+}
+
+void Generator::generate(const FileStatement& statement) {
+    if (statement.number != nullptr) {
+        generate(*statement.number);
+        emit(Opcode::StoreLocal, m_position, m_locations[statement.slot].index);
+    }
+    for (const auto& call : statement.calls) {
+        generateHostCall(*call, *call->as<HostCallExpression>(), true);
+    }
+}
+
+void Generator::generate(const ReDimStatement& statement) {
+    for (const auto& item : statement.items) {
+        const auto position = item.array->position;
+        refer(*item.array);
+        if (item.bounds.lower != nullptr) {
+            generate(*item.bounds.lower);
+        } else {
+            emitConstant(0, position);
+        }
+        generate(*item.bounds.upper);
+        emit(Opcode::ReDimReference, position, statement.isPreserve ? 1 : 0);
+    }
+}
+
+void Generator::generate(const EraseStatement& statement) {
+    for (const auto& array : statement.arrays) {
+        refer(*array);
+        emit(Opcode::EraseReference, array->position);
+    }
+}
+
+void Generator::generate(const EndStatement& statement) {
+    if (statement.code != nullptr) {
+        generate(*statement.code);
+        emit(Opcode::End, statement.code->position);
+    } else {
+        emitConstant(0, m_position);
+        emit(Opcode::End, m_position);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Expressions
+// ---------------------------------------------------------------------------
+
+void Generator::generate(const Expression& expression) {
+    std::visit([&](const auto& node) { generate(expression, node); }, expression.node);
+}
+
+void Generator::generate(const Expression& expression, const LiteralExpression& node) {
+    emitConstant(node.value, expression.position);
+}
+
+void Generator::generate(const Expression& /* expression */, const NameExpression& /* node */) {
+    // The checker has replaced all of these.
+}
+
+void Generator::generate(const Expression& /* expression */, const MemberExpression& /* node */) {
+    // The checker has replaced all of these.
+}
+
+void Generator::generate(const Expression& expression, const UnaryExpression& node) {
+    generate(*node.operand);
+    emit(Opcode::Unary, expression.position, static_cast<std::size_t>(node.op));
+}
+
+void Generator::generate(const Expression& expression, const BinaryExpression& node) {
+    generate(*node.left);
+    if (node.op == BinaryOperator::AndAlso || node.op == BinaryOperator::OrElse) {
+        const auto isAnd = node.op == BinaryOperator::AndAlso;
+        const auto skip = emit(isAnd ? Opcode::JumpIfFalse : Opcode::JumpIfTrue, expression.position);
+        generate(*node.right);
+        const auto end = emit(Opcode::Jump, expression.position);
+        land(skip);
+        emitConstant(!isAnd, expression.position);
+        land(end);
+        return;
+    }
+    generate(*node.right);
+    emit(Opcode::Binary, expression.position, static_cast<std::size_t>(node.op));
+}
+
+void Generator::generate(const Expression& expression, const IIfExpression& node) {
+    generate(*node.condition);
+    const auto otherwise = emit(Opcode::JumpIfFalse, expression.position);
+    generate(*node.whenTrue);
+    const auto end = emit(Opcode::Jump, expression.position);
+    land(otherwise);
+    generate(*node.whenFalse);
+    land(end);
+}
+
+void Generator::generate(const Expression& /* expression */, const BoundExpression& node) {
+    const std::size_t isUpper = node.isUpper ? 1 : 0;
+    if (node.array->isVariable()) {
+        refer(*node.array);
+        emit(Opcode::BoundOfReference, node.array->position, isUpper);
+    } else {
+        generate(*node.array);
+        emit(Opcode::BoundOfValue, node.array->position, isUpper);
+    }
+}
+
+void Generator::generate(const Expression& expression, const ConvertExpression& node) {
+    generate(*node.operand);
+    emitConvert(node.operand->type.base, expression.type.base, expression.position);
+}
+
+void Generator::generate(const Expression& expression, const VariableExpression& node) {
+    if (const auto location = locate(node); location.isReference) {
+        emit(Opcode::ReferParameter, expression.position, location.index);
+        emit(Opcode::LoadReference, expression.position);
+    } else {
+        emit(node.isShared ? Opcode::LoadShared : Opcode::LoadLocal, expression.position, location.index);
+    }
+}
+
+void Generator::generate(const Expression& expression, const ElementExpression& node) {
+    if (expression.isVariable()) {
+        refer(expression);
+        emit(Opcode::LoadReference, expression.position);
+        return;
+    }
+    generate(*node.array);
+    generate(*node.index);
+    emit(Opcode::ItemOfValue, expression.position);
+}
+
+void Generator::generate(const Expression& expression, const FieldExpression& node) {
+    if (expression.isVariable()) {
+        refer(expression);
+        emit(Opcode::LoadReference, expression.position);
+        return;
+    }
+    generate(*node.record);
+    emit(Opcode::FieldOfValue, expression.position, node.field);
+}
+
+void Generator::generate(const Expression& expression, const CallExpression& node) {
+    const auto& parameters = node.procedure->signature.parameters;
+    for (std::size_t index = 0; index < parameters.size(); index++) {
+        if (parameters[index].isByRef) {
+            referArgument(*node.arguments[index]);
+        } else {
+            generate(*node.arguments[index]);
+        }
+    }
+    emit(Opcode::Call, expression.position, m_procedures.at(node.procedure));
+}
+
+void Generator::generate(const Expression& expression, const HostCallExpression& node) {
+    generateHostCall(expression, node, false);
+}
+
+void Generator::generateHostCall(const Expression& expression, const HostCallExpression& node, const bool ignoresResult) {
+    const auto& parameters = node.function->signature.parameters;
+    for (std::size_t index = 0; index < parameters.size(); index++) {
+        const auto& argument = *node.arguments[index];
+        if (parameters[index].isByRef) {
+            // The function works on a copy, which is then stored.
+            referArgument(argument);
+            emit(Opcode::PeekReference, argument.position);
+        } else {
+            generate(argument);
+        }
+    }
+    const auto [it, isNew] = m_hostNames.try_emplace(node.function, m_bytecode.functions.size());
+    if (isNew) {
+        m_bytecode.functions.push_back(node.function);
+    }
+    emit(Opcode::CallHost, expression.position, it->second, ignoresResult ? 1 : 0);
+}
+
+void Generator::generate(const Expression& expression, const HostVariableExpression& node) {
+    const auto [it, isNew] = m_hostNames.try_emplace(node.variable, m_bytecode.variables.size());
+    if (isNew) {
+        m_bytecode.variables.push_back(node.variable);
+    }
+    emit(Opcode::LoadHost, expression.position, it->second);
+}
+
+// ---------------------------------------------------------------------------
+// Variables and references
+// ---------------------------------------------------------------------------
+
+auto Generator::locate(const VariableExpression& variable) const -> Location {
+    if (variable.isShared) {
+        // The main program has no parameters, so nothing has moved there.
+        return { .isReference = false, .index = static_cast<std::uint32_t>(variable.slot) };
+    }
+    return m_locations[variable.slot];
+}
+
+auto Generator::asSlot(const Expression& expression) const -> const VariableExpression* {
+    const auto* variable = expression.as<VariableExpression>();
+    return variable != nullptr && !locate(*variable).isReference ? variable : nullptr;
+}
+
+void Generator::refer(const Expression& expression) {
+    const auto position = expression.position;
+    if (const auto* element = expression.as<ElementExpression>()) {
+        refer(*element->array);
+        generate(*element->index);
+        emit(Opcode::ReferElement, position);
+    } else if (const auto* part = expression.as<FieldExpression>()) {
+        refer(*part->record);
+        emit(Opcode::ReferField, position, part->field);
+    } else {
+        const auto& variable = *expression.as<VariableExpression>();
+        const auto location = locate(variable);
+        const auto opcode = variable.isShared ? Opcode::ReferShared : Opcode::ReferLocal;
+        emit(location.isReference ? Opcode::ReferParameter : opcode, position, location.index);
+    }
+}
+
+void Generator::referArgument(const Expression& argument) {
+    if (argument.isVariable()) {
+        refer(argument);
+        if (asSlot(argument) == nullptr) {
+            emit(Opcode::CheckReference, argument.position);
+        }
+        return;
+    }
+    const auto slot = addSlots(1);
+    generate(argument);
+    emit(Opcode::StoreLocal, argument.position, slot);
+    emit(Opcode::ReferLocal, argument.position, slot);
+}
+
+void Generator::store(const Expression& target) {
+    if (const auto* host = target.as<HostVariableExpression>()) {
+        const auto [it, isNew] = m_hostNames.try_emplace(host->variable, m_bytecode.variables.size());
+        if (isNew) {
+            m_bytecode.variables.push_back(host->variable);
+        }
+        emit(Opcode::StoreHost, target.position, it->second);
+    } else if (const auto* variable = asSlot(target)) {
+        emit(variable->isShared ? Opcode::StoreShared : Opcode::StoreLocal, target.position, locate(*variable).index);
+    } else {
+        refer(target);
+        emit(Opcode::StoreReference, target.position);
+    }
+}

@@ -1,0 +1,386 @@
+//
+// FBIde editor for FreeBASIC - https://freebasic.net
+// Copyright (c) 2026 Albert Varaksin
+// Licensed under the MIT License. See LICENSE file for details.
+// https://github.com/albeva/fbide
+//
+#pragma once
+#include "pch.hpp"
+#include "script/Operators.hpp"
+#include "script/Value.hpp"
+
+/**
+ * The tree of a script.
+ *
+ * The parser makes it without knowing what a name stands for: `a(1)` can be an
+ * element or a call. The checker replaces such nodes (`NameExpression`,
+ * `MemberExpression`) with precise ones and stores types and slots, so the
+ * generator doesn't look anything up.
+ */
+namespace fbide::script {
+
+struct Expression;
+struct Statement;
+struct Procedure;
+struct HostFunction;
+struct HostVariable;
+
+using ExpressionPtr = std::unique_ptr<Expression>;
+using StatementPtr = std::unique_ptr<Statement>;
+using Block = std::vector<StatementPtr>;
+
+// ---------------------------------------------------------------------------
+// Expressions
+// ---------------------------------------------------------------------------
+
+struct LiteralExpression {
+    Value value;
+};
+
+/// `name` or `name(arguments)`. Replaced by the checker.
+struct NameExpression {
+    std::string name;
+    std::optional<std::vector<ExpressionPtr>> arguments;
+    bool isStatement = false; ///< A statement such as `Open`, see `Environment::statement`.
+};
+
+/// `base.name` or `base.name(arguments)`. Replaced by the checker.
+struct MemberExpression {
+    ExpressionPtr base;
+    Position position; ///< Of `name`.
+    std::string name;
+    std::optional<std::vector<ExpressionPtr>> arguments;
+};
+
+struct UnaryExpression {
+    UnaryOperator op;
+    ExpressionPtr operand;
+};
+
+struct BinaryExpression {
+    BinaryOperator op;
+    ExpressionPtr left;
+    ExpressionPtr right;
+};
+
+struct IIfExpression {
+    ExpressionPtr condition;
+    ExpressionPtr whenTrue;
+    ExpressionPtr whenFalse;
+};
+
+/// `LBound` or `UBound`.
+struct BoundExpression {
+    bool isUpper;
+    ExpressionPtr array;
+};
+
+/// Conversion to the type of the expression. Made by the checker, as are all
+/// that follow.
+struct ConvertExpression {
+    ExpressionPtr operand;
+};
+
+struct VariableExpression {
+    std::size_t slot;
+    bool isShared; ///< In the main program instead of the current procedure.
+};
+
+struct ElementExpression {
+    ExpressionPtr array;
+    ExpressionPtr index;
+};
+
+struct FieldExpression {
+    ExpressionPtr record;
+    std::size_t field;
+};
+
+struct CallExpression {
+    const Procedure* procedure;
+    std::vector<ExpressionPtr> arguments; ///< One for each parameter.
+};
+
+struct HostCallExpression {
+    const HostFunction* function;
+    std::vector<ExpressionPtr> arguments; ///< One for each parameter.
+};
+
+struct HostVariableExpression {
+    const HostVariable* variable;
+};
+
+struct Expression {
+    using Node = std::variant<
+        LiteralExpression, NameExpression, MemberExpression, UnaryExpression, BinaryExpression, IIfExpression, BoundExpression,
+        ConvertExpression, VariableExpression, ElementExpression, FieldExpression, CallExpression, HostCallExpression, HostVariableExpression
+    >;
+
+    Position position;
+    Node node;
+    Type type = {};
+    int depth = 1;             ///< Levels of expressions in it. Limited, as they are walked recursively.
+    bool isWholeArray = false; ///< An array written as `name()`. Set by the checker.
+
+    template<typename T>
+    [[nodiscard]] auto as() -> T* { return std::get_if<T>(&node); }
+    template<typename T>
+    [[nodiscard]] auto as() const -> const T* { return std::get_if<T>(&node); }
+
+    /// Whether a checked expression is a variable of the script, or a part of one.
+    [[nodiscard]] auto isVariable() const -> bool;
+};
+
+// ---------------------------------------------------------------------------
+// Statements
+// ---------------------------------------------------------------------------
+
+/// A type as written: `Integer`, or the name of a record.
+struct TypeName {
+    Position position;
+    BaseType base = BaseType::Invalid;
+    std::string record {};
+};
+
+/// Bounds of an array as written. Both are empty for `()`.
+struct Bounds {
+    ExpressionPtr lower {}; ///< Missing means 0.
+    ExpressionPtr upper {};
+    bool fromList = false; ///< `(...)`
+};
+
+/// One variable of `Dim` or `Var`.
+struct VariableDeclaration {
+    Position position;
+    std::string name;
+    std::optional<TypeName> typeName {}; ///< Missing for `Var`.
+    std::optional<Bounds> bounds {};     ///< Set for arrays.
+    ExpressionPtr value {};
+    std::optional<std::vector<ExpressionPtr>> list {}; ///< `{1, 2, 3}`
+    // Set by the checker.
+    Type type = {};
+    std::size_t slot = 0;
+};
+
+struct DimStatement {
+    bool isShared = false;
+    std::vector<VariableDeclaration> variables {};
+};
+
+struct ConstantDeclaration {
+    Position position;
+    std::string name;
+    std::optional<TypeName> typeName {};
+    ExpressionPtr value {};
+};
+
+struct ConstStatement {
+    std::vector<ConstantDeclaration> constants {};
+};
+
+struct FieldDeclaration {
+    Position position;
+    std::string name;
+    TypeName typeName {};
+    std::optional<Bounds> bounds {};
+};
+
+struct TypeStatement {
+    std::string name;
+    std::vector<FieldDeclaration> fields {};
+};
+
+/// `target = value`, or `target op= value`.
+struct AssignStatement {
+    ExpressionPtr target {};
+    std::optional<BinaryOperator> op {};
+    ExpressionPtr value {};
+    BaseType operand = BaseType::Invalid; ///< For `op`: both sides are converted to it. Set by the checker.
+};
+
+struct CallStatement {
+    ExpressionPtr call {};
+    bool isLabelLike = false; ///< `name:` at the start of a line.
+};
+
+struct IfStatement {
+    struct Branch {
+        ExpressionPtr condition {};
+        Block body {};
+    };
+    std::vector<Branch> branches {};
+    Block otherwise {};
+};
+
+struct SelectStatement {
+    /// `value`, `value To upper`, or `Is op value`.
+    struct Test {
+        BinaryOperator op = BinaryOperator::Equal;
+        ExpressionPtr value {};
+        ExpressionPtr upper {};
+    };
+    struct Case {
+        std::vector<Test> tests {};
+        Block body {};
+        std::vector<ExpressionPtr> conditions {}; ///< The tests as conditions. Set by the checker.
+    };
+    ExpressionPtr value {};
+    std::vector<Case> cases {};
+    Block otherwise {};
+    std::size_t slot = 0; ///< Holds the value. Set by the checker.
+};
+
+struct ForStatement {
+    Position position;
+    std::string name;
+    std::optional<TypeName> typeName {}; ///< Declares the variable when set.
+    ExpressionPtr start {};
+    ExpressionPtr limit {};
+    ExpressionPtr step {}; ///< Can be missing.
+    Block body {};
+    ExpressionPtr variable {}; ///< Set by the checker.
+};
+
+/// `While ... Wend` and `Do ... Loop`.
+struct LoopStatement {
+    struct Condition {
+        ExpressionPtr expression {};
+        bool isUntil = false;
+    };
+    bool isWhile = false;
+    std::optional<Condition> before {};
+    std::optional<Condition> after {};
+    Block body {};
+};
+
+enum class JumpTarget : std::uint8_t {
+    For,
+    While,
+    Do,
+    Select,
+};
+
+/// `Exit` or `Continue` of a loop or `Select`.
+struct JumpStatement {
+    bool isContinue = false;
+    JumpTarget target = JumpTarget::For;
+};
+
+/// `Return`, `Exit Sub`, `Exit Function` and `Function = value`.
+struct ReturnStatement {
+    enum class Form : std::uint8_t {
+        Return,
+        ExitSub,
+        ExitFunction,
+        SetResult, ///< Continues with the next statement.
+    };
+    Form form = Form::Return;
+    ExpressionPtr value {};
+};
+
+/// `Print` or `Write` to the output of the script.
+struct PrintStatement {
+    enum class Separator : std::uint8_t {
+        None,
+        Semicolon,
+        Comma,
+    };
+    struct Item {
+        ExpressionPtr value {}; ///< Can be missing, as in `Print , 1`.
+        Separator separator = Separator::None;
+    };
+    bool isWrite = false;
+    std::vector<Item> items {};
+};
+
+/// Statement about files, such as `Input #1, a, b`. Each part of it is a call.
+struct FileStatement {
+    ExpressionPtr number {};             ///< Evaluated once. Missing when the calls have all their arguments.
+    std::vector<ExpressionPtr> calls {}; ///< The checker adds the number in front of the arguments.
+    std::size_t slot = 0;                ///< Holds the number. Set by the checker.
+};
+
+struct ReDimStatement {
+    struct Item {
+        ExpressionPtr array {};
+        Bounds bounds {};
+        std::optional<TypeName> typeName {};
+    };
+    bool isPreserve = false;
+    std::vector<Item> items {};
+};
+
+struct EraseStatement {
+    std::vector<ExpressionPtr> arrays {};
+};
+
+struct EndStatement {
+    ExpressionPtr code {};
+};
+
+/// Place of a procedure in the main program.
+struct ProcedureStatement {
+    Procedure* procedure;
+};
+
+struct Statement {
+    using Node = std::variant<
+        DimStatement, ConstStatement, TypeStatement, AssignStatement, CallStatement, IfStatement, SelectStatement, ForStatement,
+        LoopStatement, JumpStatement, ReturnStatement, PrintStatement, FileStatement, ReDimStatement, EraseStatement, EndStatement,
+        ProcedureStatement
+    >;
+
+    Position position;
+    Node node;
+};
+
+// ---------------------------------------------------------------------------
+// Procedures and the whole script
+// ---------------------------------------------------------------------------
+
+struct Parameter {
+    std::string name;
+    Type type = {};
+    bool isByRef = false;
+    std::optional<Value> defaultValue {};
+};
+
+/// What a call needs to know, for procedures of a script and of the host.
+struct Signature {
+    std::vector<Parameter> parameters {};
+    Type result { .base = BaseType::None };
+};
+
+struct ParameterDeclaration {
+    Position position;
+    std::string name;
+    TypeName typeName {};
+    bool isArray = false;
+    std::optional<bool> isByRef {}; ///< Missing: depends on the type.
+    ExpressionPtr defaultValue {};
+};
+
+struct Procedure {
+    Position position;
+    std::string name; ///< Empty for the main program.
+    bool isFunction = false;
+    std::vector<ParameterDeclaration> parameters {};
+    TypeName resultName {};
+    Block body {};
+    // Set by the checker.
+    Signature signature;
+    std::vector<Type> slots {}; ///< Variables: first the parameters, then for a function the result, then the others.
+};
+
+struct Program {
+    Procedure main;
+    std::vector<std::unique_ptr<Procedure>> procedures {};
+    std::vector<std::unique_ptr<RecordType>> types {}; ///< Set by the checker.
+    /// Names in lines that couldn't be read. They may have been declared there.
+    std::unordered_set<std::string> namesInBrokenLines;
+};
+
+/// Most levels of nested expressions or blocks in a script.
+inline constexpr int kMaxDepth = 200;
+
+} // namespace fbide::script

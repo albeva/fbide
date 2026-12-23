@@ -21,6 +21,7 @@
 #include "format/FormatCommand.hpp"
 #include "format/FormatIO.hpp"
 #include "format/FormatSettings.hpp"
+#include "script/ScriptCommand.hpp"
 #include "ui/UIManager.hpp"
 #include "update/UpdateManager.hpp"
 #include "utils/ConsoleOutput.hpp"
@@ -30,6 +31,7 @@ namespace {
 
 constexpr auto kHelpText = R"(Usage: fbide [options] [files...]
        fbide format [format-options] <file>
+       fbide script [--check] <file> [arguments]
 
 Commands:
   format <file>       Format <file> and write the result to stdout. With none of
@@ -49,6 +51,10 @@ Commands:
                                           UTF-16-BE, Windows-1252, Windows-1250,
                                           Windows-1251, CP437, CP850,
                                           ISO-8859-1, System (platform default)
+  script [--check] <file> [arguments]
+                      Run the script <file> and exit with its exit code. The
+                      script reads the arguments with Command(1), Command(2)...
+                      With --check, only report errors in the script.
 
 Options:
   --config <path>     Use the specified config file.
@@ -235,6 +241,11 @@ auto App::OnInit() -> bool {
     wxLog::SetRepetitionCounting(false);
     wxLog::SetActiveTarget(new wxLogStream(m_logStream.get()));
 
+    // Nobody may be there to close a dialog, for example in a build.
+    if (cli.scriptRequested) {
+        ConfigManager::reportFatalErrorsOnConsole();
+    }
+
     // Construct context with parsed CLI overrides — `--ide` flows into
     // ConfigManager so subsequent config/locale/theme lookups resolve
     // against the overridden resource directory by default.
@@ -270,6 +281,16 @@ auto App::OnInit() -> bool {
                                                 .encoding = cli.formatEncoding,
                                             })
                 .run(cli.formatInput));
+    }
+
+    // `script [--check] <file> [arguments]`: run the script, exit. Headless too.
+    if (cli.scriptRequested) {
+        std::exit(ScriptCommand(*m_context, ScriptCommand::Options {
+                                                .checkOnly = cli.scriptCheck,
+                                                .file = cli.scriptFile,
+                                                .arguments = cli.scriptArguments,
+                                            })
+                .run());
     }
 
     // Single instance: if another FBIde is running, forward files and exit
@@ -425,6 +446,27 @@ auto App::parseCli() const -> CliOptions {
         }
         // No transform flag → the saved format settings are applied where the
         // command is built (parseCli has no config manager); left as-is here.
+        return opts;
+    }
+
+    // `script [--check] <file> [arguments]` subcommand. Everything after the
+    // file belongs to the script, also what looks like an option.
+    if (args.GetCount() >= 2 && args[1] == "script") {
+        opts.scriptRequested = true;
+        std::size_t index = 2;
+        if (index < args.GetCount() && args[index] == "--check") {
+            opts.scriptCheck = true;
+            index += 1;
+        }
+        if (index >= args.GetCount() || args[index].StartsWith("-")) {
+            writeErrLine(index >= args.GetCount() ? wxString { "fbide: script requires a file" } : wxString::Format("fbide: unknown script option: %s", args[index]));
+            opts.parseFailed = true;
+            return opts;
+        }
+        opts.scriptFile = args[index];
+        for (index += 1; index < args.GetCount(); index++) {
+            opts.scriptArguments.Add(args[index]);
+        }
         return opts;
     }
 

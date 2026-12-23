@@ -1,0 +1,14 @@
+records
+first 1 3icon.png
+ 1file1 10-1
+ 2file2 80 1
+ 3file3 30-1
+copy 1 3icon.png
+ 1file1 10-1
+ 2file2 80 1
+ 3file3 30-1
+tag40 changed tag80
+ 120 0
+ 0-1
+ 1 0 1 4 9 0 0
+ 0 0 2

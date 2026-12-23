@@ -146,6 +146,10 @@ public:
         const wxString& userDataDirOverride = ""
     );
 
+    /// Report fatal errors on stderr instead of in a dialog, for commands that
+    /// run without a window. Call before constructing a `ConfigManager`.
+    static void reportFatalErrorsOnConsole();
+
     /// Point a category to a new file and reload it.
     void setCategoryPath(Category category, const wxString& path);
 

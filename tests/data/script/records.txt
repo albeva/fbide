@@ -1,0 +1,62 @@
+' Records and arrays, as in FreeBASIC
+Type Asset
+    source As String
+    size As Integer
+    As Double scale, weight
+    tags(Any) As String
+End Type
+
+Type Pack
+    name As String
+    icon As Asset
+    files(1 To 3) As Asset
+End Type
+
+Sub Describe(p As Pack)
+    Print p.name; LBound(p.files); UBound(p.files); p.icon.source
+    For i As Integer = LBound(p.files) To UBound(p.files)
+        Print i; p.files(i).source; p.files(i).size; UBound(p.files(i).tags)
+    Next
+End Sub
+
+Sub Grow(ByRef size As Integer, tags() As String)
+    size *= 2
+    ReDim Preserve tags(UBound(tags) + 1)
+    tags(UBound(tags)) = "tag" & size
+End Sub
+
+Function Total(p As Pack) As Integer
+    Dim sum As Integer
+    For i As Integer = LBound(p.files) To UBound(p.files)
+        sum += p.files(i).size
+    Next
+    Return sum
+End Function
+
+Print "records"
+Dim packs(1) As Pack
+packs(0).name = "first"
+packs(0).icon.source = "icon.png"
+For i As Integer = 1 To 3
+    packs(0).files(i).source = "file" & i
+    packs(0).files(i).size = i * 10
+Next
+Grow packs(0).files(2).size, packs(0).files(2).tags()
+Grow packs(0).files(2).size, packs(0).files(2).tags()
+packs(1) = packs(0)
+packs(1).name = "copy"
+packs(1).files(2).tags(0) = "changed"
+Describe packs(0)
+Describe packs(1)
+Print packs(0).files(2).tags(0); " "; packs(1).files(2).tags(0); " "; packs(1).files(2).tags(1)
+Print Total(packs(0)); packs(0).icon.scale
+
+Dim list() As Integer
+Print LBound(list); UBound(list)
+ReDim list(-1 To 3)
+For i As Integer = LBound(list) To UBound(list) : list(i) = i * i : Next
+ReDim Preserve list(-1 To 5)
+For i As Integer = LBound(list) To UBound(list) : Print list(i); : Next
+Print
+ReDim list(2)
+Print list(0); list(2); UBound(list)

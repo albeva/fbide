@@ -1,0 +1,25 @@
+' Texts, as in FreeBASIC
+Print "texts"
+Dim s As String = "The quick brown fox"
+Print Len(s); Left(s, 3); "|"; Right(s, 3); "|"; Mid(s, 5, 5); "|"; Mid(s, 11)
+Print UCase(s); LCase(s)
+Print InStr(s, "q"); InStr(6, s, "o"); InStr(s, "zebra"); InStrRev(s, "o")
+Dim word As String, count As Integer
+For i As Integer = 1 To Len(s)
+    If Mid(s, i, 1) = " " Then
+        count += 1
+        Print count; ":"; word; Len(word)
+        word = ""
+    Else
+        word &= Mid(s, i, 1)
+    End If
+Next
+Print "last:" & word & " " & count & " " & 1.5 & " " & True
+Print "[" & Trim("  x  ") & "][" & LTrim("  x") & "][" & RTrim("x  ") & "][" & Space(3) & "][" & String(4, "-") & "]"
+Print Chr(72, 105) & Asc("A") & Asc("ABC", 3); Val("3.25abc"); Val("&H10"); ValInt("42 apples")
+Print "say ""hello"""; !"\ttab\\", "column", 5
+Print "a" + "b" = "ab"; "a" <> "A"; "abc" > "abd"
+Select Case LCase("FOX")
+Case "ant" To "dog" : Print "a to d"
+Case "fox" : Print "fox"
+End Select

@@ -1,0 +1,50 @@
+' Procedures, as in FreeBASIC
+Dim Shared calls As Integer
+
+Sub Swap2(ByRef a As String, ByRef b As String)
+    Dim kept As String = a
+    a = b
+    b = kept
+End Sub
+
+Sub Change(s As String, n As Integer, ByVal t As String)
+    s &= "+" : n += 1 : t &= "+"
+    Print s; n; t
+End Sub
+
+Function Repeat(text As String, times As Integer = 2) As String
+    Dim result As String
+    For i As Integer = 1 To times
+        If i > 3 Then Exit For
+        result &= text
+    Next
+    Function = result
+End Function
+
+Function Find(list() As Integer, what As Integer) As Integer
+    For i As Integer = LBound(list) To UBound(list)
+        If list(i) = what Then Return i
+    Next
+    Return -1
+End Function
+
+Function Fibonacci(n As Integer) As Integer
+    calls += 1
+    If n < 2 Then Return n
+    Return Fibonacci(n - 1) + Fibonacci(n - 2)
+End Function
+
+Print "procedures"
+Dim one As String = "one", two As String = "two"
+Swap2 one, two
+Print one; " "; two
+Dim n As Integer = 5
+Change one, n, two
+Change (one), (n), (two)
+Print one; n; two
+Print Repeat("ab"); " "; Repeat("x", 9); " "; Repeat("y", 0); "."
+Dim list(4) As Integer = {5, 4, 3, 2, 1}
+Print Find(list(), 3); Find(list(), 9)
+Print Fibonacci(15); calls
+End
+Print "not reached"
