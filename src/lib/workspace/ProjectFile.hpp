@@ -6,6 +6,7 @@
 //
 #pragma once
 #include "pch.hpp"
+#include "document/TextEncoding.hpp"
 
 namespace fbide {
 class Project;
@@ -27,6 +28,12 @@ public:
     /// Schema version written to `format=`. Bump on incompatible changes.
     static constexpr long kFormat = 1;
 
+    /// What a file has when the project stores no encoding or line ends for it.
+    /// Part of the format rather than taken from the editor settings, so that
+    /// everyone who works on the project reads and writes the same.
+    static constexpr TextEncoding kDefaultEncoding = TextEncoding::UTF8;
+    static constexpr EolMode kDefaultEolMode = EolMode::LF; ///< See `kDefaultEncoding`.
+
     /// Why a project file could not be loaded.
     struct Error final {
         enum class Kind : std::uint8_t {
@@ -41,16 +48,21 @@ public:
         wxString where {}; ///< Offending section / entry, to show to the user.
     };
 
-    /// Fill the empty `project` with what is stored in `path`. On
-    /// failure the project is left half-built and must be discarded: loading
-    /// only part of a damaged file would drop the rest on the next save.
-    [[nodiscard]] static auto read(const std::filesystem::path& path, Project& project) -> std::expected<void, Error>;
+    /// The text stored in `path`, in the form that `format` makes: without byte
+    /// order mark, and with '\n' line ends. `nullopt` when it can't be read.
+    [[nodiscard]] static auto readText(const std::filesystem::path& path) -> std::optional<wxString>;
+
+    /// Fill the empty `project` with what is stored in `path`, and return the
+    /// text that was read. On failure the project is left half-built and must be
+    /// discarded: loading only part of a damaged file would drop the rest on the
+    /// next save.
+    [[nodiscard]] static auto read(const std::filesystem::path& path, Project& project) -> std::expected<wxString, Error>;
 
     /// The text that describes `project`.
     [[nodiscard]] static auto format(const Project& project) -> wxString;
 
     /// Write `text`, made by `format`, to `path`, replacing the file. False on
-    /// an I/O error.
+    /// an I/O error, which leaves the file as it was.
     [[nodiscard]] static auto write(const std::filesystem::path& path, const wxString& text) -> bool;
 };
 

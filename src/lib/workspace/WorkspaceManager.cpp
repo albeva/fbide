@@ -68,7 +68,11 @@ auto findMember(Project& project, const std::filesystem::path& path) -> Project:
 WorkspaceManager::WorkspaceManager(Context& ctx)
 : m_ctx(ctx)
 , m_intellisense(std::make_unique<IntellisenseService>(ctx, &ctx.getDocumentManager())) {
-    m_projectSaveTimer.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { saveProjectSession(); });
+    // Saving may show a message and load the project again. The timer also fires
+    // in the middle of a menu that uses the project, a pending call doesn't.
+    m_projectSaveTimer.Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+        m_projectSaveTimer.CallAfter([this] { onProjectSaveDue(); });
+    });
 }
 
 WorkspaceManager::~WorkspaceManager() = default;
@@ -100,8 +104,16 @@ auto WorkspaceManager::openFile(const std::filesystem::path& path, const wxConfi
     // Known document — already open, or a member of the open persistent
     // project pre-created at load. Focus it, creating its editor if needed.
     if (auto* existing = docManager.findByPath(canonical)) {
-        docManager.openEditorFor(*existing);
-        return existing;
+        if (docManager.openEditorFor(*existing)) {
+            return existing;
+        }
+        wxMessageBox(
+            wxString::Format(m_ctx.tr("messages.loadFailed"), toWxString(canonical)),
+            m_ctx.tr("project.error.title"),
+            wxICON_ERROR | wxOK,
+            m_ctx.getUIManager().getMainFrame()
+        );
+        return nullptr;
     }
 
     // Otherwise open it as a standalone document in the shared ephemeral.
@@ -180,6 +192,7 @@ auto WorkspaceManager::loadProject(const std::filesystem::path& path) -> Project
     m_project = loaded->get();
     m_projects.emplace(m_project->getId(), std::move(*loaded));
     m_project->onChange([this] { onProjectChanged(); });
+    m_projectSaveProblemShown = false;
 
     m_ctx.getFileHistory().addFile(path);
     m_ctx.getSideBarManager().showProjectTree(*m_project);
@@ -307,7 +320,8 @@ auto WorkspaceManager::documents() const -> std::vector<Document*> {
 
 auto WorkspaceManager::closeProject(Project& project) -> bool {
     // Snapshot the session (open documents, active tab, tree state) while the
-    // editors and tree are still alive, before tearing anything down.
+    // editors and tree are still alive, before tearing anything down. When the
+    // user prefers a project file that was changed on disk, closing leaves it.
     if (&project == m_project) {
         saveProjectSession();
         pauseProjectSave(true);
@@ -359,18 +373,20 @@ void WorkspaceManager::captureDocumentSession(Document& doc) {
 
 void WorkspaceManager::persistProjectFile(Document& doc) {
     if (doc.getNode() != nullptr) { // persistent-project member
-        static_cast<Project*>(doc.getProject())->save();
-        scheduleProjectSave(); // the caret and scroll position of the document
+        std::ignore = static_cast<Project*>(doc.getProject())->save();
+        // Also saves the caret and scroll position of the document, and reports
+        // when the project could not be saved.
+        scheduleProjectSave();
     }
 }
 
-void WorkspaceManager::saveProjectSession() {
+auto WorkspaceManager::saveProjectSession() -> bool {
     if (m_project == nullptr) {
-        return;
+        return true;
     }
     auto* session = m_project->session();
     if (session == nullptr) {
-        return;
+        return true;
     }
     const auto& docManager = m_ctx.getDocumentManager();
 
@@ -394,7 +410,59 @@ void WorkspaceManager::saveProjectSession() {
     session->save();
     // Opening a file may have found another encoding or other line ends than
     // the project stores.
-    m_project->save();
+    return saveProjectFile();
+}
+
+auto WorkspaceManager::saveProjectFile() -> bool {
+    auto saved = m_project->save();
+    if (saved) {
+        m_projectSaveProblemShown = false;
+        return true;
+    }
+    if (std::exchange(m_projectSaveProblemShown, true)) {
+        return true;
+    }
+
+    auto* frame = m_ctx.getUIManager().getMainFrame();
+    if (saved.error() == Project::Error::ChangedOnDisk) {
+        wxMessageDialog dlg(
+            frame,
+            m_ctx.tr("project.changedOnDisk.message"),
+            m_ctx.tr("project.changedOnDisk.title"),
+            wxYES_NO | wxNO_DEFAULT | wxICON_EXCLAMATION
+        );
+        dlg.SetYesNoLabels(m_ctx.tr("project.changedOnDisk.overwrite"), m_ctx.tr("project.changedOnDisk.load"));
+        if (dlg.ShowModal() != wxID_YES) {
+            return false;
+        }
+        saved = m_project->save(Project::SaveMode::Overwrite);
+    }
+    if (!saved) {
+        wxMessageBox(
+            m_ctx.tr("project.error.saveFailed") + "\n\n" + toWxString(m_project->getProjectFile()),
+            m_ctx.tr("project.error.title"),
+            wxICON_ERROR | wxOK,
+            frame
+        );
+    }
+    return true;
+}
+
+void WorkspaceManager::onProjectSaveDue() {
+    if (m_project == nullptr || m_projectSavePaused) {
+        return;
+    }
+    // A dialog is open, maybe one that uses the project: wait until it is closed.
+    if (!m_ctx.getUIManager().getMainFrame()->IsEnabled()) {
+        scheduleProjectSave();
+        return;
+    }
+    if (!saveProjectSession()) {
+        const auto path = m_project->getProjectFile();
+        if (closeProject(*m_project)) {
+            loadProject(path);
+        }
+    }
 }
 
 void WorkspaceManager::scheduleProjectSave() {
@@ -415,6 +483,7 @@ void WorkspaceManager::pauseProjectSave(const bool pause) {
 void WorkspaceManager::onProjectChanged() {
     m_ctx.getSideBarManager().refreshProjectTree();
     m_ctx.getUIManager().updateTitle(); // shows the project's name
+    m_projectSaveProblemShown = false;  // this change is news to the user
     scheduleProjectSave();
 }
 
@@ -427,6 +496,9 @@ auto WorkspaceManager::renamePath(const std::filesystem::path& path, const wxStr
         }
         std::error_code ec;
         std::filesystem::rename(path, newPath, ec);
+        if (!ec && m_project != nullptr) {
+            m_project->followRename(path, newPath);
+        }
         return !ec;
     });
 }
@@ -459,7 +531,7 @@ void WorkspaceManager::restoreProjectSession() {
     }
     // Restore the focused tab.
     if (const auto activeId = session->activeDocument()) {
-        if (auto* node = m_project->findNode(activeId); node != nullptr && node->document() != nullptr) {
+        if (auto* node = m_project->findNode(activeId); node != nullptr && node->document() != nullptr && node->document()->hasView()) {
             docManager.setActive(node->document());
         }
     }

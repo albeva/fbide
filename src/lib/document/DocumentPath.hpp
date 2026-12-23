@@ -30,4 +30,19 @@ namespace fbide {
 /// unchanged.
 [[nodiscard]] auto canonicalizePath(const std::filesystem::path& path) -> std::filesystem::path;
 
+/// Whether two paths are spelled the same, ignoring case where file names do.
+/// Unlike `std::filesystem::equivalent` this works for paths that no longer
+/// exist, such as the old path of a file that was just renamed or deleted.
+[[nodiscard]] auto samePath(const std::filesystem::path& lhs, const std::filesystem::path& rhs) -> bool;
+
+/// Whether `child` is somewhere below the folder `parent`. Compares spelling,
+/// like `samePath`.
+[[nodiscard]] auto underPath(const std::filesystem::path& child, const std::filesystem::path& parent) -> bool;
+
+/// Where `path` is after `from` was renamed to `to`. `nullopt` when `path` is
+/// neither `from` nor below it, so the rename doesn't affect it.
+[[nodiscard]] auto rebasePath(
+    const std::filesystem::path& path, const std::filesystem::path& from, const std::filesystem::path& to
+) -> std::optional<std::filesystem::path>;
+
 } // namespace fbide

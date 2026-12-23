@@ -52,6 +52,16 @@ TEST_F(DocumentPathTests, EmptyInputReturnsEmpty) {
     EXPECT_TRUE(canonicalizePath(fs::path {}).empty());
 }
 
+TEST_F(DocumentPathTests, RebaseFollowsARename) {
+    const auto root = fs::path { "/work" }.make_preferred();
+    const auto rebase = [&](const fs::path& path) { return rebasePath(root / path, root / "demo", root / "game"); };
+    EXPECT_EQ(rebase("demo"), root / "game");
+    EXPECT_EQ(rebase(fs::path { "demo" } / "Src" / "Main.bas"), root / "game" / "Src" / "Main.bas");
+    EXPECT_EQ(rebase("demo.fbp"), std::nullopt); // only starts with the same text
+    EXPECT_EQ(rebase("other"), std::nullopt);
+    EXPECT_EQ(rebasePath(root, root / "demo", root / "game"), std::nullopt);
+}
+
 TEST_F(DocumentPathTests, RelativePathBecomesAbsolute) {
     const TempDir dir;
     const auto file = dir.touch("hello.bas");

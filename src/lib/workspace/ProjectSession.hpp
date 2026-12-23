@@ -33,6 +33,9 @@ public:
     explicit ProjectSession(std::filesystem::path path);
     ~ProjectSession();
 
+    /// Save to `path` from now on; the project's folder was renamed.
+    void setPath(std::filesystem::path path) { m_path = std::move(path); }
+
     /// Read the file into memory (no-op when it doesn't exist).
     void load();
     /// Write the in-memory state to the file, creating its folder. Leaves the

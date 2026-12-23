@@ -6,6 +6,9 @@
 //
 #include <algorithm>
 #include <fstream>
+#ifdef __WXMSW__
+#include <share.h>
+#endif
 #include <wx/confbase.h>
 #include <wx/dir.h>
 #include <wx/ffile.h>
@@ -877,15 +880,25 @@ protected:
     [[nodiscard]] auto file() const -> fs::path { return rootDir() / "demo.fbp"; }
 
     [[nodiscard]] auto load(const wxString& text) -> std::expected<std::unique_ptr<Project>, ProjectFile::Error> {
-        std::ofstream(file(), std::ios::binary) << text.utf8_string();
+        write(text);
         return Project::loadFrom(file(), *m_catalog, *m_config);
+    }
+
+    /// What is in the project file.
+    [[nodiscard]] auto read() const -> wxString {
+        std::ifstream in(file(), std::ios::binary);
+        return wxString::FromUTF8(std::string(std::istreambuf_iterator(in), {}));
+    }
+
+    /// Replace the project file, as another program would.
+    void write(const wxString& text) const {
+        std::ofstream(file(), std::ios::binary) << text.utf8_string();
     }
 
     /// The exact bytes that saving `project` writes.
     [[nodiscard]] auto save(const Project& project) const -> wxString {
         EXPECT_TRUE(project.saveTo(file()).has_value());
-        std::ifstream in(file(), std::ios::binary);
-        return wxString::FromUTF8(std::string(std::istreambuf_iterator(in), {}));
+        return read();
     }
 
     /// Lines of `text` that `other` doesn't have.
@@ -1091,16 +1104,141 @@ TEST_F(ProjectFileTest, OnlyChangesAreSaved) {
     ASSERT_TRUE(project.has_value());
     // Something else changed the file meanwhile, for example a version control
     // system. It must survive as long as there is nothing to save.
-    std::ofstream(file(), std::ios::binary) << "elsewhere";
-    (*project)->save();
-    EXPECT_EQ(fs::file_size(file()), 9U);
+    write("elsewhere");
+    EXPECT_TRUE((*project)->save().has_value());
+    EXPECT_EQ(read(), "elsewhere");
+    write(demo());
 
     auto* readme = (*project)->findByPath(rootDir() / "README.md");
     readme->document()->setType(DocumentType::FreeBASIC);
-    (*project)->save();
-    std::ifstream in(file(), std::ios::binary);
-    const std::string saved(std::istreambuf_iterator(in), {});
-    EXPECT_NE(saved.find("[options/h7Wq2Nd]\ntype=freebasic\n"), std::string::npos) << saved;
+    EXPECT_TRUE((*project)->save().has_value());
+    EXPECT_TRUE(read().Contains("[options/h7Wq2Nd]\ntype=freebasic\n")) << read();
+}
+
+TEST_F(ProjectFileTest, ChangeMadeOutsideIsNotOverwritten) {
+    const auto project = load(demo());
+    ASSERT_TRUE(project.has_value());
+    auto pulled = demo();
+    pulled.Replace("h7Wq2Nd=README.md\n", "h7Wq2Nd=README.md\nk9Wq2Nd=pulled.bas\n");
+    write(pulled);
+
+    ASSERT_TRUE((*project)->addFile(nullptr, "mine.bas").has_value()); // saves by itself
+    EXPECT_EQ(read(), pulled);
+    EXPECT_EQ((*project)->save(), std::unexpected(Project::Error::ChangedOnDisk));
+    EXPECT_EQ(read(), pulled);
+
+    EXPECT_TRUE((*project)->save(Project::SaveMode::Overwrite).has_value());
+    EXPECT_TRUE(read().Contains("=mine.bas\n"));
+    EXPECT_FALSE(read().Contains("pulled.bas"));
+    // From here on it is the project's own file again.
+    ASSERT_TRUE((*project)->addFile(nullptr, "next.bas").has_value());
+    EXPECT_TRUE(read().Contains("=next.bas\n"));
+}
+
+TEST_F(ProjectFileTest, ConvertedLineEndsAreNoChange) {
+    const auto project = load(demo());
+    ASSERT_TRUE(project.has_value());
+    auto converted = demo();
+    converted.Replace("\n", "\r\n"); // as git does with core.autocrlf
+    write(converted);
+    ASSERT_TRUE((*project)->addFile(nullptr, "mine.bas").has_value());
+    EXPECT_TRUE(read().Contains("=mine.bas\n"));
+}
+
+TEST_F(ProjectFileTest, DeletedFileIsWrittenAgain) {
+    const auto project = load(demo());
+    ASSERT_TRUE(project.has_value());
+    fs::remove(file());
+    ASSERT_TRUE((*project)->addFile(nullptr, "mine.bas").has_value());
+    EXPECT_TRUE(read().Contains("=mine.bas\n"));
+}
+
+TEST_F(ProjectFileTest, ProtectedFileIsReportedAndKept) {
+    const wxLogNull quiet;
+    const auto project = load(demo());
+    ASSERT_TRUE(project.has_value());
+    fs::permissions(file(), fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write, fs::perm_options::remove);
+    if (wxFileName::IsFileWritable(toWxString(file()))) {
+        GTEST_SKIP() << "This user can write to protected files";
+    }
+    const auto countFiles = [&] { return std::distance(fs::directory_iterator(rootDir()), {}); };
+    const auto before = countFiles();
+    ASSERT_TRUE((*project)->addFile(nullptr, "mine.bas").has_value());
+    EXPECT_EQ((*project)->save(), std::unexpected(Project::Error::IoError));
+    EXPECT_EQ(read(), demo());
+    EXPECT_EQ(countFiles(), before + 1); // the new file, and no temporary one
+
+    // Saved with the next attempt that works.
+    fs::permissions(file(), fs::perms::owner_write, fs::perm_options::add);
+    EXPECT_TRUE((*project)->save().has_value());
+    EXPECT_TRUE(read().Contains("=mine.bas\n"));
+}
+
+#ifdef __WXMSW__
+TEST_F(ProjectFileTest, FileInUseIsReportedAndKept) {
+    const wxLogNull quiet;
+    const auto project = load(demo());
+    ASSERT_TRUE(project.has_value());
+    auto* reader = ::_wfsopen(file().c_str(), L"rb", _SH_DENYWR); // others may only read
+    ASSERT_NE(reader, nullptr);
+    const auto countFiles = [&] { return std::distance(fs::directory_iterator(rootDir()), {}); };
+    const auto before = countFiles();
+    ASSERT_TRUE((*project)->addFile(nullptr, "mine.bas").has_value());
+    EXPECT_EQ((*project)->save(), std::unexpected(Project::Error::IoError));
+    EXPECT_EQ(countFiles(), before + 1); // the new file, and no temporary one
+    std::fclose(reader);
+    EXPECT_EQ(read(), demo());
+    EXPECT_TRUE((*project)->save().has_value());
+    EXPECT_TRUE(read().Contains("=mine.bas\n"));
+}
+#endif
+
+TEST_F(ProjectFileTest, EditorDefaultsDoNotMatter) {
+    auto& editor = m_config->config()["editor"];
+    const auto encoding = editor.get_or("encoding", "UTF-8");
+    const auto eolMode = editor.get_or("eolMode", "LF");
+    editor["encoding"] = "UTF-16-LE"; // what demo() stores for socket.bas
+    editor["eolMode"] = "CRLF";
+    const auto project = load(demo());
+    ASSERT_TRUE(project.has_value());
+    EXPECT_EQ(save(**project), demo());
+    const auto* main = (*project)->findByPath(rootDir() / "src" / "main.bas")->document();
+    EXPECT_EQ(main->getEncoding(), TextEncoding::UTF8);
+    EXPECT_EQ(main->getEolMode(), EolMode::LF);
+
+    // A new file does get the defaults, and they are stored for everyone.
+    ASSERT_TRUE((*project)->addFile(nullptr, "new.bas").has_value());
+    EXPECT_TRUE(read().Contains("]\nencoding=UTF-16-LE\neolMode=CRLF\n")) << read();
+    editor["encoding"] = encoding;
+    editor["eolMode"] = eolMode;
+}
+
+TEST_F(ProjectFileTest, FollowsItsRenamedFileAndFolder) {
+    const auto project = load(demo());
+    ASSERT_TRUE(project.has_value());
+    const auto outer = rootDir().parent_path();
+    const auto moved = outer / "moved";
+
+    // Only the paths matter here. The files stay where they are.
+    (*project)->followRename(file(), rootDir() / "game.fbp");
+    EXPECT_EQ((*project)->getProjectFile(), rootDir() / "game.fbp");
+    EXPECT_EQ((*project)->getRoot()->path, rootDir());
+
+    (*project)->followRename(rootDir() / "src", rootDir() / "lib"); // neither of them
+    EXPECT_EQ((*project)->getProjectFile(), rootDir() / "game.fbp");
+
+    (*project)->followRename(rootDir(), moved);
+    EXPECT_EQ((*project)->getProjectFile(), moved / "game.fbp");
+    EXPECT_EQ((*project)->getRoot()->path, moved);
+    EXPECT_EQ((*project)->getSessionPath(), moved / ".fbide" / "session.ini");
+    auto* socket = (*project)->findByPath(moved / "src" / "net" / "socket.bas");
+    ASSERT_NE(socket, nullptr);
+    EXPECT_EQ(socket->document()->getFilePath(), moved / "src" / "net" / "socket.bas");
+    EXPECT_EQ((*project)->findByPath(rootDir() / "src"), nullptr);
+
+    (*project)->followRename(outer, outer.parent_path() / "above"); // the folder it is in
+    EXPECT_EQ((*project)->getProjectFile(), outer.parent_path() / "above" / "moved" / "game.fbp");
+    EXPECT_EQ(socket->path, outer.parent_path() / "above" / "moved" / "src" / "net" / "socket.bas");
 }
 
 TEST_F(ProjectFileTest, IdUsedTwiceIsReported) {

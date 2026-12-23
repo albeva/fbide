@@ -39,27 +39,6 @@ constexpr auto SESSION_EXT = "fbs";
 constexpr int kGoToDefinitionId = wxID_HIGHEST + 10600;
 constexpr int kGoToDeclarationId = wxID_HIGHEST + 10601;
 
-// Lexical path comparison for matching open documents to a path just renamed
-// or deleted in the IDE. std::filesystem::equivalent can't be used here: after
-// the operation the document's current (old) path no longer exists.
-auto normForCompare(const std::filesystem::path& path) -> wxString {
-    wxString str = toWxString(path);
-    while (str.length() > 1 && (str.Last() == '\\' || str.Last() == '/')) {
-        str.RemoveLast();
-    }
-    return wxFileName::IsCaseSensitive() ? str : str.Lower();
-}
-
-auto samePath(const std::filesystem::path& lhs, const std::filesystem::path& rhs) -> bool {
-    return normForCompare(lhs) == normForCompare(rhs);
-}
-
-auto underPath(const std::filesystem::path& child, const std::filesystem::path& parent) -> bool {
-    // Strictly nested: child begins with "parent<sep>". normForCompare yields
-    // native separators, so a single wxFILE_SEP_PATH check suffices.
-    return normForCompare(child).StartsWith(normForCompare(parent) + wxFILE_SEP_PATH);
-}
-
 /// File dialog → the session path to save to, or empty when cancelled.
 auto promptSaveSessionPath(Context& ctx, const wxString& defaultName) -> wxString {
     wxFileDialog dlg(
@@ -108,12 +87,6 @@ auto DocumentManager::defaultEncoding() const -> TextEncoding {
     const auto& editor = m_ctx.getConfigManager().config().at("editor");
     const auto key = editor.get_or("encoding", "UTF-8");
     return TextEncoding::parse(key.ToStdString()).value_or(TextEncoding::UTF8);
-}
-
-auto DocumentManager::defaultEolMode() const -> EolMode {
-    const auto& editor = m_ctx.getConfigManager().config().at("editor");
-    const auto key = editor.get_or("eolMode", "LF");
-    return EolMode::parse(key.ToStdString()).value_or(EolMode::LF);
 }
 
 // ---------------------------------------------------------------------------
@@ -226,54 +199,54 @@ auto DocumentManager::openDocument(const std::filesystem::path& filePath, const 
     // Already known (open tab, or a member of the open persistent project) —
     // focus it, creating its editor if needed.
     if (auto* existing = findByPath(canonical)) {
-        openEditorFor(*existing);
-        return existing;
-    }
-
-    // Verify it reads before creating anything — no empty tab on failure.
-    if (!DocumentIO::load(canonical, defaultEncoding(), defaultEolMode()).has_value()) {
-        wxLogError(m_ctx.tr("messages.loadFailed"), toWxString(canonical));
-        return nullptr;
+        return openEditorFor(*existing) ? existing : nullptr;
     }
 
     // Standalone document, owned by the shared ephemeral project.
     auto doc = std::make_unique<Document>(m_ctx.getConfigManager(), m_ctx.getConfigManager().documentTypeForPath(canonical), nullptr);
     doc->setFilePath(canonical);
     if (state != nullptr) {
-        doc->loadSessionAttributes(*state, SessionScope::Project);
+        doc->loadSessionAttributes(*state, SessionScope::Ephemeral);
     }
     auto* ptr = m_ctx.getWorkspaceManager().adoptStandalone(std::move(doc));
+    if (!openEditorFor(*ptr)) {
+        m_ctx.getWorkspaceManager().closeStandalone(ptr);
+        return nullptr;
+    }
     m_ctx.getFileHistory().addFile(canonical);
-    openEditorFor(*ptr);
     return ptr;
 }
 
-void DocumentManager::openEditorFor(Document& doc) {
+auto DocumentManager::openEditorFor(Document& doc) -> bool {
     // Already open — just focus its tab.
     if (doc.hasView()) {
         m_notebook->selectDocument(doc);
-        return;
+        return true;
+    }
+
+    // Read the file before creating anything: saving an empty tab that stands
+    // for an unreadable file would wipe the file. The document starts out with
+    // the default encoding and EOL, or with those its project or session stores.
+    std::optional<DocumentIO::LoadResult> loaded;
+    if (!doc.isNew()) {
+        loaded = DocumentIO::load(doc.getFilePath(), doc.getEncoding(), doc.getEolMode());
+        if (!loaded.has_value()) {
+            wxLogError(m_ctx.tr("messages.loadFailed"), toWxString(doc.getFilePath()));
+            return false;
+        }
     }
 
     const auto thaw = m_ctx.getUIManager().freeze();
     make_unowned<EditorPanel>(m_notebook.get(), m_ctx, doc.getType(), doc); // attaches the editor view
     doc.setSink(this);
 
-    // Populate from disk for a saved document; untitled documents start empty.
-    wxString content;
-    if (!doc.isNew()) {
-        // The document starts out with the default encoding and EOL, or with
-        // those stored in its project or session.
-        if (const auto loaded = DocumentIO::load(doc.getFilePath(), doc.getEncoding(), doc.getEolMode())) {
-            loadFile(doc, loaded->text, loaded->eolMode);
-            doc.setEncoding(loaded->encoding);
-            doc.setEolMode(loaded->eolMode);
-            doc.markSaved();
-            doc.updateModTime();
-            content = loaded->text;
-        } else {
-            wxLogError(m_ctx.tr("messages.loadFailed"), toWxString(doc.getFilePath()));
-        }
+    // Untitled documents start empty.
+    if (loaded.has_value()) {
+        loadFile(doc, loaded->text, loaded->eolMode);
+        doc.setEncoding(loaded->encoding);
+        doc.setEolMode(loaded->eolMode);
+        doc.markSaved();
+        doc.updateModTime();
     }
 
     m_watcher->addDocument(doc); // watch the file's directory for external changes
@@ -282,8 +255,9 @@ void DocumentManager::openEditorFor(Document& doc) {
     // a no-op for standalone documents).
     m_ctx.getWorkspaceManager().applyDocumentSession(doc);
     if (doc.getType() == DocumentType::FreeBASIC) {
-        submitIntellisense(&doc, content.utf8_string());
+        submitIntellisense(&doc, loaded.has_value() ? loaded->text.utf8_string() : std::string {});
     }
+    return true;
 }
 
 void DocumentManager::moveToProject(Document& doc, Project& project, Project::Node& node) {
@@ -294,7 +268,9 @@ void DocumentManager::moveToProject(Document& doc, Project& project, Project::No
     project.adoptDocument(&node, m_ctx.getWorkspaceManager().ephemeral().release(&doc));
     m_watcher->addDocument(doc);
 
-    if (stored == defaultEncoding() || stored == doc.getEncoding() || doc.isModified()) {
+    // Either default means that nobody chose an encoding for this file.
+    if (stored == ProjectFile::kDefaultEncoding || stored == defaultEncoding()
+        || stored == doc.getEncoding() || doc.isModified()) {
         return;
     }
     const auto loaded = DocumentIO::load(doc.getFilePath(), stored, doc.getEolMode());
@@ -1298,10 +1274,9 @@ auto DocumentManager::relocate(
     for (auto* doc : affected) {
         // The project already updated the paths of its own documents.
         if (renamed && doc->getNode() == nullptr) {
-            // Keep the document at the same place below a renamed folder,
-            // preserving the remainder of its path (with its original case).
-            const wxString remainder = toWxString(doc->getFilePath()).Mid(normForCompare(oldPath).length());
-            doc->setFilePath(toFsPath(toWxString(newPath) + remainder));
+            if (const auto moved = rebasePath(doc->getFilePath(), oldPath, newPath)) {
+                doc->setFilePath(*moved);
+            }
         }
         m_watcher->addDocument(*doc);
         if (renamed) {

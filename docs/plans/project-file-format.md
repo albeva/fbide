@@ -96,14 +96,13 @@ no section. The tree is rebuilt from the root down with one lookup per folder.
 ### `[options/<id>]`
 
 Settings of one file or folder. Written only for values that differ from the
-default, so most items have no section. For `encoding` and `eolMode` the default
-is the one in the user's editor settings, so users with different settings write
-different lines here (see Open questions).
+default, so most items have no section. The defaults are part of the format, not
+taken from the user's editor settings, so everyone reads and writes the same.
 
 | Key | For | Values |
 |---|---|---|
-| `encoding` | file | as in `TextEncoding`, e.g. `UTF-16-LE` |
-| `eolMode` | file | as in `EolMode`, e.g. `CRLF` |
+| `encoding` | file | as in `TextEncoding`, e.g. `UTF-16-LE`; `UTF-8` when missing |
+| `eolMode` | file | as in `EolMode`, e.g. `CRLF`; `LF` when missing |
 | `type` | file | document type, when the user overrode the detected one |
 | `sort` | folder | reserved: order of the folder's children |
 
@@ -131,6 +130,22 @@ There is no command to save a project. Each change to its name or tree writes
 the file at once, and saving a member writes a changed option of it. The file is
 left alone when its text would stay the same, so opening a project never
 modifies it.
+
+The file is replaced as a whole, through a temporary file in the same folder, so an
+interrupted save leaves the old one. Before that it is compared with what FBIde
+last read or wrote, ignoring how the lines end. When another program changed it,
+such as `git pull`, nothing is written and the user chooses:
+
+- *Load from Disk* closes the project and opens it again. The latest change made in
+  FBIde is lost from the project; files on disk stay. When the project is being
+  closed anyway, the file is just left alone.
+- *Overwrite* drops the changes made outside.
+
+A file that can't be written is reported once per change, and tried again with each
+later save.
+
+Renaming the `.fbp`, the project folder or a folder above it in FBIde's file browser
+moves the open project along.
 
 ### Loading
 
@@ -210,9 +225,8 @@ only window/cursor positions; the project still builds correctly.
 
 ## Open questions
 
-- `encoding` and `eolMode` are compared with the editor settings of whoever saves
-  the project. Defaults fixed by the format would keep the file the same for
-  everyone.
+- With git's `core.autocrlf` the same file has `CRLF` on Windows and `LF` elsewhere,
+  so `eolMode` changes with whoever saves the project.
 - `.fbide/` may host more than session state over time (build cache,
   per-user notes, etc.). Convention is established now; specific
   files come as needed.

@@ -66,7 +66,8 @@ public:
     /// its tab; otherwise create the editor, load its on-disk content (for
     /// saved documents), set the type-change sink, and add the tab. The shared
     /// path for double-clicking a project file and reopening a project member.
-    void openEditorFor(Document& doc);
+    /// Returns false, without a tab, when the file of `doc` can't be read.
+    auto openEditorFor(Document& doc) -> bool;
 
     /// Hand the open standalone document `doc` over to `project` as the document
     /// of its file `node`. The tab stays as it is, unsaved edits included. A
@@ -290,8 +291,6 @@ private:
 
     /// Config-derived default encoding used for freshly opened files.
     [[nodiscard]] auto defaultEncoding() const -> TextEncoding;
-    /// Config-derived default EOL mode used for freshly opened files.
-    [[nodiscard]] auto defaultEolMode() const -> EolMode;
 
     /// Refresh the tab text + frame title for `doc`. Combined helper
     /// because the historical `updateTabTitle` did both; preserved as

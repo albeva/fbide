@@ -493,6 +493,33 @@ TEST_F(ProjectTreeTests, RenameAndDeleteInTheFileBrowserReachTheProject) {
     EXPECT_EQ(read("demo.fbp").find("socket.bas"), std::string::npos);
 }
 
+TEST_F(ProjectTreeTests, RenamedProjectFileIsFollowed) {
+    ASSERT_TRUE(m_ctx->getWorkspaceManager().renamePath(m_root / "demo.fbp", "game.fbp"));
+    ASSERT_TRUE(m_project->addFile(nullptr, "later.bas").has_value());
+    EXPECT_NE(read("game.fbp").find("=later.bas"), std::string::npos);
+    EXPECT_FALSE(fs::exists(m_root / "demo.fbp"));
+}
+
+TEST_F(ProjectTreeTests, RenamedProjectFolderIsFollowed) {
+    auto& workspace = m_ctx->getWorkspaceManager();
+    auto* doc = workspace.openFile(m_root / "src" / "util.bas");
+    ASSERT_NE(doc, nullptr);
+    pump(700); // the session is saved, below the folder too
+
+    ASSERT_TRUE(workspace.renamePath(m_root, "moved"));
+    m_root = m_dir / "moved";
+    EXPECT_EQ(doc->getFilePath(), m_root / "src" / "util.bas");
+    doc->getEditor()->AppendText("print 4\n");
+    EXPECT_TRUE(documents().saveFile(*doc));
+    EXPECT_NE(read("src/util.bas").find("print 4"), std::string::npos);
+    EXPECT_TRUE(m_project->addFile(nullptr, "later.bas").has_value());
+    EXPECT_NE(read("demo.fbp").find("=later.bas"), std::string::npos);
+    EXPECT_EQ(outline(), "lib src[net[socket.bas] util.bas] later.bas main.bas") << outline();
+    workspace.saveProjectSession();
+    EXPECT_NE(read(".fbide/session.ini").find("open=e8Tz3kP"), std::string::npos);
+    EXPECT_FALSE(fs::exists(m_dir / "demo"));
+}
+
 TEST_F(ProjectTreeTests, UsesTheIconsOfTheFileBrowser) {
     EXPECT_EQ(m_tree->GetImageList(), FileIcons::images());
     EXPECT_EQ(m_tree->GetItemImage(item("src")), FileIcons::folder());
@@ -523,6 +550,86 @@ TEST_F(ProjectTreeTests, EncodingIsSavedWithTheFile) {
     doc->setEncoding(TextEncoding::UTF16_LE);
     ASSERT_TRUE(documents().saveFile(*doc));
     EXPECT_NE(read("demo.fbp").find("[options/d4Rb9nW]\nencoding=UTF-16-LE\n"), std::string::npos);
+}
+
+TEST_F(ProjectTreeTests, FailedSaveIsReportedOnce) {
+    auto& workspace = m_ctx->getWorkspaceManager();
+    fs::permissions(m_root / "demo.fbp", fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write, fs::perm_options::remove);
+    if (wxFileName::IsFileWritable(toWxString(m_root / "demo.fbp"))) {
+        GTEST_SKIP() << "This user can write to protected files";
+    }
+    const DialogAnswer ok(wxID_OK);
+    ASSERT_TRUE(m_project->addFile(nullptr, "one.bas").has_value());
+    EXPECT_TRUE(pumpUntil([&] { return ok.count() == 1; }));
+    workspace.openFile(m_root / "main.bas"); // tries again
+    pump(700);
+    EXPECT_EQ(ok.count(), 1);
+    ASSERT_TRUE(m_project->addFile(nullptr, "two.bas").has_value()); // another change
+    EXPECT_TRUE(pumpUntil([&] { return ok.count() == 2; }));
+
+    fs::permissions(m_root / "demo.fbp", fs::perms::owner_write, fs::perm_options::add);
+    EXPECT_TRUE(workspace.saveProjectSession());
+    EXPECT_NE(read("demo.fbp").find("=one.bas"), std::string::npos);
+    EXPECT_NE(read("demo.fbp").find("=two.bas"), std::string::npos);
+    EXPECT_EQ(ok.count(), 2);
+}
+
+TEST_F(ProjectTreeTests, ProjectChangedOutsideCanBeLoaded) {
+    auto& workspace = m_ctx->getWorkspaceManager();
+    workspace.openFile(m_root / "main.bas");
+    write("demo.fbp", "format=1\nname=Demo\n[files]\nd4Rb9nW=main.bas\nk9Wq2Nd=pulled.bas\n");
+    const auto pulled = read("demo.fbp");
+    ASSERT_TRUE(m_project->addFile(nullptr, "mine.bas").has_value());
+    EXPECT_EQ(read("demo.fbp"), pulled);
+
+    const DialogAnswer load(wxID_NO);
+    EXPECT_TRUE(pumpUntil([&] { return workspace.getProject()->findByPath(m_root / "pulled.bas") != nullptr; }));
+    EXPECT_EQ(load.count(), 1);
+    EXPECT_EQ(workspace.getProject()->findByPath(m_root / "mine.bas"), nullptr);
+    EXPECT_TRUE(fs::exists(m_root / "mine.bas"));
+    ASSERT_NE(documents().getActive(), nullptr); // the tab is back
+    EXPECT_EQ(documents().getActive()->getFilePath(), m_root / "main.bas");
+    pump(700);
+    EXPECT_EQ(load.count(), 1);
+}
+
+TEST_F(ProjectTreeTests, ProjectChangedOutsideCanBeOverwritten) {
+    write("demo.fbp", "format=1\nname=Demo\n[files]\nk9Wq2Nd=pulled.bas\n");
+    const DialogAnswer overwrite(wxID_YES);
+    ASSERT_TRUE(m_project->addFile(nullptr, "mine.bas").has_value());
+    EXPECT_TRUE(pumpUntil([&] { return read("demo.fbp").find("=mine.bas") != std::string::npos; }));
+    EXPECT_EQ(overwrite.count(), 1);
+    EXPECT_EQ(m_ctx->getWorkspaceManager().getProject(), m_project);
+    EXPECT_EQ(read("demo.fbp").find("pulled.bas"), std::string::npos);
+}
+
+TEST_F(ProjectTreeTests, ClosingKeepsAProjectChangedOutside) {
+    write("demo.fbp", "format=1\nname=Demo\n[files]\nk9Wq2Nd=pulled.bas\n");
+    const auto pulled = read("demo.fbp");
+    const DialogAnswer load(wxID_NO);
+    ASSERT_TRUE(m_project->addFile(nullptr, "mine.bas").has_value());
+    EXPECT_TRUE(m_ctx->getWorkspaceManager().closeProject(*m_project));
+    EXPECT_EQ(load.count(), 1);
+    EXPECT_EQ(read("demo.fbp"), pulled);
+    EXPECT_EQ(m_ctx->getWorkspaceManager().getProject(), nullptr);
+}
+
+TEST_F(ProjectTreeTests, UnreadableFileIsNotOpened) {
+    // An empty tab would wipe the file when it is saved. A folder can't be read
+    // as a file on any platform.
+    auto& workspace = m_ctx->getWorkspaceManager();
+    ASSERT_NE(workspace.openFile(m_root / "main.bas"), nullptr);
+    ASSERT_TRUE(workspace.closeProject(*m_project));
+    fs::remove(m_root / "main.bas");
+    fs::create_directories(m_root / "main.bas" / "content");
+
+    const DialogAnswer ok(wxID_OK);
+    open(); // the session has the file open
+    EXPECT_EQ(documents().getCount(), 0U);
+    EXPECT_EQ(ok.count(), 0);
+    EXPECT_EQ(workspace.openFile(m_root / "main.bas"), nullptr);
+    EXPECT_EQ(ok.count(), 1);
+    EXPECT_EQ(documents().getCount(), 0U);
 }
 
 TEST_F(ProjectTreeTests, OpenFoldersAndTabsComeBack) {

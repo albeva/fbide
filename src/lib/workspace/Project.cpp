@@ -8,6 +8,7 @@
 #include "ProjectSession.hpp"
 #include "config/ConfigManager.hpp"
 #include "document/Document.hpp"
+#include "document/DocumentPath.hpp"
 #include "document/DocumentType.hpp"
 #include "utils/PathConversions.hpp"
 #include "utils/PlatformTrash.hpp"
@@ -341,6 +342,19 @@ auto Project::renameNode(Node* node, const wxString& newName) -> std::expected<v
     return {};
 }
 
+void Project::followRename(const fs::path& from, const fs::path& to) {
+    const auto projectFile = rebasePath(m_projectFile, from, to);
+    if (!projectFile) {
+        return; // the project file is in the root, so that didn't move either
+    }
+    m_projectFile = *projectFile;
+    if (const auto root = rebasePath(m_root->path, from, to)) {
+        setNodePath(m_root, *root);
+        m_session->setPath(getSessionPath());
+    }
+    changed();
+}
+
 auto Project::findNode(const Node::Id id) -> Node* {
     const auto it = m_nodes.find(id);
     return it != m_nodes.end() ? it->second.get() : nullptr;
@@ -524,34 +538,50 @@ auto Project::saveTo(const fs::path& projectFile) const -> std::expected<void, E
 auto Project::loadFrom(const fs::path& projectFile, CompilerConfigCatalog& catalog, ConfigManager& config)
     -> std::expected<std::unique_ptr<Project>, ProjectFile::Error> {
     auto project = std::make_unique<Project>(catalog, config, toWxString(projectFile.stem()), projectFile.parent_path());
-    if (auto result = ProjectFile::read(projectFile, *project); !result) {
-        return std::unexpected(std::move(result).error());
+    auto text = ProjectFile::read(projectFile, *project);
+    if (!text) {
+        return std::unexpected(std::move(text).error());
     }
     project->sortTree(project->m_root);
     project->m_projectFile = projectFile;
+    project->m_fileText = std::move(*text);
     project->m_savedText = ProjectFile::format(*project);
     project->m_session = std::make_unique<ProjectSession>(project->getSessionPath());
     project->m_session->load();
     return project;
 }
 
-void Project::save() {
+auto Project::save(const SaveMode mode) -> std::expected<void, Error> {
     if (m_projectFile.empty()) {
-        return;
+        return {};
     }
     auto text = ProjectFile::format(*this);
     if (text == m_savedText) {
-        return;
+        return {};
+    }
+    // The file is written as a whole, which would drop what someone else added,
+    // for example by updating from version control. A file that is gone has
+    // nothing to lose.
+    if (std::error_code ec; mode == SaveMode::KeepOther && fs::exists(m_projectFile, ec)) {
+        const auto onDisk = ProjectFile::readText(m_projectFile);
+        if (!onDisk) {
+            return std::unexpected(Error::IoError);
+        }
+        if (*onDisk != m_fileText) {
+            return std::unexpected(Error::ChangedOnDisk);
+        }
     }
     if (!ProjectFile::write(m_projectFile, text)) {
         wxLogError("Failed to save project file '%s'", toWxString(m_projectFile));
-        return;
+        return std::unexpected(Error::IoError);
     }
+    m_fileText = text;
     m_savedText = std::move(text);
+    return {};
 }
 
 void Project::changed() {
-    save();
+    std::ignore = save(); // the listener has it saved again, and reports a failure
     if (m_listener) {
         m_listener();
     }

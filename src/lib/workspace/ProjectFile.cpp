@@ -193,19 +193,29 @@ auto checkLines(const wxString& text) -> std::expected<void, Error> {
 }
 } // namespace
 
-auto ProjectFile::read(const std::filesystem::path& path, Project& project) -> std::expected<void, Error> {
+auto ProjectFile::readText(const std::filesystem::path& path) -> std::optional<wxString> {
     wxString text;
     if (wxFFile file; !file.Open(toWxString(path), "rb") || !file.ReadAll(&text, wxConvUTF8)) {
-        return std::unexpected(Error { .kind = Error::Kind::Unreadable });
+        return std::nullopt;
     }
     // Some editors add a byte order mark, which would become part of the first key.
     if (text.StartsWith(wxString(wxUniChar(0xFEFF)))) {
         text.erase(0, 1);
     }
-    if (auto result = checkLines(text); !result) {
-        return result;
+    // Version control may convert the line ends.
+    text.Replace("\r\n", "\n");
+    return text;
+}
+
+auto ProjectFile::read(const std::filesystem::path& path, Project& project) -> std::expected<wxString, Error> {
+    auto text = readText(path);
+    if (!text) {
+        return std::unexpected(Error { .kind = Error::Kind::Unreadable });
     }
-    wxStringInputStream in(text);
+    if (auto result = checkLines(*text); !result) {
+        return std::unexpected(std::move(result).error());
+    }
+    wxStringInputStream in(*text);
     wxFileConfig cfg(in, wxConvUTF8);
     cfg.SetExpandEnvVars(false); // '$' and '%' are legal in file names
 
@@ -226,7 +236,10 @@ auto ProjectFile::read(const std::filesystem::path& path, Project& project) -> s
             return std::unexpected(Error { .kind = Error::Kind::InvalidEntry, .where = "session=" + session });
         }
     }
-    return ProjectFileReader(cfg, project).read();
+    if (auto result = ProjectFileReader(cfg, project).read(); !result) {
+        return std::unexpected(std::move(result).error());
+    }
+    return std::move(*text);
 }
 
 // ---------------------------------------------------------------------------
@@ -296,6 +309,20 @@ auto ProjectFile::format(const Project& project) -> wxString {
 }
 
 auto ProjectFile::write(const std::filesystem::path& path, const wxString& text) -> bool {
-    wxFFile out;
-    return out.Open(toWxString(path), "wb") && out.Write(text, wxConvUTF8) && out.Close();
+    // Replace the file as a whole: writing into it would leave a damaged project
+    // behind when that is interrupted. A write-protected file could be replaced
+    // too on some platforms, but is protected for a reason.
+    const auto name = toWxString(path);
+    if (wxFileName::FileExists(name) && !wxFileName::IsFileWritable(name)) {
+        return false;
+    }
+    wxTempFile out(name);
+    if (!out.IsOpened()) {
+        return false;
+    }
+    if (out.Write(text, wxConvUTF8) && out.Commit()) {
+        return true;
+    }
+    out.Discard(); // a failed Commit leaves the temporary file behind
+    return false;
 }

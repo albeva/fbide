@@ -287,9 +287,10 @@ public:
 
     /// Write this document's persistable attributes into `cfg` at its
     /// already-selected path/group, limited to `scope` (see `SessionScope`):
-    /// project-scope writes encoding / EOL (when non-default) and the type
-    /// override; runtime-scope writes scroll / caret / folds. Shared by the
-    /// `.fbs` session, the `.fbide/session.ini`, and the `.fbp`.
+    /// project-scope writes encoding / EOL (when not the default, which for the
+    /// `.fbp` is `ProjectFile::kDefaultEncoding`) and the type override;
+    /// runtime-scope writes scroll / caret / folds. Shared by the `.fbs` session,
+    /// the `.fbide/session.ini`, and the `.fbp`.
     void setSessionAttributes(wxConfigBase& cfg, SessionScope scope);
 
     /// Read + apply the `scope` slice of attributes previously written by

@@ -285,13 +285,15 @@ void Document::setSessionAttributes(wxConfigBase& cfg, const SessionScope scope)
     // Project-meaningful state (encoding / EOL / type) — versioned in the `.fbp`,
     // also part of the standalone `.fbs`. Needs no editor.
     if (scope != SessionScope::Session) {
-        // Only persist encoding / EOL when they differ from the config default —
-        // a default value is re-derived on open, so storing it is just noise.
+        // Only persist encoding / EOL when they differ from the default — a
+        // default value is re-derived on open, so storing it is just noise. A
+        // project is shared, so there the user's own defaults don't count.
         // They describe the file on disk, so unsaved changes don't count.
-        if (m_savedEncoding != defaultEncodingFromConfig(m_config)) {
+        const bool shared = scope == SessionScope::Project;
+        if (m_savedEncoding != (shared ? ProjectFile::kDefaultEncoding : defaultEncodingFromConfig(m_config))) {
             cfg.Write("encoding", wxString(m_savedEncoding.toString()));
         }
-        if (m_savedEolMode != defaultEolModeFromConfig(m_config)) {
+        if (m_savedEolMode != (shared ? ProjectFile::kDefaultEolMode : defaultEolModeFromConfig(m_config))) {
             cfg.Write("eolMode", wxString(m_savedEolMode.toString()));
         }
         if (m_typeOverridden) {
@@ -339,6 +341,10 @@ void Document::loadSessionAttributes(const wxConfigBase& cfg, const SessionScope
         // Encoding and EOL decide how the file is read, so they only apply
         // before that. An open document keeps what its text was read with.
         if (!hasView()) {
+            if (scope == SessionScope::Project) {
+                setEncoding(ProjectFile::kDefaultEncoding);
+                setEolMode(ProjectFile::kDefaultEolMode);
+            }
             wxString encKey;
             if (cfg.Read("encoding", &encKey) && !encKey.empty()) {
                 if (const auto enc = TextEncoding::parse(encKey.ToStdString())) {

@@ -85,10 +85,11 @@ public:
     /// to add the existing item); `IoError` / `InvalidName` are usually fatal
     /// for the attempted op.
     enum class Error : std::uint8_t {
-        Clash,       ///< Target path / name already exists on disk.
-        IoError,     ///< Filesystem operation failed.
-        InvalidName, ///< Name is empty or contains a path separator.
-        OutOfTree,   ///< Target path lives outside the project root.
+        Clash,         ///< Target path / name already exists on disk.
+        IoError,       ///< Filesystem operation failed.
+        InvalidName,   ///< Name is empty or contains a path separator.
+        OutOfTree,     ///< Target path lives outside the project root.
+        ChangedOnDisk, ///< Another program changed the project file.
     };
 
     /// How `removeNode` treats the on-disk artifact.
@@ -211,6 +212,11 @@ public:
     /// differ from the current name in case only.
     auto renameNode(Node* node, const wxString& newName) -> std::expected<void, Error>;
 
+    /// The file or folder `from` was just renamed to `to` on disk. Follow it when
+    /// it is the project file, the project's folder, or a folder above that; a
+    /// member of the project is renamed with `renameNode` instead.
+    void followRename(const std::filesystem::path& from, const std::filesystem::path& to);
+
     /// Resolve an ID back to a live node, or null.
     [[nodiscard]] auto findNode(Node::Id id) -> Node*;
     /// Const overload of `findNode`.
@@ -248,12 +254,19 @@ public:
     /// not touched. `Error::IoError` if the file cannot be written.
     [[nodiscard]] auto saveTo(const std::filesystem::path& projectFile) const -> std::expected<void, Error>;
 
+    /// What `save` does when another program changed the project file.
+    enum class SaveMode : std::uint8_t {
+        KeepOther, ///< Leave the file alone and fail with `Error::ChangedOnDisk`.
+        Overwrite, ///< Replace what the other program wrote.
+    };
+
     /// Write the backing `.fbp`; no-op when the project has no backing file, or
     /// when nothing in it changed since it was loaded or saved. Each change to
     /// the project calls this. What changes on a document instead — encoding,
     /// line endings, type override — is saved through
-    /// `WorkspaceManager::persistProjectFile`.
-    void save();
+    /// `WorkspaceManager::persistProjectFile`. After a failure the next call
+    /// tries again; `WorkspaceManager` tells the user.
+    auto save(SaveMode mode = SaveMode::KeepOther) -> std::expected<void, Error>;
 
     /// Construct a project from a `.fbp`, rebuilding the tree with its stored
     /// node ids, anchored at `projectFile.parent_path()`. Subsequent mutations
@@ -349,6 +362,7 @@ private:
     wxString m_name;                                             ///< Project display name (title bar + tree root label).
     std::filesystem::path m_projectFile;                         ///< `.fbp` path for auto-save (empty = not persisted).
     wxString m_savedText;                                        ///< What `m_projectFile` holds, in the form we write.
+    wxString m_fileText;                                         ///< What `m_projectFile` holds, as it was read or written last.
     wxString m_sessionFile = ".fbide/session.ini";               ///< Session file, relative to the root.
     std::unique_ptr<ProjectSession> m_session;                   ///< Session sidecar (null until loaded from disk).
     std::function<void()> m_listener;                            ///< Told about changes, see `onChange`.

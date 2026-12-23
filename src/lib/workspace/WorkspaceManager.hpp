@@ -128,8 +128,10 @@ public:
 
     /// Flush the open project's session (open documents, active tab, expanded
     /// folders, selected node) and its `.fbp` to disk. No-op when no persistent
-    /// project is open. Needs the editors and tree alive.
-    void saveProjectSession();
+    /// project is open. Needs the editors and tree alive. Tells the user when the
+    /// `.fbp` can't be saved. Returns false when another program changed it and
+    /// the user wants that version rather than the one that is open.
+    auto saveProjectSession() -> bool;
 
     /// Call `saveProjectSession` in a moment, once for a burst of changes. Called
     /// when something the session records changes. No-op while paused.
@@ -140,7 +142,8 @@ public:
     void pauseProjectSave(bool pause);
 
     /// Rename the file or folder at `path` to `newName`. The open project and
-    /// open documents follow. Returns false when it failed.
+    /// open documents follow, also when it is the project file itself or a
+    /// folder that contains the project. Returns false when it failed.
     auto renamePath(const std::filesystem::path& path, const wxString& newName) -> bool;
 
     /// Close the documents of a file or folder that was just deleted, and take
@@ -182,6 +185,13 @@ private:
     /// The open project changed its name or tree: bring the rest up to date.
     void onProjectChanged();
 
+    /// The delay of `scheduleProjectSave` is over.
+    void onProjectSaveDue();
+
+    /// Save the `.fbp` of the open project. See `saveProjectSession` for what
+    /// happens when that fails.
+    auto saveProjectFile() -> bool;
+
     Context& m_ctx;
     /// Open persistent projects (currently at most one at a time).
     std::unordered_map<ProjectBase::Id, std::unique_ptr<ProjectBase>> m_projects;
@@ -190,6 +200,9 @@ private:
     Project* m_project = nullptr;
     wxTimer m_projectSaveTimer;       ///< Delays `scheduleProjectSave`.
     bool m_projectSavePaused = false; ///< See `pauseProjectSave`.
+    /// The user knows that the project's last change isn't saved. Saving is tried
+    /// again and again, which must not show the same message each time.
+    bool m_projectSaveProblemShown = false;
     /// The shared ephemeral project owning all standalone documents — lazily
     /// created (see `ephemeral()`), permanent once created.
     std::unique_ptr<EphemeralProject> m_ephemeral;

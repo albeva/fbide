@@ -86,6 +86,13 @@ TEST_F(StoredEncodingTests, SessionFileIsReadWithIt) {
     EXPECT_EQ(doc->getEditor()->GetCurrentPos(), 3);
 }
 
+TEST_F(StoredEncodingTests, SessionWithoutEncodingUsesTheEditorDefault) {
+    // A session is personal and leaves out what equals the editor settings.
+    m_ctx->getConfigManager().config()["editor"]["encoding"] = "Windows-1252";
+    workspace().openFile(write("demo.fbs", "[session]\nversion=3\n[file_000]\npath=util.bi\n"));
+    expectText(m_ctx->getDocumentManager().findByPath(m_file), TextEncoding::Windows_1252);
+}
+
 TEST_F(StoredEncodingTests, SessionKeepsUnsavedEditsOfAnOpenFile) {
     auto* doc = workspace().openFile(m_file);
     ASSERT_NE(doc, nullptr);
@@ -130,7 +137,7 @@ TEST_F(StoredEncodingTests, DiscardedChangeIsForgotten) {
     auto* doc = workspace().openFile(m_file);
     ASSERT_NE(doc, nullptr);
     doc->setEncoding(TextEncoding::Windows_1251);
-    project->save(); // happens on any change to the project
+    EXPECT_TRUE(project->save().has_value()); // happens on any change to the project
     EXPECT_NE(read(m_dir / "demo.fbp").find("encoding=Windows-1252\n"), std::string::npos);
 
     doc->detachView(); // the editor goes away without a save
