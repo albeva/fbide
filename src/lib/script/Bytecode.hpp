@@ -53,12 +53,9 @@ enum class Opcode : std::uint8_t {
     EraseReference,   ///< () -> ()
     BoundOfReference, ///< a: 1 for the upper. () -> Integer
 
-    // Arrays and records as values
-    MakeArray,    ///< a: type of an element, b: number of values that will follow. lower, upper -> array
-    SetItem,      ///< a: number of the item from 0. array, value -> array
-    ItemOfValue,  ///< array, index -> value
-    FieldOfValue, ///< a: field. record -> value
-    BoundOfValue, ///< a: 1 for the upper. array -> Integer
+    // Arrays with their first values
+    MakeArray, ///< a: type of an element, b: number of values that will follow. lower, upper -> array
+    SetItem,   ///< a: number of the item from 0. array, value -> array
 
     // Operators
     Unary,   ///< a: `UnaryOperator`. x -> value

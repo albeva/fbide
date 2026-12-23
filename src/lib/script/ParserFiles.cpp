@@ -7,6 +7,23 @@
 #include "script/Parser.hpp"
 using namespace fbide::script;
 
+template<typename... Arguments>
+auto Parser::makeStatement(const Position position, std::string name, Arguments... arguments) -> ExpressionPtr {
+    std::vector<ExpressionPtr> list;
+    const auto add = [&](ExpressionPtr argument) {
+        if (argument != nullptr) {
+            list.push_back(std::move(argument));
+        }
+    };
+    (add(std::move(arguments)), ...);
+    const auto depth = depthOf(list);
+    return make(position, NameExpression { .name = std::move(name), .arguments = std::move(list), .isStatement = true }, depth);
+}
+
+auto Parser::makeText(const Position position, std::string text) -> ExpressionPtr {
+    return make(position, LiteralExpression { .value = std::move(text) });
+}
+
 // ---------------------------------------------------------------------------
 // Statements that write or read values
 // ---------------------------------------------------------------------------
@@ -28,10 +45,7 @@ auto Parser::parsePrint() -> Statement::Node {
     // One call for each value, with what follows it.
     FileStatement statement { .number = parseFileNumber() };
     const auto addCall = [&](std::string name, ExpressionPtr value, std::string after) {
-        std::vector<ExpressionPtr> arguments;
-        arguments.push_back(value == nullptr ? make(position, LiteralExpression { .value = "" }) : std::move(value));
-        arguments.push_back(make(position, LiteralExpression { .value = std::move(after) }));
-        statement.calls.push_back(makeStatement(position, std::move(name), std::move(arguments)));
+        statement.calls.push_back(makeStatement(position, std::move(name), value == nullptr ? makeText(position, "") : std::move(value), makeText(position, std::move(after))));
     };
     expect(TokenKind::Comma, "','");
     auto items = parsePrintItems(isWrite);
@@ -66,32 +80,18 @@ auto Parser::parsePrintItems(const bool isWrite) -> std::vector<PrintStatement::
 }
 
 auto Parser::parseInput() -> FileStatement {
-    const auto position = advance().position;
+    const auto position = peek().position;
+    const auto isLine = accept(TokenKind::Line);
+    expect(TokenKind::Input, "'Input'");
     if (!at(TokenKind::Hash)) {
-        fail(ErrorCode::Unsupported, position, "Scripts can't ask for input. " + quote("Input #1, name") + " reads from a file");
+        fail(ErrorCode::Unsupported, position, "Scripts can't ask for input. " + quote(isLine ? "Line Input #1, text" : "Input #1, name") + " reads from a file");
     }
     FileStatement statement { .number = parseFileNumber() };
     expect(TokenKind::Comma, "','");
     do {
-        const auto start = peek().position;
-        std::vector<ExpressionPtr> arguments;
-        arguments.push_back(parseTarget());
-        statement.calls.push_back(makeStatement(start, "Input #", std::move(arguments)));
-    } while (accept(TokenKind::Comma));
-    return statement;
-}
-
-auto Parser::parseLineInput() -> FileStatement {
-    const auto position = advance().position;
-    expect(TokenKind::Input, "'Input'");
-    if (!at(TokenKind::Hash)) {
-        fail(ErrorCode::Unsupported, position, "Scripts can't ask for input. " + quote("Line Input #1, text") + " reads from a file");
-    }
-    FileStatement statement { .number = parseFileNumber() };
-    expect(TokenKind::Comma, "','");
-    std::vector<ExpressionPtr> arguments;
-    arguments.push_back(parseTarget());
-    statement.calls.push_back(makeStatement(position, "Line Input #", std::move(arguments)));
+        const auto start = isLine ? position : peek().position;
+        statement.calls.push_back(makeStatement(start, isLine ? "Line Input #" : "Input #", parseTarget()));
+    } while (!isLine && accept(TokenKind::Comma));
     return statement;
 }
 
@@ -124,9 +124,7 @@ auto Parser::parseOpen(const bool isFunction) -> ExpressionPtr {
     // In the function, the parts can have commas between them.
     const auto separate = [&] { return isFunction && accept(TokenKind::Comma); };
 
-    std::vector<ExpressionPtr> arguments;
-    const auto addText = [&](std::string text) { arguments.push_back(make(position, LiteralExpression { .value = std::move(text) })); };
-    arguments.push_back(parseExpression());
+    auto path = parseExpression();
     separate();
     expect(TokenKind::For, "'For' and a mode such as 'Input'");
     const auto modePosition = peek().position;
@@ -148,24 +146,21 @@ auto Parser::parseOpen(const bool isFunction) -> ExpressionPtr {
         if (isBinary) {
             mode = access == "read" ? "input" : "output";
         }
-        addText(std::move(mode));
-    } else {
-        addText(std::move(mode));
-        addText(std::move(access));
-        arguments.push_back(encoding != nullptr ? std::move(encoding) : make(position, LiteralExpression { .value = "ascii" }));
+    } else if (encoding == nullptr) {
+        encoding = makeText(position, "ascii");
     }
     if (at(TokenKind::Shared)) {
         fail(ErrorCode::Unsupported, peek().position, "Scripts can't lock files, leave out " + quote(peek().text));
     }
     expect(TokenKind::As, "'As' and the number of the file");
-    arguments.push_back(parseFileNumber());
+    auto number = parseFileNumber();
     if (atWord("len")) {
         fail(ErrorCode::Unsupported, peek().position, "'Len' is only for 'Random' files, leave it out");
     }
     if (isFunction) {
         expect(TokenKind::ParenClose, "')'");
     }
-    return makeStatement(position, isPipe ? "Open Pipe" : "Open", std::move(arguments));
+    return makeStatement(position, isPipe ? "Open Pipe" : "Open", std::move(path), makeText(position, std::move(mode)), isPipe ? nullptr : makeText(position, std::move(access)), std::move(encoding), std::move(number));
 }
 
 auto Parser::parseOpenMode() -> std::string {
@@ -205,14 +200,10 @@ auto Parser::parseAccess() -> std::string {
 auto Parser::parseClose() -> FileStatement {
     const auto position = advance().position;
     FileStatement statement;
-    if (atStatementEnd()) {
-        statement.calls.push_back(makeStatement(position, "Close", {}));
-        return statement;
-    }
     do {
-        std::vector<ExpressionPtr> arguments;
-        arguments.push_back(parseFileNumber());
-        statement.calls.push_back(makeStatement(position, "Close", std::move(arguments)));
+        // Only the first can be missing, which closes all files.
+        const auto isAll = statement.calls.empty() && atStatementEnd();
+        statement.calls.push_back(makeStatement(position, "Close", isAll ? nullptr : parseFileNumber()));
     } while (accept(TokenKind::Comma));
     return statement;
 }
@@ -220,12 +211,9 @@ auto Parser::parseClose() -> FileStatement {
 auto Parser::parseCloseFunction() -> ExpressionPtr {
     const auto position = advance().position;
     expect(TokenKind::ParenOpen, "'('");
-    std::vector<ExpressionPtr> arguments;
-    if (!at(TokenKind::ParenClose)) {
-        arguments.push_back(parseFileNumber());
-    }
+    auto number = at(TokenKind::ParenClose) ? nullptr : parseFileNumber();
     expect(TokenKind::ParenClose, "')'");
-    return makeStatement(position, "Close", std::move(arguments));
+    return makeStatement(position, "Close", std::move(number));
 }
 
 // ---------------------------------------------------------------------------
@@ -239,33 +227,31 @@ auto Parser::parseTransfer(const bool isFunction) -> ExpressionPtr {
     if (isFunction) {
         expect(TokenKind::ParenOpen, "'('");
     }
-    std::vector<ExpressionPtr> arguments;
-    arguments.push_back(parseFileNumber());
+    auto number = parseFileNumber();
     expect(TokenKind::Comma, "','");
     // Without a position it goes on where it is.
-    arguments.push_back(at(TokenKind::Comma) ? make(peek().position, LiteralExpression { .value = 0 }) : parseExpression());
+    auto position = at(TokenKind::Comma) ? make(peek().position, LiteralExpression { .value = 0 }) : parseExpression();
     expect(TokenKind::Comma, "','");
-    arguments.push_back(isGet ? parseTarget() : parseExpression());
+    auto value = isGet ? parseTarget() : parseExpression();
+    ExpressionPtr bytesRead;
     if (accept(TokenKind::Comma)) {
         if (!isGet || !at(TokenKind::Comma)) {
             fail(ErrorCode::Unsupported, peek().position, quote(name) + " takes one value or a whole array, leave out the amount");
         }
         advance();
-        arguments.push_back(parseTarget());
+        bytesRead = parseTarget();
     }
     if (isFunction) {
         expect(TokenKind::ParenClose, "')'");
     }
-    return makeStatement(word.position, name, std::move(arguments));
+    return makeStatement(word.position, name, std::move(number), std::move(position), std::move(value), std::move(bytesRead));
 }
 
 auto Parser::parseSeek() -> CallStatement {
     const auto position = advance().position;
-    std::vector<ExpressionPtr> arguments;
-    arguments.push_back(parseFileNumber());
+    auto number = parseFileNumber();
     expect(TokenKind::Comma, "','");
-    arguments.push_back(parseExpression());
-    return { .call = makeStatement(position, "Seek #", std::move(arguments)) };
+    return { .call = makeStatement(position, "Seek #", std::move(number), parseExpression()) };
 }
 
 auto Parser::parseInputFunction() -> ExpressionPtr {
@@ -290,9 +276,4 @@ auto Parser::parseInputFunction() -> ExpressionPtr {
 auto Parser::parseFileNumber() -> ExpressionPtr {
     accept(TokenKind::Hash);
     return parseExpression();
-}
-
-auto Parser::makeStatement(const Position position, std::string name, std::vector<ExpressionPtr> arguments) -> ExpressionPtr {
-    const auto depth = depthOf(arguments);
-    return make(position, NameExpression { .name = std::move(name), .arguments = std::move(arguments), .isStatement = true }, depth);
 }

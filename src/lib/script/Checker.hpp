@@ -33,7 +33,9 @@ private:
     void error(ErrorCode code, Position position, std::string message);
     /// Report a name that nothing defines, unless a broken line has it.
     void unknownName(std::string_view path, Position position, std::string message);
-    void ambiguousName(const std::string& name, Position position, const Names::Ambiguity& ambiguity);
+    /// Whether a name stands for one thing. Otherwise reports it, with `message`
+    /// when nothing has this name.
+    [[nodiscard]] auto isFound(const Names::Meaning& meaning, const std::string& name, Position position, std::string message) -> bool;
 
     // Declarations outside of procedures and blocks, known in the whole script
     void declareNamespaces(const Block& block);

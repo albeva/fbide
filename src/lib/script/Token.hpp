@@ -132,11 +132,11 @@ struct Token {
 struct ReservedWord {
     std::string_view text; ///< In lower case.
     TokenKind kind;
-    std::string_view hint; ///< For `Refused`: what to do instead, or why.
+    std::string_view hint = {}; ///< For `Refused`: what to do instead, or why.
 };
 
 /// All reserved words.
-[[nodiscard]] auto reservedWords() -> std::span<const ReservedWord>;
+[[nodiscard]] auto reservedWords() -> const std::vector<ReservedWord>&;
 
 /// Find a reserved word, ignoring case.
 [[nodiscard]] auto findReservedWord(std::string_view word) -> const ReservedWord*;

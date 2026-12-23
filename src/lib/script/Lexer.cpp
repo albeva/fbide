@@ -65,6 +65,12 @@ constexpr std::array kSymbols {
     Symbol { "#", TokenKind::Hash },
 };
 
+/// What a character after `\` stands for. Numbers are read separately.
+constexpr std::array kEscapes {
+    std::pair { 'a', '\a' }, std::pair { 'b', '\b' }, std::pair { 'f', '\f' }, std::pair { 'l', '\n' }, std::pair { 'n', '\n' }, std::pair { 'r', '\r' },
+    std::pair { 't', '\t' }, std::pair { 'v', '\v' }, std::pair { '\\', '\\' }, std::pair { '\'', '\'' }, std::pair { '"', '"' }
+};
+
 } // namespace
 
 Lexer::Lexer(const std::string_view source, std::vector<Diagnostic>& diagnostics)
@@ -321,56 +327,20 @@ void Lexer::readEscape(std::string& value, const Position start) {
     }
     const auto ch = peek();
     m_offset++;
-    switch (ch) {
-    case 'a':
-        value += '\a';
-        break;
-    case 'b':
-        value += '\b';
-        break;
-    case 'f':
-        value += '\f';
-        break;
-    case 'l':
-    case 'n':
-        value += '\n';
-        break;
-    case 'r':
-        value += '\r';
-        break;
-    case 't':
-        value += '\t';
-        break;
-    case 'v':
-        value += '\v';
-        break;
-    case '\\':
-    case '\'':
-    case '"':
-        value += ch;
-        break;
-    case 'u': {
+    if (const auto it = std::ranges::find(kEscapes, ch, &std::pair<char, char>::first); it != kEscapes.end()) {
+        value += it->second;
+    } else if (ch == 'u') {
         const auto code = number(16, 4);
         if (code >= 0xD800 && code <= 0xDFFF) {
             invalid("Write the character itself instead of half of a surrogate pair");
         }
         appendUtf8(value, code);
-        break;
-    }
-    case '&': {
-        const auto radix = radixOf(peek());
-        if (radix == 0) {
-            invalid("Unknown escape sequence");
-            break;
-        }
+    } else if (const auto radix = ch == '&' ? radixOf(peek()) : 0; radix != 0) {
         m_offset++;
         const auto octalOrBinary = radix == 8 ? 3 : 8;
         byte(number(radix, radix == 16 ? 2 : octalOrBinary));
-        break;
-    }
-    default:
+    } else {
         invalid("Unknown escape sequence");
-        break;
     }
 }
 

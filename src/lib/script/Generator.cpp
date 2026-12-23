@@ -163,31 +163,14 @@ void Generator::generate(const DimStatement& statement) {
 void Generator::generateArray(const VariableDeclaration& variable) {
     const auto position = variable.position;
     const auto count = variable.list ? variable.list->size() : 0;
-    const auto generateBound = [&](const ExpressionPtr& bound, const std::int64_t missing) {
-        if (bound != nullptr) {
-            generate(*bound);
-        } else {
-            emitConstant(missing, position);
-        }
-    };
-    generateBound(variable.bounds->lower, 0);
-    generateBound(variable.bounds->upper, static_cast<std::int64_t>(count) - 1);
+    generateOr(variable.bounds->lower, 0, position);
+    generateOr(variable.bounds->upper, static_cast<std::int64_t>(count) - 1, position);
     emit(Opcode::MakeArray, position, addType(variable.type.element()), count);
     for (std::size_t index = 0; index < count; index++) {
         generate(*(*variable.list)[index]);
         emit(Opcode::SetItem, position, index);
     }
 }
-
-void Generator::generate(const ConstStatement& /* statement */) {}
-
-void Generator::generate(const TypeStatement& /* statement */) {}
-
-void Generator::generate(const ProcedureStatement& /* statement */) {}
-
-void Generator::generate(const NamespaceStatement& /* statement */) {}
-
-void Generator::generate(const UsingStatement& /* statement */) {}
 
 void Generator::generate(const AssignStatement& statement) {
     const auto& target = *statement.target;
@@ -290,13 +273,7 @@ void Generator::generate(const ForStatement& statement) {
     store(variable);
     generate(*statement.limit);
     emit(Opcode::StoreLocal, position, limit);
-    if (statement.step != nullptr) {
-        generate(*statement.step);
-    } else if (variable.type.base == BaseType::Double) {
-        emitConstant(1.0, position);
-    } else {
-        emitConstant(1, position);
-    }
+    generateOr(statement.step, variable.type.base == BaseType::Double ? Value { 1.0 } : Value { 1 }, position);
     emit(Opcode::StoreLocal, position, limit + 1);
 
     generate(variable);
@@ -387,11 +364,7 @@ void Generator::generate(const ReDimStatement& statement) {
     for (const auto& item : statement.items) {
         const auto position = item.array->position;
         refer(*item.array);
-        if (item.bounds.lower != nullptr) {
-            generate(*item.bounds.lower);
-        } else {
-            emitConstant(0, position);
-        }
+        generateOr(item.bounds.lower, 0, position);
         generate(*item.bounds.upper);
         emit(Opcode::ReDimReference, position, statement.isPreserve ? 1 : 0);
     }
@@ -405,13 +378,8 @@ void Generator::generate(const EraseStatement& statement) {
 }
 
 void Generator::generate(const EndStatement& statement) {
-    if (statement.code != nullptr) {
-        generate(*statement.code);
-        emit(Opcode::End, statement.code->position);
-    } else {
-        emitConstant(0, m_position);
-        emit(Opcode::End, m_position);
-    }
+    generateOr(statement.code, 0, m_position);
+    emit(Opcode::End, statement.code != nullptr ? statement.code->position : m_position);
 }
 
 // ---------------------------------------------------------------------------
@@ -422,16 +390,16 @@ void Generator::generate(const Expression& expression) {
     std::visit([&](const auto& node) { generate(expression, node); }, expression.node);
 }
 
+void Generator::generateOr(const ExpressionPtr& expression, Value missing, const Position position) {
+    if (expression != nullptr) {
+        generate(*expression);
+    } else {
+        emitConstant(std::move(missing), position);
+    }
+}
+
 void Generator::generate(const Expression& expression, const LiteralExpression& node) {
     emitConstant(node.value, expression.position);
-}
-
-void Generator::generate(const Expression& /* expression */, const NameExpression& /* node */) {
-    // The checker has replaced all of these.
-}
-
-void Generator::generate(const Expression& /* expression */, const MemberExpression& /* node */) {
-    // The checker has replaced all of these.
 }
 
 void Generator::generate(const Expression& expression, const UnaryExpression& node) {
@@ -466,14 +434,8 @@ void Generator::generate(const Expression& expression, const IIfExpression& node
 }
 
 void Generator::generate(const Expression& /* expression */, const BoundExpression& node) {
-    const std::size_t isUpper = node.isUpper ? 1 : 0;
-    if (node.array->isVariable()) {
-        refer(*node.array);
-        emit(Opcode::BoundOfReference, node.array->position, isUpper);
-    } else {
-        generate(*node.array);
-        emit(Opcode::BoundOfValue, node.array->position, isUpper);
-    }
+    refer(*node.array);
+    emit(Opcode::BoundOfReference, node.array->position, node.isUpper ? 1 : 0);
 }
 
 void Generator::generate(const Expression& expression, const ConvertExpression& node) {
@@ -490,25 +452,9 @@ void Generator::generate(const Expression& expression, const VariableExpression&
     }
 }
 
-void Generator::generate(const Expression& expression, const ElementExpression& node) {
-    if (expression.isVariable()) {
-        refer(expression);
-        emit(Opcode::LoadReference, expression.position);
-        return;
-    }
-    generate(*node.array);
-    generate(*node.index);
-    emit(Opcode::ItemOfValue, expression.position);
-}
-
-void Generator::generate(const Expression& expression, const FieldExpression& node) {
-    if (expression.isVariable()) {
-        refer(expression);
-        emit(Opcode::LoadReference, expression.position);
-        return;
-    }
-    generate(*node.record);
-    emit(Opcode::FieldOfValue, expression.position, node.field);
+void Generator::generatePart(const Expression& expression) {
+    refer(expression);
+    emit(Opcode::LoadReference, expression.position);
 }
 
 void Generator::generate(const Expression& expression, const CallExpression& node) {
@@ -572,26 +518,23 @@ void Generator::refer(const Expression& expression) {
     } else if (const auto* part = expression.as<FieldExpression>()) {
         refer(*part->record);
         emit(Opcode::ReferField, position, part->field);
-    } else {
-        const auto& variable = *expression.as<VariableExpression>();
-        const auto location = locate(variable);
-        const auto opcode = variable.isShared ? Opcode::ReferShared : Opcode::ReferLocal;
+    } else if (const auto* variable = expression.as<VariableExpression>()) {
+        const auto location = locate(*variable);
+        const auto opcode = variable->isShared ? Opcode::ReferShared : Opcode::ReferLocal;
         emit(location.isReference ? Opcode::ReferParameter : opcode, position, location.index);
+    } else {
+        const auto slot = addSlots(1);
+        generate(expression);
+        emit(Opcode::StoreLocal, position, slot);
+        emit(Opcode::ReferLocal, position, slot);
     }
 }
 
 void Generator::referArgument(const Expression& argument) {
-    if (argument.isVariable()) {
-        refer(argument);
-        if (asSlot(argument) == nullptr) {
-            emit(Opcode::CheckReference, argument.position);
-        }
-        return;
+    refer(argument);
+    if (argument.as<ElementExpression>() != nullptr || argument.as<FieldExpression>() != nullptr || (argument.isVariable() && asSlot(argument) == nullptr)) {
+        emit(Opcode::CheckReference, argument.position);
     }
-    const auto slot = addSlots(1);
-    generate(argument);
-    emit(Opcode::StoreLocal, argument.position, slot);
-    emit(Opcode::ReferLocal, argument.position, slot);
 }
 
 void Generator::store(const Expression& target) {

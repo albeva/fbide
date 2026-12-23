@@ -7,6 +7,7 @@
 #pragma once
 #include "pch.hpp"
 #include <expected>
+#include "script/Token.hpp"
 #include "script/Value.hpp"
 
 namespace fbide::script {
@@ -42,6 +43,33 @@ enum class BinaryOperator : std::uint8_t {
     AndAlso,
     OrElse,
 };
+
+/// Operators that take and give the same types.
+enum class OperatorKind : std::uint8_t {
+    Text,         ///< Joins two texts, or whatever they are as text.
+    Arithmetic,   ///< Integers or doubles.
+    Real,         ///< Calculates with doubles.
+    Whole,        ///< Calculates with integers.
+    Equality,     ///< Compares any two values of a kind.
+    Order,        ///< The same without booleans.
+    Logic,        ///< Integers bit by bit, or booleans.
+    ShortCircuit, ///< Logic that leaves out the right operand when it can.
+};
+
+/// What the language says about an operator with two operands.
+struct BinaryInfo {
+    BinaryOperator op;
+    OperatorKind kind;
+    int level;             ///< The higher, the tighter it binds. See the table in the design.
+    std::string_view text; ///< As a script writes it.
+    TokenKind token;
+    std::optional<TokenKind> assignment = {}; ///< `+=` and similar.
+};
+
+/// Find an operator by the token between its operands, or nullptr.
+[[nodiscard]] auto findBinary(TokenKind token) -> const BinaryInfo*;
+/// Find the operator of `+=` and similar, or nullptr.
+[[nodiscard]] auto findAssignment(TokenKind token) -> const BinaryInfo*;
 
 /// What an operator does with the types of its operands.
 struct OperatorTypes {

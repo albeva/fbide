@@ -65,12 +65,6 @@ auto describeOpcode(const Opcode opcode) -> Description {
         return { .name = "MakeArray", .hasA = true, .hasB = true };
     case Opcode::SetItem:
         return { .name = "SetItem", .hasA = true };
-    case Opcode::ItemOfValue:
-        return { .name = "ItemOfValue" };
-    case Opcode::FieldOfValue:
-        return { .name = "FieldOfValue", .hasA = true };
-    case Opcode::BoundOfValue:
-        return { .name = "BoundOfValue", .hasA = true };
     case Opcode::Unary:
         return { .name = "Unary", .hasA = true };
     case Opcode::Binary:

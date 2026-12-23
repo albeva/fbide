@@ -55,8 +55,6 @@ private:
     /// Give the variables of all namespaces in `block` their first values.
     void generateNamespaces(const Block& block);
     void generate(const DimStatement& statement);
-    void generate(const ConstStatement& statement);
-    void generate(const TypeStatement& statement);
     void generate(const AssignStatement& statement);
     void generate(const CallStatement& statement);
     void generate(const IfStatement& statement);
@@ -70,9 +68,12 @@ private:
     void generate(const ReDimStatement& statement);
     void generate(const EraseStatement& statement);
     void generate(const EndStatement& statement);
-    void generate(const ProcedureStatement& statement);
-    void generate(const NamespaceStatement& statement);
-    void generate(const UsingStatement& statement);
+    // The checker or `generate()` has done everything for these.
+    void generate(const ConstStatement& /* statement */) {}
+    void generate(const TypeStatement& /* statement */) {}
+    void generate(const ProcedureStatement& /* statement */) {}
+    void generate(const NamespaceStatement& /* statement */) {}
+    void generate(const UsingStatement& /* statement */) {}
     void generateArray(const VariableDeclaration& variable);
     /// Body of a loop. Gives the jumps out of it.
     [[nodiscard]] auto generateLoop(const Block& body, JumpTarget target) -> Exits;
@@ -80,28 +81,32 @@ private:
     // Expressions, which put their value on the stack
     void generate(const Expression& expression);
     void generate(const Expression& expression, const LiteralExpression& node);
-    void generate(const Expression& expression, const NameExpression& node);
-    void generate(const Expression& expression, const MemberExpression& node);
+    void generate(const Expression& /* expression */, const NameExpression& /* node */) {} // Replaced by the checker.
+    void generate(const Expression& /* expression */, const MemberExpression& /* node */) {}
     void generate(const Expression& expression, const UnaryExpression& node);
     void generate(const Expression& expression, const BinaryExpression& node);
     void generate(const Expression& expression, const IIfExpression& node);
     void generate(const Expression& expression, const BoundExpression& node);
     void generate(const Expression& expression, const ConvertExpression& node);
     void generate(const Expression& expression, const VariableExpression& node);
-    void generate(const Expression& expression, const ElementExpression& node);
-    void generate(const Expression& expression, const FieldExpression& node);
+    void generate(const Expression& expression, const ElementExpression& /* node */) { generatePart(expression); }
+    void generate(const Expression& expression, const FieldExpression& /* node */) { generatePart(expression); }
+    void generatePart(const Expression& expression);
     void generate(const Expression& expression, const CallExpression& node);
     void generate(const Expression& expression, const HostCallExpression& node);
     void generate(const Expression& expression, const HostVariableExpression& node);
+    /// The value of `expression`, or `missing` when there is none.
+    void generateOr(const ExpressionPtr& expression, Value missing, Position position);
     void generateHostCall(const Expression& expression, const HostCallExpression& node, bool ignoresResult);
 
     // Variables and references
     [[nodiscard]] auto locate(const VariableExpression& variable) const -> Location;
     /// The slot for an expression that is a variable without further steps.
     [[nodiscard]] auto asSlot(const Expression& expression) const -> const VariableExpression*;
-    /// Make a reference to a variable or a part of it.
+    /// Make a reference to a variable or a part of it. Any other value gets a
+    /// variable of its own first.
     void refer(const Expression& expression);
-    /// Make a reference for an argument, to a copy when it isn't a variable.
+    /// Make a reference for an argument, and check that what it refers to exists.
     void referArgument(const Expression& argument);
     /// Take a value from the stack into a variable or a part of it.
     void store(const Expression& target);

@@ -182,23 +182,6 @@ auto Machine::execute() -> int {
             m_values.back().change<Array>().items[a] = std::move(value);
             break;
         }
-        case Opcode::ItemOfValue: {
-            const auto index = popInteger();
-            const auto& array = m_values.back().as<Array>();
-            Value item { array.items[placeOf(array, index)] };
-            m_values.back() = std::move(item);
-            break;
-        }
-        case Opcode::FieldOfValue: {
-            Value field { m_values.back().as<Record>().fields[a] };
-            m_values.back() = std::move(field);
-            break;
-        }
-        case Opcode::BoundOfValue: {
-            const auto& array = m_values.back().as<Array>();
-            m_values.back() = a != 0 ? array.upper() : array.lower;
-            break;
-        }
 
         case Opcode::Unary:
             m_values.back() = apply(static_cast<UnaryOperator>(a), m_values.back());

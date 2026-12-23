@@ -178,6 +178,19 @@ TEST(ScriptRunTests, Records) {
     EXPECT_EQ(runWith("Var a = Make()\na.size += 1\nPrint a.size; Make().size\nFunction Make() As Asset\nDim a As Asset\na.size = 7\nReturn a\nEnd Function"), " 8 7\n");
 }
 
+/// They have no name, but each can be used like a part of a variable.
+TEST(ScriptRunTests, PartsOfResults) {
+    constexpr std::string_view head = "Type T\nx As Integer\nlist(1 To 3) As Integer\nEnd Type\n"
+                                      "Function Make(n As Integer) As T\nDim r As T : r.x = n : r.list(2) = n * 2 : Return r\nEnd Function\n"
+                                      "Sub Add(ByRef n As Integer)\nn += 1 : Print n;\nEnd Sub\n";
+    const auto runWith = [&](const std::string_view source) { return run(std::string { head } + std::string { source }); };
+    EXPECT_EQ(runWith("Print Make(3).x; Make(3).list(2); LBound(Make(1).list); UBound(Make(1).list)"), " 3 6 1 3\n");
+    EXPECT_EQ(runWith("Add Make(4).x : Add Make(5).list(2) : Print"), " 5 11\n");
+    EXPECT_EQ(runWith("For i As Integer = 1 To 3 : Print Make(i).list(2); : Next : Print"), " 2 4 6\n");
+    EXPECT_EQ(runWith("Print Make(1).list(4)"), "error 11: Index 4 is outside of the bounds 1 To 3\n");
+    EXPECT_EQ(runWith("Add Make(1).list(4)"), "error 11: Index 4 is outside of the bounds 1 To 3\n");
+}
+
 // ---------------------------------------------------------------------------
 // Procedures
 // ---------------------------------------------------------------------------

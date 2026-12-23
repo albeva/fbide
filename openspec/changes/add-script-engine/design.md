@@ -35,7 +35,7 @@ See proposal.md for the motivation. What shapes the approach:
 | `Ast.hpp`, `Parser` | tokens to a tree |
 | `Value`, `Shared.hpp` | `Type`, `Value`, `Array`, `Record`, numbers to text and back, and how copies share memory |
 | `Signature.hpp` | parameters and result of a procedure or function |
-| `Operators` | what operators do with types and values, conversions |
+| `Operators` | the table of binary operators, what operators do with types and values, conversions |
 | `Environment`, `HostTypes.hpp` | what the host provides, and how C++ functions become functions of a script |
 | `Columns.hpp` | the columns that `,` in `Print` and `Print #` goes to |
 | `Names` | what a script has declared, and the rules for finding a name |
@@ -116,6 +116,7 @@ This fits FreeBASIC, where `Kill`, `FileCopy`, `Name`, `MkDir` and `RmDir` retur
 - The lexer makes all tokens first. That allows the parser to go back, which FreeBASIC's call statements need: `Foo (1), 2` and `Foo (1) + 1, 2` are calls without parentheses, `Foo(1, 2)` is one with them, and `a(1) = 2` is an assignment. The parser tries a name with arguments, and parses again as a list without parentheses when neither an assignment nor the end of the statement follows.
 - One table has all reserved words, including those that are only refused, each with its hint (`Long` → "use Integer"). Names of host functions aren't reserved, but words that start a statement of FreeBASIC are, such as `Open` and `Line`. After a dot, and as the name of a field, any word is accepted, as in FreeBASIC.
 - Recursive descent for statements, precedence climbing for expressions. After an error the parser continues with the next statement, so several errors are reported. Errors that follow from an earlier one are avoided in two ways: an error type that is accepted everywhere, and a list of the names in lines that couldn't be read, which aren't reported as unknown.
+- Binary operators are in one table in `Operators`, with their level, spelling, tokens and which types they take. The blocks that end with `End …`, `Next`, `Wend` or `Loop` are in another in the parser. The parser, the checker and the messages all read these, so a new operator or block is one row.
 - Every node stores its depth. A depth over 200 is an error, which protects the parser, the checker, the generator and the destructors of the tree. Counting nodes matters, as `a + b + c …` makes a deep tree without recursion in the parser.
 
 Precedence, highest first; all levels group from the left. Taken from the behaviour of FreeBASIC 1.10.1:
@@ -145,7 +146,7 @@ Two passes: the first collects the namespaces, constants, types and procedures o
 
 - Comparing numbers or strings gives an `Integer`, -1 or 0. Comparing two `Boolean` gives a `Boolean`.
 - `\`, `Mod`, `Shl`, `Shr` and the bitwise operators round `Double` operands first.
-- Operators on literals are calculated here. That is all `Const` needs: its value must be a literal afterwards. The same functions calculate for the machine.
+- Operators on literals are calculated here. That is all `Const` needs: its value must be a literal afterwards. The same functions calculate for the machine. After an error in a literal its value isn't used any more.
 - Each variable has its own slot in its procedure. `Dim` sets it again each time it runs, also in a loop.
 - An array is not a value. The checker accepts one only as an argument, where it has to be written with `()`, as the operand of `LBound` and `UBound`, and in `ReDim` and `Erase`.
 
@@ -155,7 +156,7 @@ A checked tree is translated to bytecode, which a stack machine executes. The tr
 
 - `Generator` turns each procedure into a list of instructions of fixed size: an opcode and two numbers. Constants, types and functions of the host are in tables that the numbers refer to, each of them once. The position of each instruction is in a second list, which only errors need.
 - `Machine` has a stack of values, with the variables of the active procedures and intermediate results, and a list of frames. Calls of a script only add a frame, so they don't use the stack of the thread.
-- A reference (`ByRef`, or the target of an assignment) is a variable plus the steps to a part of it, such as "field 2, index 5", not a C++ pointer to that part. So `Foo a(1).name` stays valid when `Foo` changes the size of `a`: the steps are followed again at each use. References are on a stack of their own. Which parameters are references is known when the code is generated, so ordinary variables pay nothing for it.
+- A reference (`ByRef`, or the target of an assignment) is a variable plus the steps to a part of it, such as "field 2, index 5", not a C++ pointer to that part. So `Foo a(1).name` stays valid when `Foo` changes the size of `a`: the steps are followed again at each use. References are on a stack of their own. Which parameters are references is known when the code is generated, so ordinary variables pay nothing for it. A part of a result, as in `Make().list(1)`, uses the same steps: the result is stored in a slot of its own first.
 - The checker has inserted all conversions, so `Binary` and `Convert` are the only instructions that calculate, with the functions in `Operators` that the checker also uses for constants. Both can't differ.
 - `Value` wraps a `std::variant` of the four types, a record and an array. Strings, records and arrays are shared by all copies of a value until one of them changes, so a `Value` has 16 bytes and copying one is always cheap. `as` looks at a value, and `change` makes a copy first when others have it too. The machine follows a reference with `look` or `change` for the same reason. Integer arithmetic wraps like FreeBASIC's, computed unsigned to avoid undefined behaviour. The smallest `Integer` divided by -1 is handled as well.
 - `For` compares after each step and also notices when the step went past the largest `Integer`.

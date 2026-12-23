@@ -42,6 +42,8 @@ private:
         Type,
         Namespace,
     };
+    struct BlockInfo;
+    [[nodiscard]] static auto blocks() -> std::span<const BlockInfo>;
 
     /// Counts nested blocks and expressions while it exists.
     class Nesting;
@@ -65,6 +67,8 @@ private:
     [[nodiscard]] auto expectNewName(std::string_view expected) -> std::string;
     /// Name, or `..name` for one outside of all namespaces, which gives `.name`.
     [[nodiscard]] auto expectFirstName(std::string_view expected) -> std::string;
+    /// Name after a dot, which can be any word.
+    [[nodiscard]] auto expectMemberName() -> const Token&;
     /// Add the names after dots to `path`, such as `B` and `C` in `A.B.C`.
     [[nodiscard]] auto parsePath(std::string path) -> std::string;
 
@@ -108,12 +112,10 @@ private:
     [[nodiscard]] auto parseDo() -> LoopStatement;
     [[nodiscard]] auto parseLoopCondition() -> std::optional<LoopStatement::Condition>;
     void parseNext(const std::string& name, Position start);
-    [[nodiscard]] auto parseExit() -> Statement::Node;
-    [[nodiscard]] auto parseContinue() -> JumpStatement;
+    /// `Exit` or `Continue`.
+    [[nodiscard]] auto parseJump() -> Statement::Node;
     [[nodiscard]] auto parseReDim() -> ReDimStatement;
     [[nodiscard]] auto parseErase() -> EraseStatement;
-    [[nodiscard]] auto parseReturn() -> ReturnStatement;
-    [[nodiscard]] auto parseEnd() -> EndStatement;
     [[nodiscard]] auto parseAssignmentOrCall() -> Statement::Node;
     [[nodiscard]] auto parseProcedure() -> ProcedureStatement;
     [[nodiscard]] auto parseParameters() -> std::vector<ParameterDeclaration>;
@@ -124,8 +126,8 @@ private:
     /// `Print` or `Write`, to the output or to a file.
     [[nodiscard]] auto parsePrint() -> Statement::Node;
     [[nodiscard]] auto parsePrintItems(bool isWrite) -> std::vector<PrintStatement::Item>;
+    /// `Input` or `Line Input`.
     [[nodiscard]] auto parseInput() -> FileStatement;
-    [[nodiscard]] auto parseLineInput() -> FileStatement;
     [[nodiscard]] auto parseClose() -> FileStatement;
     [[nodiscard]] auto parseSeek() -> CallStatement;
     // These are also functions, with parentheses around all arguments
@@ -141,11 +143,16 @@ private:
     [[nodiscard]] auto parseFileNumber() -> ExpressionPtr;
     /// Variable that a statement reads into.
     [[nodiscard]] auto parseTarget() -> ExpressionPtr;
-    /// Call of a statement that the host provides.
-    [[nodiscard]] auto makeStatement(Position position, std::string name, std::vector<ExpressionPtr> arguments) -> ExpressionPtr;
+    /// Call of a statement that the host provides, without the `arguments` that are nullptr.
+    template<typename... Arguments>
+    [[nodiscard]] auto makeStatement(Position position, std::string name, Arguments... arguments) -> ExpressionPtr;
+    [[nodiscard]] auto makeText(Position position, std::string text) -> ExpressionPtr;
 
     // Parts of statements
     [[nodiscard]] auto parseTypeName() -> TypeName;
+    /// The type after `As`, if there is one.
+    [[nodiscard]] auto parseOptionalType() -> std::optional<TypeName>;
+    [[nodiscard]] auto parseTypeAfterAs() -> TypeName;
     /// `(3)`, `(1 To 3)`, `()`, `(Any)` or `(...)`, if there is one.
     [[nodiscard]] auto parseBounds() -> std::optional<Bounds>;
     [[nodiscard]] auto parseList() -> std::vector<ExpressionPtr>;

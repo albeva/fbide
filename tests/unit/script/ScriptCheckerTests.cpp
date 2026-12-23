@@ -105,6 +105,9 @@ TEST(ScriptCheckerTests, Operators) {
     EXPECT_EQ(codes("Print -\"a\""), Codes { ErrorCode::TypeMismatch });
     EXPECT_EQ(codes("Print \"a\" And 1"), Codes { ErrorCode::TypeMismatch });
     EXPECT_EQ(codes("Print IIf(1, \"a\", 5)"), Codes { ErrorCode::TypeMismatch });
+    EXPECT_EQ(codes("Print IIf(\"a\", 1, 5)"), Codes { ErrorCode::TypeMismatch });
+    // Each error once, and nothing is calculated with the wrong value.
+    EXPECT_EQ(codes("Print 1e300 \\ 2; 5 And 1e300; Not 1e300 : Select Case 1 : Case 1e300 Mod 2 : End Select"), (Codes { ErrorCode::NumberOutOfRange, ErrorCode::NumberOutOfRange, ErrorCode::NumberOutOfRange, ErrorCode::NumberOutOfRange }));
     EXPECT_EQ(codes("Print IIf(1, 5, 1.5); IIf(\"a\" = \"b\", \"x\", \"y\")"), kNone);
     EXPECT_EQ(codes("Dim a(1) As Integer, b(1) As Integer\nPrint a = b"), (Codes { ErrorCode::WrongUse, ErrorCode::WrongUse }));
 }

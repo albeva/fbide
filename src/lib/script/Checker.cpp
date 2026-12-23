@@ -10,6 +10,15 @@ using namespace fbide::script;
 
 namespace {
 
+constexpr Type kBoolean { .base = BaseType::Boolean };
+constexpr Type kInteger { .base = BaseType::Integer };
+
+/// Value of a literal, or nullptr for others and after an error in it.
+auto valueOf(const Expression& expression) -> const Value* {
+    const auto* literal = expression.as<LiteralExpression>();
+    return literal != nullptr && expression.type.isValid() ? &literal->value : nullptr;
+}
+
 /// How far a conversion changes the type, to choose between overloads. Nullopt
 /// when there is no conversion.
 auto conversionCost(const Type& from, const Type& to) -> std::optional<int> {
@@ -98,8 +107,16 @@ void Checker::unknownName(const std::string_view path, const Position position, 
     error(ErrorCode::UnknownName, position, std::move(message));
 }
 
-void Checker::ambiguousName(const std::string& name, const Position position, const Names::Ambiguity& ambiguity) {
-    error(ErrorCode::AmbiguousName, position, quote(name) + " can be " + quote(ambiguity.first) + " or " + quote(ambiguity.second) + ", write it with its namespace");
+auto Checker::isFound(const Names::Meaning& meaning, const std::string& name, const Position position, std::string message) -> bool {
+    if (const auto* ambiguity = std::get_if<Names::Ambiguity>(&meaning)) {
+        error(ErrorCode::AmbiguousName, position, quote(name) + " can be " + quote(ambiguity->first) + " or " + quote(ambiguity->second) + ", write it with its namespace");
+        return false;
+    }
+    if (std::holds_alternative<std::monostate>(meaning)) {
+        unknownName(name, position, std::move(message));
+        return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -290,11 +307,7 @@ auto Checker::resolve(const TypeName& name) -> Type {
     if (const auto* type = std::get_if<const RecordType*>(&meaning)) {
         return { .base = BaseType::Record, .isArray = false, .record = *type };
     }
-    if (const auto* ambiguity = std::get_if<Names::Ambiguity>(&meaning)) {
-        ambiguousName(name.record, name.position, *ambiguity);
-    } else {
-        unknownName(name.record, name.position, "Unknown type " + quote(name.record));
-    }
+    std::ignore = isFound(meaning, name.record, name.position, "Unknown type " + quote(name.record));
     return {};
 }
 
@@ -516,14 +529,13 @@ void Checker::check(ForStatement& statement) {
         if (found != nullptr) {
             type = found->type;
             variable = VariableExpression { .slot = found->slot, .isShared = found->isShared };
-        } else if (const auto* ambiguity = std::get_if<Names::Ambiguity>(&meaning)) {
-            ambiguousName(statement.name, statement.position, *ambiguity);
-        } else if (!std::holds_alternative<std::monostate>(meaning)) {
-            error(ErrorCode::NotAssignable, statement.position, quote(statement.name) + " isn't a variable");
-        } else if (statement.name.contains('.')) {
-            unknownName(statement.name, statement.position, "'For' needs a variable, " + quote(statement.name) + " isn't one");
         } else {
-            unknownName(statement.name, statement.position, "Unknown name " + quote(statement.name) + ". Write " + quote("For " + statement.name + " As Integer") + " to declare it");
+            const auto unknown = statement.name.contains('.')
+                                   ? "'For' needs a variable, " + quote(statement.name) + " isn't one"
+                                   : "Unknown name " + quote(statement.name) + ". Write " + quote("For " + statement.name + " As Integer") + " to declare it";
+            if (isFound(meaning, statement.name, statement.position, unknown)) {
+                error(ErrorCode::NotAssignable, statement.position, quote(statement.name) + " isn't a variable");
+            }
         }
     }
     if (type.isValid() && (type.isArray || (type.base != BaseType::Integer && type.base != BaseType::Double))) {
@@ -564,19 +576,8 @@ void Checker::check(JumpStatement& statement) {
     if (std::ranges::find(m_targets, statement.target) != m_targets.end()) {
         return;
     }
-    const auto target = [&]() -> std::string {
-        switch (statement.target) {
-        case JumpTarget::For:
-            return "For";
-        case JumpTarget::While:
-            return "While";
-        case JumpTarget::Do:
-            return "Do";
-        case JumpTarget::Select:
-            return "Select";
-        }
-        return {};
-    }();
+    constexpr std::array<std::string_view, 4> kTargets { "For", "While", "Do", "Select" };
+    const std::string target { kTargets[static_cast<std::size_t>(statement.target)] };
     error(ErrorCode::MisplacedStatement, m_position, quote((statement.isContinue ? "Continue " : "Exit ") + target) + " is outside of a " + quote(target));
 }
 
@@ -627,7 +628,6 @@ void Checker::check(PrintStatement& statement) {
 }
 
 void Checker::check(FileStatement& statement) {
-    constexpr Type kInteger { .base = BaseType::Integer };
     if (statement.number != nullptr) {
         checkAs(statement.number, kInteger, "The number of a file");
         statement.slot = addSlot(kInteger);
@@ -662,7 +662,7 @@ void Checker::check(EraseStatement& statement) {
 
 void Checker::check(EndStatement& statement) {
     if (statement.code != nullptr) {
-        checkAs(statement.code, { .base = BaseType::Integer }, "The exit code");
+        checkAs(statement.code, kInteger, "The exit code");
     }
 }
 
@@ -687,18 +687,13 @@ void Checker::check(UsingStatement& statement) {
         const auto meaning = m_names.find(item.path);
         if (const auto* used = std::get_if<Names::Namespace>(&meaning)) {
             m_names.use(*used);
-        } else if (const auto* ambiguity = std::get_if<Names::Ambiguity>(&meaning)) {
-            ambiguousName(item.path, item.position, *ambiguity);
-        } else if (std::holds_alternative<std::monostate>(meaning)) {
-            unknownName(item.path, item.position, "Unknown namespace " + quote(item.path));
-        } else {
+        } else if (isFound(meaning, item.path, item.position, "Unknown namespace " + quote(item.path))) {
             error(ErrorCode::WrongUse, item.position, quote(item.path) + " isn't a namespace");
         }
     }
 }
 
 void Checker::checkBounds(Bounds& bounds) {
-    constexpr Type kInteger { .base = BaseType::Integer };
     if (bounds.lower != nullptr) {
         checkAs(bounds.lower, kInteger, "A bound");
     }
@@ -761,7 +756,7 @@ void Checker::checkAs(ExpressionPtr& expression, const Type& target, const std::
 }
 
 void Checker::checkCondition(ExpressionPtr& expression) {
-    checkAs(expression, { .base = BaseType::Boolean }, "A condition");
+    checkAs(expression, kBoolean, "A condition");
 }
 
 template<typename Node>
@@ -833,8 +828,8 @@ auto Checker::checkNode(Expression& expression, UnaryExpression& node) -> Type {
         return {};
     }
     convertTo(node.operand, types->operand);
-    if (const auto* literal = node.operand->as<LiteralExpression>()) {
-        return replace(expression, apply(node.op, literal->value));
+    if (const auto* value = valueOf(*node.operand)) {
+        return replace(expression, apply(node.op, *value));
     }
     return { .base = types->result };
 }
@@ -854,15 +849,15 @@ auto Checker::checkNode(Expression& expression, BinaryExpression& node) -> Type 
     convertTo(node.right, types->operand);
 
     const auto isShortCircuit = node.op == BinaryOperator::AndAlso || node.op == BinaryOperator::OrElse;
-    const auto* leftValue = node.left->as<LiteralExpression>();
-    const auto* rightValue = node.right->as<LiteralExpression>();
+    const auto* leftValue = valueOf(*node.left);
+    const auto* rightValue = valueOf(*node.right);
     if (leftValue != nullptr && rightValue != nullptr) {
-        auto value = apply(node.op, leftValue->value, rightValue->value);
+        auto value = apply(node.op, *leftValue, *rightValue);
         return replace(expression, isShortCircuit ? convert(*value, types->result) : std::move(value));
     }
     if (isShortCircuit && types->result == BaseType::Integer) {
         // Calculated as Boolean.
-        auto inner = std::make_unique<Expression>(expression.position, std::move(expression.node), Type { .base = BaseType::Boolean });
+        auto inner = std::make_unique<Expression>(expression.position, std::move(expression.node), kBoolean);
         expression.node = ConvertExpression { .operand = std::move(inner) };
     }
     return { .base = types->result };
@@ -885,10 +880,9 @@ auto Checker::checkNode(Expression& expression, IIfExpression& node) -> Type {
         convertTo(node.whenFalse, isDouble ? BaseType::Double : BaseType::Integer);
     }
     const auto type = node.whenTrue->type;
-    if (const auto* condition = node.condition->as<LiteralExpression>()) {
-        const auto* value = (condition->value.as<bool>() ? node.whenTrue : node.whenFalse)->as<LiteralExpression>();
-        if (value != nullptr) {
-            return replace(expression, value->value);
+    if (const auto* condition = valueOf(*node.condition); condition != nullptr && condition->is<bool>()) {
+        if (const auto* value = valueOf(condition->as<bool>() ? *node.whenTrue : *node.whenFalse)) {
+            return replace(expression, *value);
         }
     }
     return type;
@@ -904,7 +898,7 @@ auto Checker::checkNode(Expression& expression, BoundExpression& node) -> Type {
     if (node.array->isWholeArray) {
         error(ErrorCode::SyntaxError, node.array->position, "Write " + text + " without '()' here");
     }
-    return { .base = BaseType::Integer };
+    return kInteger;
 }
 
 // ---------------------------------------------------------------------------
@@ -932,7 +926,7 @@ auto Checker::applyIndex(Expression& expression, const std::string& name, Argume
         return {};
     }
     auto index = std::move(arguments->front());
-    checkAs(index, { .base = BaseType::Integer }, "The index of " + quote(name));
+    checkAs(index, kInteger, "The index of " + quote(name));
     auto array = std::make_unique<Expression>(expression.position, std::move(expression.node), type);
     expression.node = ElementExpression { .array = std::move(array), .index = std::move(index) };
     return type.element();
@@ -946,14 +940,9 @@ auto Checker::checkName(Expression& expression, const std::string& name, const N
         return checkHostName(expression, name, **entry, std::move(arguments));
     }
     checkAll(arguments);
-    if (const auto* ambiguity = std::get_if<Names::Ambiguity>(&meaning)) {
-        ambiguousName(name, expression.position, *ambiguity);
-    } else if (std::holds_alternative<Names::Namespace>(meaning)) {
+    const auto unknown = m_names.isHidden(name) ? quote(name) + " belongs to the main program. Declare it with 'Dim Shared' to use it in a procedure" : "Unknown name " + quote(name);
+    if (isFound(meaning, name, expression.position, unknown)) {
         error(ErrorCode::WrongUse, expression.position, quote(name) + " is a namespace. Write a name in it, as in " + quote(name + ".Name"));
-    } else if (m_names.isHidden(name)) {
-        unknownName(name, expression.position, quote(name) + " belongs to the main program. Declare it with 'Dim Shared' to use it in a procedure");
-    } else {
-        unknownName(name, expression.position, "Unknown name " + quote(name));
     }
     return {};
 }

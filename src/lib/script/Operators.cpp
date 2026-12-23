@@ -10,6 +10,44 @@ using namespace fbide::script;
 
 namespace {
 
+/// All operators with two operands. Those that bind the least come first.
+constexpr std::array kBinary {
+    BinaryInfo { .op = BinaryOperator::AndAlso, .kind = OperatorKind::ShortCircuit, .level = 1, .text = "AndAlso", .token = TokenKind::AndAlso },
+    BinaryInfo { .op = BinaryOperator::OrElse, .kind = OperatorKind::ShortCircuit, .level = 1, .text = "OrElse", .token = TokenKind::OrElse },
+    BinaryInfo { .op = BinaryOperator::Xor, .kind = OperatorKind::Logic, .level = 2, .text = "Xor", .token = TokenKind::Xor },
+    BinaryInfo { .op = BinaryOperator::Eqv, .kind = OperatorKind::Logic, .level = 2, .text = "Eqv", .token = TokenKind::Eqv },
+    BinaryInfo { .op = BinaryOperator::Imp, .kind = OperatorKind::Logic, .level = 2, .text = "Imp", .token = TokenKind::Imp },
+    BinaryInfo { .op = BinaryOperator::Or, .kind = OperatorKind::Logic, .level = 3, .text = "Or", .token = TokenKind::Or },
+    BinaryInfo { .op = BinaryOperator::And, .kind = OperatorKind::Logic, .level = 4, .text = "And", .token = TokenKind::And },
+    BinaryInfo { .op = BinaryOperator::Equal, .kind = OperatorKind::Equality, .level = 6, .text = "=", .token = TokenKind::Equal },
+    BinaryInfo { .op = BinaryOperator::NotEqual, .kind = OperatorKind::Equality, .level = 6, .text = "<>", .token = TokenKind::NotEqual },
+    BinaryInfo { .op = BinaryOperator::Less, .kind = OperatorKind::Order, .level = 6, .text = "<", .token = TokenKind::Less },
+    BinaryInfo { .op = BinaryOperator::Greater, .kind = OperatorKind::Order, .level = 6, .text = ">", .token = TokenKind::Greater },
+    BinaryInfo { .op = BinaryOperator::LessEqual, .kind = OperatorKind::Order, .level = 6, .text = "<=", .token = TokenKind::LessEqual },
+    BinaryInfo { .op = BinaryOperator::GreaterEqual, .kind = OperatorKind::Order, .level = 6, .text = ">=", .token = TokenKind::GreaterEqual },
+    BinaryInfo { .op = BinaryOperator::Concat, .kind = OperatorKind::Text, .level = 7, .text = "&", .token = TokenKind::Ampersand, .assignment = TokenKind::AmpersandAssign },
+    BinaryInfo { .op = BinaryOperator::Add, .kind = OperatorKind::Arithmetic, .level = 8, .text = "+", .token = TokenKind::Plus, .assignment = TokenKind::PlusAssign },
+    BinaryInfo { .op = BinaryOperator::Subtract, .kind = OperatorKind::Arithmetic, .level = 8, .text = "-", .token = TokenKind::Minus, .assignment = TokenKind::MinusAssign },
+    BinaryInfo { .op = BinaryOperator::ShiftLeft, .kind = OperatorKind::Whole, .level = 9, .text = "Shl", .token = TokenKind::Shl },
+    BinaryInfo { .op = BinaryOperator::ShiftRight, .kind = OperatorKind::Whole, .level = 9, .text = "Shr", .token = TokenKind::Shr },
+    BinaryInfo { .op = BinaryOperator::Modulo, .kind = OperatorKind::Whole, .level = 10, .text = "Mod", .token = TokenKind::Mod },
+    BinaryInfo { .op = BinaryOperator::IntegerDivide, .kind = OperatorKind::Whole, .level = 11, .text = "\\", .token = TokenKind::Backslash, .assignment = TokenKind::BackslashAssign },
+    BinaryInfo { .op = BinaryOperator::Multiply, .kind = OperatorKind::Arithmetic, .level = 12, .text = "*", .token = TokenKind::Star, .assignment = TokenKind::StarAssign },
+    BinaryInfo { .op = BinaryOperator::Divide, .kind = OperatorKind::Real, .level = 12, .text = "/", .token = TokenKind::Slash, .assignment = TokenKind::SlashAssign },
+    BinaryInfo { .op = BinaryOperator::Power, .kind = OperatorKind::Real, .level = 14, .text = "^", .token = TokenKind::Caret, .assignment = TokenKind::CaretAssign },
+};
+
+/// The operator for which `test` is true, or nullptr.
+template<typename Test>
+auto findInfo(const Test& test) -> const BinaryInfo* {
+    const auto it = std::ranges::find_if(kBinary, test);
+    return it == kBinary.end() ? nullptr : &*it;
+}
+
+auto infoOf(const BinaryOperator op) -> const BinaryInfo& {
+    return *findInfo([&](const BinaryInfo& info) { return info.op == op; });
+}
+
 /// FreeBASIC's number for true and false.
 auto truth(const bool value) -> std::int64_t {
     return value ? -1 : 0;
@@ -119,6 +157,14 @@ auto applyToIntegers(const BinaryOperator op, const std::int64_t left, const std
 
 } // namespace
 
+auto fbide::script::findBinary(const TokenKind token) -> const BinaryInfo* {
+    return findInfo([&](const BinaryInfo& info) { return info.token == token; });
+}
+
+auto fbide::script::findAssignment(const TokenKind token) -> const BinaryInfo* {
+    return findInfo([&](const BinaryInfo& info) { return info.assignment == token; });
+}
+
 auto fbide::script::findTypes(const UnaryOperator op, const Type& operand) -> std::optional<OperatorTypes> {
     if (!operand.isNumber()) {
         return std::nullopt;
@@ -137,85 +183,41 @@ auto fbide::script::findTypes(const BinaryOperator op, const Type& left, const T
     if (!left.isSimple() || !right.isSimple()) {
         return std::nullopt;
     }
+    using enum BaseType;
+    using enum OperatorKind;
     const auto either = [&](const BaseType type) { return left.base == type || right.base == type; };
     const auto both = [&](const BaseType type) { return left.base == type && right.base == type; };
-    const auto common = either(BaseType::Double) ? BaseType::Double : BaseType::Integer;
+    const auto common = either(Double) ? Double : Integer;
+    const auto kind = infoOf(op).kind;
+    const auto isEquality = kind == Equality;
 
-    if (op == BinaryOperator::Concat) {
-        return OperatorTypes { .operand = BaseType::String, .result = BaseType::String };
+    if (kind == Text || (op == BinaryOperator::Add && both(String))) {
+        return OperatorTypes { .operand = String, .result = String };
     }
-    if (either(BaseType::String) && !both(BaseType::String)) {
+    if (either(String)) {
+        const auto isComparison = isEquality || kind == Order;
+        return isComparison && both(String) ? std::optional { OperatorTypes { .operand = String, .result = Integer } } : std::nullopt;
+    }
+    if (either(Boolean) && !isEquality && kind != Logic && kind != ShortCircuit) {
         return std::nullopt;
     }
-
-    switch (op) {
-    case BinaryOperator::Add:
-        if (both(BaseType::String)) {
-            return OperatorTypes { .operand = BaseType::String, .result = BaseType::String };
-        }
-        [[fallthrough]];
-    case BinaryOperator::Multiply:
-    case BinaryOperator::Subtract:
-        if (either(BaseType::String) || either(BaseType::Boolean)) {
-            return std::nullopt;
-        }
+    if (both(Boolean)) {
+        return OperatorTypes { .operand = Boolean, .result = Boolean };
+    }
+    switch (kind) {
+    case Real:
+        return OperatorTypes { .operand = Double, .result = Double };
+    case Whole:
+    case Logic:
+        return OperatorTypes { .operand = Integer, .result = Integer };
+    case ShortCircuit:
+        return OperatorTypes { .operand = Boolean, .result = Integer };
+    case Equality:
+    case Order:
+        return OperatorTypes { .operand = common, .result = Integer };
+    default:
         return OperatorTypes { .operand = common, .result = common };
-
-    case BinaryOperator::Power:
-    case BinaryOperator::Divide:
-        if (either(BaseType::String) || either(BaseType::Boolean)) {
-            return std::nullopt;
-        }
-        return OperatorTypes { .operand = BaseType::Double, .result = BaseType::Double };
-
-    case BinaryOperator::IntegerDivide:
-    case BinaryOperator::Modulo:
-    case BinaryOperator::ShiftLeft:
-    case BinaryOperator::ShiftRight:
-        if (either(BaseType::String) || either(BaseType::Boolean)) {
-            return std::nullopt;
-        }
-        return OperatorTypes { .operand = BaseType::Integer, .result = BaseType::Integer };
-
-    case BinaryOperator::Equal:
-    case BinaryOperator::NotEqual:
-        if (both(BaseType::Boolean)) {
-            return OperatorTypes { .operand = BaseType::Boolean, .result = BaseType::Boolean };
-        }
-        return OperatorTypes { .operand = either(BaseType::String) ? BaseType::String : common, .result = BaseType::Integer };
-
-    case BinaryOperator::Less:
-    case BinaryOperator::Greater:
-    case BinaryOperator::LessEqual:
-    case BinaryOperator::GreaterEqual:
-        if (either(BaseType::Boolean)) {
-            return std::nullopt;
-        }
-        return OperatorTypes { .operand = either(BaseType::String) ? BaseType::String : common, .result = BaseType::Integer };
-
-    case BinaryOperator::And:
-    case BinaryOperator::Or:
-    case BinaryOperator::Xor:
-    case BinaryOperator::Eqv:
-    case BinaryOperator::Imp: {
-        if (either(BaseType::String)) {
-            return std::nullopt;
-        }
-        const auto type = both(BaseType::Boolean) ? BaseType::Boolean : BaseType::Integer;
-        return OperatorTypes { .operand = type, .result = type };
     }
-
-    case BinaryOperator::AndAlso:
-    case BinaryOperator::OrElse:
-        if (either(BaseType::String)) {
-            return std::nullopt;
-        }
-        return OperatorTypes { .operand = BaseType::Boolean, .result = both(BaseType::Boolean) ? BaseType::Boolean : BaseType::Integer };
-
-    case BinaryOperator::Concat:
-        break;
-    }
-    return std::nullopt;
 }
 
 auto fbide::script::apply(const UnaryOperator op, const Value& operand) -> Value {
@@ -287,55 +289,7 @@ auto fbide::script::convert(const Value& value, const BaseType target) -> std::e
 }
 
 auto fbide::script::operatorText(const BinaryOperator op) -> std::string_view {
-    switch (op) {
-    case BinaryOperator::Power:
-        return "^";
-    case BinaryOperator::Multiply:
-        return "*";
-    case BinaryOperator::Divide:
-        return "/";
-    case BinaryOperator::IntegerDivide:
-        return "\\";
-    case BinaryOperator::Modulo:
-        return "Mod";
-    case BinaryOperator::ShiftLeft:
-        return "Shl";
-    case BinaryOperator::ShiftRight:
-        return "Shr";
-    case BinaryOperator::Add:
-        return "+";
-    case BinaryOperator::Subtract:
-        return "-";
-    case BinaryOperator::Concat:
-        return "&";
-    case BinaryOperator::Equal:
-        return "=";
-    case BinaryOperator::NotEqual:
-        return "<>";
-    case BinaryOperator::Less:
-        return "<";
-    case BinaryOperator::Greater:
-        return ">";
-    case BinaryOperator::LessEqual:
-        return "<=";
-    case BinaryOperator::GreaterEqual:
-        return ">=";
-    case BinaryOperator::And:
-        return "And";
-    case BinaryOperator::Or:
-        return "Or";
-    case BinaryOperator::Xor:
-        return "Xor";
-    case BinaryOperator::Eqv:
-        return "Eqv";
-    case BinaryOperator::Imp:
-        return "Imp";
-    case BinaryOperator::AndAlso:
-        return "AndAlso";
-    case BinaryOperator::OrElse:
-        return "OrElse";
-    }
-    return "?";
+    return infoOf(op).text;
 }
 
 auto fbide::script::operatorText(const UnaryOperator op) -> std::string_view {

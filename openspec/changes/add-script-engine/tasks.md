@@ -110,3 +110,9 @@ Tests use a temporary folder of their own and delete only that.
 - [x] 15.5 Store each constant once, and free the memory of an array with `Erase`. Verify with `ScriptBytecodeTests` that 0 and -0 stay different.
 - [x] 15.6 Use what the listing of a folder tells in `Glob`, instead of asking for each file.
 - [x] 15.7 Move `Signature` out of `Ast.hpp`, so that hosts and the library don't include the tree, and `toText` for bytecode to the tests.
+
+## 16. Less code (design D5 to D7)
+
+- [x] 16.1 Put the binary operators, the blocks and the refused words into tables, and shorten the parser, the checker and the generator. Verify with all script tests, and by comparing messages and output with those of the earlier version for changed copies of the scripts in the tests.
+- [x] 16.2 Use references for parts of results instead of separate instructions. Verify with `ScriptRunTests`, and that saved scripts with the old instructions are refused.
+- [x] 16.3 Don't calculate with a literal after an error in it, which stopped the program for `IIf("a", 1, 2)` and `1e300 \ 2`. Verify with `ScriptCheckerTests`.

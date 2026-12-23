@@ -18,86 +18,6 @@ namespace {
 constexpr int kNotLevel = 6;
 constexpr int kSignLevel = 14;
 
-struct BinaryToken {
-    BinaryOperator op;
-    int level;
-};
-
-auto findBinary(const TokenKind kind) -> std::optional<BinaryToken> {
-    switch (kind) {
-    case TokenKind::AndAlso:
-        return BinaryToken { .op = BinaryOperator::AndAlso, .level = 1 };
-    case TokenKind::OrElse:
-        return BinaryToken { .op = BinaryOperator::OrElse, .level = 1 };
-    case TokenKind::Xor:
-        return BinaryToken { .op = BinaryOperator::Xor, .level = 2 };
-    case TokenKind::Eqv:
-        return BinaryToken { .op = BinaryOperator::Eqv, .level = 2 };
-    case TokenKind::Imp:
-        return BinaryToken { .op = BinaryOperator::Imp, .level = 2 };
-    case TokenKind::Or:
-        return BinaryToken { .op = BinaryOperator::Or, .level = 3 };
-    case TokenKind::And:
-        return BinaryToken { .op = BinaryOperator::And, .level = 4 };
-    case TokenKind::Equal:
-        return BinaryToken { .op = BinaryOperator::Equal, .level = 6 };
-    case TokenKind::NotEqual:
-        return BinaryToken { .op = BinaryOperator::NotEqual, .level = 6 };
-    case TokenKind::Less:
-        return BinaryToken { .op = BinaryOperator::Less, .level = 6 };
-    case TokenKind::Greater:
-        return BinaryToken { .op = BinaryOperator::Greater, .level = 6 };
-    case TokenKind::LessEqual:
-        return BinaryToken { .op = BinaryOperator::LessEqual, .level = 6 };
-    case TokenKind::GreaterEqual:
-        return BinaryToken { .op = BinaryOperator::GreaterEqual, .level = 6 };
-    case TokenKind::Ampersand:
-        return BinaryToken { .op = BinaryOperator::Concat, .level = 7 };
-    case TokenKind::Plus:
-        return BinaryToken { .op = BinaryOperator::Add, .level = 8 };
-    case TokenKind::Minus:
-        return BinaryToken { .op = BinaryOperator::Subtract, .level = 8 };
-    case TokenKind::Shl:
-        return BinaryToken { .op = BinaryOperator::ShiftLeft, .level = 9 };
-    case TokenKind::Shr:
-        return BinaryToken { .op = BinaryOperator::ShiftRight, .level = 9 };
-    case TokenKind::Mod:
-        return BinaryToken { .op = BinaryOperator::Modulo, .level = 10 };
-    case TokenKind::Backslash:
-        return BinaryToken { .op = BinaryOperator::IntegerDivide, .level = 11 };
-    case TokenKind::Star:
-        return BinaryToken { .op = BinaryOperator::Multiply, .level = 12 };
-    case TokenKind::Slash:
-        return BinaryToken { .op = BinaryOperator::Divide, .level = 12 };
-    case TokenKind::Caret:
-        return BinaryToken { .op = BinaryOperator::Power, .level = 14 };
-    default:
-        return std::nullopt;
-    }
-}
-
-/// Operator of `+=` and similar.
-auto findAssignment(const TokenKind kind) -> std::optional<BinaryOperator> {
-    switch (kind) {
-    case TokenKind::PlusAssign:
-        return BinaryOperator::Add;
-    case TokenKind::MinusAssign:
-        return BinaryOperator::Subtract;
-    case TokenKind::StarAssign:
-        return BinaryOperator::Multiply;
-    case TokenKind::SlashAssign:
-        return BinaryOperator::Divide;
-    case TokenKind::BackslashAssign:
-        return BinaryOperator::IntegerDivide;
-    case TokenKind::CaretAssign:
-        return BinaryOperator::Power;
-    case TokenKind::AmpersandAssign:
-        return BinaryOperator::Concat;
-    default:
-        return std::nullopt;
-    }
-}
-
 /// A name or a reserved word, as written.
 auto isWord(const Token& token) -> bool {
     return token.kind != TokenKind::String && !token.text.empty();
@@ -111,6 +31,30 @@ auto refusal(const std::string_view word) -> std::string {
 constexpr std::array<std::string_view, 7> kRefusedBlocks { "asm", "class", "enum", "extern", "scope", "union", "with" };
 
 } // namespace
+
+/// How messages call a block, and the tokens that end it.
+struct Parser::BlockInfo {
+    BlockKind kind;
+    std::string_view start;
+    std::string_view end;
+    TokenKind token;
+    TokenKind afterEnd = {}; ///< The second word, when `token` is `End`.
+};
+
+auto Parser::blocks() -> std::span<const BlockInfo> {
+    static constexpr std::array kBlocks {
+        BlockInfo { .kind = BlockKind::If, .start = "If", .end = "End If", .token = TokenKind::End, .afterEnd = TokenKind::If },
+        BlockInfo { .kind = BlockKind::Select, .start = "Select Case", .end = "End Select", .token = TokenKind::End, .afterEnd = TokenKind::Select },
+        BlockInfo { .kind = BlockKind::For, .start = "For", .end = "Next", .token = TokenKind::Next },
+        BlockInfo { .kind = BlockKind::While, .start = "While", .end = "Wend", .token = TokenKind::Wend },
+        BlockInfo { .kind = BlockKind::Do, .start = "Do", .end = "Loop", .token = TokenKind::Loop },
+        BlockInfo { .kind = BlockKind::Sub, .start = "Sub", .end = "End Sub", .token = TokenKind::End, .afterEnd = TokenKind::Sub },
+        BlockInfo { .kind = BlockKind::Function, .start = "Function", .end = "End Function", .token = TokenKind::End, .afterEnd = TokenKind::Function },
+        BlockInfo { .kind = BlockKind::Type, .start = "Type", .end = "End Type", .token = TokenKind::End, .afterEnd = TokenKind::Type },
+        BlockInfo { .kind = BlockKind::Namespace, .start = "Namespace", .end = "End Namespace", .token = TokenKind::End, .afterEnd = TokenKind::Namespace },
+    };
+    return kBlocks;
+}
 
 // ---------------------------------------------------------------------------
 // Tokens and errors
@@ -215,13 +159,16 @@ auto Parser::expectFirstName(const std::string_view expected) -> std::string {
 
 auto Parser::parsePath(std::string path) -> std::string {
     while (accept(TokenKind::Dot)) {
-        // The host can use any word.
-        if (!isWord(peek())) {
-            failExpected("a name after '.'");
-        }
-        path += "." + advance().text;
+        path += "." + expectMemberName().text;
     }
     return path;
+}
+
+auto Parser::expectMemberName() -> const Token& {
+    if (!isWord(peek())) {
+        failExpected("a name after '.'");
+    }
+    return advance();
 }
 
 void Parser::error(const ErrorCode code, const Position position, std::string message) {
@@ -331,40 +278,18 @@ void Parser::parseStatementInto(Block& block) {
 }
 
 auto Parser::findBlockEnd() const -> std::optional<BlockKind> {
-    switch (peek().kind) {
-    case TokenKind::Else:
-    case TokenKind::ElseIf:
-    case TokenKind::EndIf:
+    if (at(TokenKind::Else) || at(TokenKind::ElseIf) || at(TokenKind::EndIf)) {
         return BlockKind::If;
-    case TokenKind::Case:
-        return BlockKind::Select;
-    case TokenKind::Next:
-        return BlockKind::For;
-    case TokenKind::Wend:
-        return BlockKind::While;
-    case TokenKind::Loop:
-        return BlockKind::Do;
-    case TokenKind::End:
-        break;
-    default:
-        return std::nullopt;
     }
-    switch (peek(1).kind) {
-    case TokenKind::If:
-        return BlockKind::If;
-    case TokenKind::Select:
+    if (at(TokenKind::Case)) {
         return BlockKind::Select;
-    case TokenKind::Sub:
-        return BlockKind::Sub;
-    case TokenKind::Function:
-        return BlockKind::Function;
-    case TokenKind::Type:
-        return BlockKind::Type;
-    case TokenKind::Namespace:
-        return BlockKind::Namespace;
-    default:
-        return std::nullopt;
     }
+    for (const auto& block : blocks()) {
+        if (at(block.token) && (block.token != TokenKind::End || peek(1).kind == block.afterEnd)) {
+            return block.kind;
+        }
+    }
+    return std::nullopt;
 }
 
 auto Parser::isOpen(const BlockKind kind) const -> bool {
@@ -382,30 +307,8 @@ auto Parser::expectBlockEnd(const BlockKind kind, const Position start) -> bool 
         }
         return true;
     }
-    const auto [end, block] = [&]() -> std::pair<std::string_view, std::string_view> {
-        switch (kind) {
-        case BlockKind::If:
-            return { "End If", "If" };
-        case BlockKind::Select:
-            return { "End Select", "Select Case" };
-        case BlockKind::For:
-            return { "Next", "For" };
-        case BlockKind::While:
-            return { "Wend", "While" };
-        case BlockKind::Do:
-            return { "Loop", "Do" };
-        case BlockKind::Sub:
-            return { "End Sub", "Sub" };
-        case BlockKind::Function:
-            return { "End Function", "Function" };
-        case BlockKind::Type:
-            return { "End Type", "Type" };
-        case BlockKind::Namespace:
-            return { "End Namespace", "Namespace" };
-        }
-        return {};
-    }();
-    error(ErrorCode::MissingEnd, peek().position, "Missing " + quote(end) + " for the " + quote(block) + " in line " + std::to_string(start.line));
+    const auto block = std::ranges::find(blocks(), kind, &BlockInfo::kind);
+    error(ErrorCode::MissingEnd, peek().position, "Missing " + quote(block->end) + " for the " + quote(block->start) + " in line " + std::to_string(start.line));
     return false;
 }
 
@@ -446,16 +349,14 @@ auto Parser::parseStatement() -> Statement::Node {
     case TokenKind::Do:
         return parseDo();
     case TokenKind::Exit:
-        return parseExit();
     case TokenKind::Continue:
-        return parseContinue();
+        return parseJump();
     case TokenKind::Print:
     case TokenKind::Write:
         return parsePrint();
     case TokenKind::Input:
-        return parseInput();
     case TokenKind::Line:
-        return parseLineInput();
+        return parseInput();
     case TokenKind::Open:
         return CallStatement { .call = parseOpen(false) };
     case TokenKind::Close:
@@ -470,9 +371,11 @@ auto Parser::parseStatement() -> Statement::Node {
     case TokenKind::Erase:
         return parseErase();
     case TokenKind::Return:
-        return parseReturn();
+        advance();
+        return ReturnStatement { .value = atStatementEnd() ? nullptr : parseExpression() };
     case TokenKind::End:
-        return parseEnd();
+        advance();
+        return EndStatement { .code = atStatementEnd() ? nullptr : parseExpression() };
     case TokenKind::Namespace:
         return parseNamespace();
     case TokenKind::Using:
@@ -503,16 +406,12 @@ auto Parser::parseStatement() -> Statement::Node {
 auto Parser::parseDim() -> DimStatement {
     advance();
     DimStatement statement { .isShared = accept(TokenKind::Shared), .variables = {} };
-    std::optional<TypeName> common;
-    if (accept(TokenKind::As)) {
-        common = parseTypeName();
-    }
+    const auto common = parseOptionalType();
     do {
         auto& variable = statement.variables.emplace_back(VariableDeclaration { .position = peek().position, .name = expectNewName("a name"), .typeName = common });
         variable.bounds = parseBounds();
         if (!common) {
-            expect(TokenKind::As, "'As' and a type");
-            variable.typeName = parseTypeName();
+            variable.typeName = parseTypeAfterAs();
         }
         if (!accept(TokenKind::Equal)) {
             continue;
@@ -545,14 +444,11 @@ auto Parser::parseVar() -> DimStatement {
 auto Parser::parseConst() -> ConstStatement {
     advance();
     ConstStatement statement;
-    std::optional<TypeName> common;
-    if (accept(TokenKind::As)) {
-        common = parseTypeName();
-    }
+    const auto common = parseOptionalType();
     do {
         auto& constant = statement.constants.emplace_back(ConstantDeclaration { .position = peek().position, .name = expectNewName("a name"), .typeName = common });
-        if (!common && accept(TokenKind::As)) {
-            constant.typeName = parseTypeName();
+        if (!common) {
+            constant.typeName = parseOptionalType();
         }
         expect(TokenKind::Equal, "'=' and a value");
         constant.value = parseExpression();
@@ -595,12 +491,7 @@ void Parser::parseFields(TypeStatement& type) {
         }
         auto& field = type.fields.emplace_back(FieldDeclaration { .position = peek().position, .name = advance().text });
         field.bounds = parseBounds();
-        if (common) {
-            field.typeName = *common;
-        } else {
-            expect(TokenKind::As, "'As' and a type");
-            field.typeName = parseTypeName();
-        }
+        field.typeName = common ? *common : parseTypeAfterAs();
         if (at(TokenKind::Equal)) {
             fail(ErrorCode::Unsupported, peek().position, "Fields can't have a default value");
         }
@@ -616,10 +507,8 @@ void Parser::parseFields(TypeStatement& type) {
                 parseField({});
             } else {
                 const auto isDim = accept(TokenKind::Dim);
-                std::optional<TypeName> common;
-                if (accept(TokenKind::As)) {
-                    common = parseTypeName();
-                } else if (!isDim) {
+                const auto common = parseOptionalType();
+                if (!common && !isDim) {
                     if (at(TokenKind::Refused) || atProcedure() || at(TokenKind::Const)) {
                         fail(ErrorCode::Unsupported, peek().position, "A Type has only fields, not " + quote(peek().text));
                     }
@@ -742,12 +631,12 @@ auto Parser::parseCaseTests() -> std::vector<SelectStatement::Test> {
     do {
         auto& test = tests.emplace_back();
         if (accept(TokenKind::Is)) {
-            const auto op = findBinary(peek().kind);
-            if (!op || op->level != kNotLevel) {
+            const auto* binary = findBinary(peek().kind);
+            if (binary == nullptr || binary->level != kNotLevel) {
                 failExpected("a comparison such as '>'");
             }
             advance();
-            test.op = op->op;
+            test.op = binary->op;
             test.value = parseExpression();
         } else {
             test.value = parseExpression();
@@ -833,44 +722,23 @@ auto Parser::parseLoopCondition() -> std::optional<LoopStatement::Condition> {
     return LoopStatement::Condition { .expression = parseExpression(), .isUntil = isUntil };
 }
 
-auto Parser::parseExit() -> Statement::Node {
-    advance();
-    switch (peek().kind) {
-    case TokenKind::For:
-        advance();
-        return JumpStatement { .isContinue = false, .target = JumpTarget::For };
-    case TokenKind::While:
-        advance();
-        return JumpStatement { .isContinue = false, .target = JumpTarget::While };
-    case TokenKind::Do:
-        advance();
-        return JumpStatement { .isContinue = false, .target = JumpTarget::Do };
-    case TokenKind::Select:
-        advance();
-        return JumpStatement { .isContinue = false, .target = JumpTarget::Select };
-    case TokenKind::Sub:
-        advance();
+auto Parser::parseJump() -> Statement::Node {
+    const auto isContinue = advance().kind == TokenKind::Continue;
+    if (!isContinue && accept(TokenKind::Sub)) {
         return ReturnStatement { .form = ReturnStatement::Form::ExitSub, .value = {} };
-    case TokenKind::Function:
-        advance();
+    }
+    if (!isContinue && accept(TokenKind::Function)) {
         return ReturnStatement { .form = ReturnStatement::Form::ExitFunction, .value = {} };
-    default:
-        failExpected("For, While, Do, Select, Sub or Function");
     }
-}
-
-auto Parser::parseContinue() -> JumpStatement {
-    advance();
-    if (accept(TokenKind::For)) {
-        return { .isContinue = true, .target = JumpTarget::For };
+    if (!isContinue && accept(TokenKind::Select)) {
+        return JumpStatement { .isContinue = false, .target = JumpTarget::Select };
     }
-    if (accept(TokenKind::While)) {
-        return { .isContinue = true, .target = JumpTarget::While };
+    for (const auto& [word, target] : { std::pair { TokenKind::For, JumpTarget::For }, std::pair { TokenKind::While, JumpTarget::While }, std::pair { TokenKind::Do, JumpTarget::Do } }) {
+        if (accept(word)) {
+            return JumpStatement { .isContinue = isContinue, .target = target };
+        }
     }
-    if (accept(TokenKind::Do)) {
-        return { .isContinue = true, .target = JumpTarget::Do };
-    }
-    failExpected("For, While or Do");
+    failExpected(isContinue ? "For, While or Do" : "For, While, Do, Select, Sub or Function");
 }
 
 auto Parser::parseReDim() -> ReDimStatement {
@@ -902,9 +770,7 @@ auto Parser::parseReDim() -> ReDimStatement {
             fail(ErrorCode::SyntaxError, position, "'ReDim' needs parentheses around an array that is found with an index, as in " + quote("ReDim (a(1).b)(5)"));
         }
         item.bounds = std::move(*bounds);
-        if (accept(TokenKind::As)) {
-            item.typeName = parseTypeName();
-        }
+        item.typeName = parseOptionalType();
     } while (accept(TokenKind::Comma));
     return statement;
 }
@@ -921,24 +787,6 @@ auto Parser::parseErase() -> EraseStatement {
     return statement;
 }
 
-auto Parser::parseReturn() -> ReturnStatement {
-    advance();
-    ReturnStatement statement;
-    if (!atStatementEnd()) {
-        statement.value = parseExpression();
-    }
-    return statement;
-}
-
-auto Parser::parseEnd() -> EndStatement {
-    advance();
-    EndStatement statement;
-    if (!atStatementEnd()) {
-        statement.code = parseExpression();
-    }
-    return statement;
-}
-
 auto Parser::parseAssignmentOrCall() -> Statement::Node {
     const auto start = m_index;
     const auto isFirst = start == 0 || m_tokens[start - 1].kind == TokenKind::EndOfLine;
@@ -946,9 +794,9 @@ auto Parser::parseAssignmentOrCall() -> Statement::Node {
     if (accept(TokenKind::Equal)) {
         return AssignStatement { .target = std::move(target), .op = {}, .value = parseExpression() };
     }
-    if (const auto op = findAssignment(peek().kind)) {
+    if (const auto* assignment = findAssignment(peek().kind)) {
         advance();
-        return AssignStatement { .target = std::move(target), .op = op, .value = parseExpression() };
+        return AssignStatement { .target = std::move(target), .op = assignment->op, .value = parseExpression() };
     }
     if (atStatementEnd()) {
         const auto isLabelLike = isFirst && at(TokenKind::Colon) && m_index == start + 1;
@@ -1008,8 +856,7 @@ auto Parser::parseParameters() -> std::vector<ParameterDeclaration> {
             expect(TokenKind::ParenClose, "')'");
             parameter.isArray = true;
         }
-        expect(TokenKind::As, "'As' and a type");
-        parameter.typeName = parseTypeName();
+        parameter.typeName = parseTypeAfterAs();
         if (accept(TokenKind::Equal)) {
             parameter.defaultValue = parseExpression();
         }
@@ -1051,30 +898,25 @@ auto Parser::parseUsing() -> UsingStatement {
 // ---------------------------------------------------------------------------
 
 auto Parser::parseTypeName() -> TypeName {
-    TypeName name { .position = peek().position };
-    switch (peek().kind) {
-    case TokenKind::TypeBoolean:
-        name.base = BaseType::Boolean;
-        break;
-    case TokenKind::TypeInteger:
-        name.base = BaseType::Integer;
-        break;
-    case TokenKind::TypeDouble:
-        name.base = BaseType::Double;
-        break;
-    case TokenKind::TypeString:
-        name.base = BaseType::String;
-        break;
-    case TokenKind::Name:
-    case TokenKind::Dot:
-        name.base = BaseType::Record;
-        name.record = parsePath(expectFirstName("a type"));
-        return name;
-    default:
+    const auto position = peek().position;
+    for (const auto& [word, type] : { std::pair { TokenKind::TypeBoolean, BaseType::Boolean }, std::pair { TokenKind::TypeInteger, BaseType::Integer }, std::pair { TokenKind::TypeDouble, BaseType::Double }, std::pair { TokenKind::TypeString, BaseType::String } }) {
+        if (accept(word)) {
+            return { .position = position, .base = type, .record = {} };
+        }
+    }
+    if (!atReference()) {
         failExpected("a type");
     }
-    advance();
-    return name;
+    return { .position = position, .base = BaseType::Record, .record = parsePath(expectFirstName({})) };
+}
+
+auto Parser::parseOptionalType() -> std::optional<TypeName> {
+    return accept(TokenKind::As) ? std::optional { parseTypeName() } : std::nullopt;
+}
+
+auto Parser::parseTypeAfterAs() -> TypeName {
+    expect(TokenKind::As, "'As' and a type");
+    return parseTypeName();
 }
 
 auto Parser::parseBounds() -> std::optional<Bounds> {
@@ -1117,7 +959,7 @@ auto Parser::parseList() -> std::vector<ExpressionPtr> {
 
 auto Parser::parseExpression(const int level) -> ExpressionPtr {
     auto left = parseOperand();
-    while (const auto binary = findBinary(peek().kind)) {
+    while (const auto* binary = findBinary(peek().kind)) {
         if (binary->level < level) {
             break;
         }
@@ -1140,14 +982,6 @@ auto Parser::parseOperand() -> ExpressionPtr {
         const auto depth = operand->depth;
         return make(position, UnaryExpression { .op = op, .operand = std::move(operand) }, depth);
     };
-    const auto bound = [&](const bool isUpper) {
-        advance();
-        expect(TokenKind::ParenOpen, "'('");
-        auto array = parseExpression();
-        expect(TokenKind::ParenClose, "')'");
-        const auto depth = array->depth;
-        return make(position, BoundExpression { .isUpper = isUpper, .array = std::move(array) }, depth);
-    };
 
     switch (peek().kind) {
     case TokenKind::Minus:
@@ -1166,9 +1000,14 @@ auto Parser::parseOperand() -> ExpressionPtr {
     case TokenKind::False:
         return make(position, LiteralExpression { .value = advance().kind == TokenKind::True });
     case TokenKind::LBound:
-        return bound(false);
-    case TokenKind::UBound:
-        return bound(true);
+    case TokenKind::UBound: {
+        const auto isUpper = advance().kind == TokenKind::UBound;
+        expect(TokenKind::ParenOpen, "'('");
+        auto array = parseExpression();
+        expect(TokenKind::ParenClose, "')'");
+        const auto depth = array->depth;
+        return make(position, BoundExpression { .isUpper = isUpper, .array = std::move(array) }, depth);
+    }
     case TokenKind::ParenOpen: {
         advance();
         auto expression = parseExpression();
@@ -1240,13 +1079,9 @@ auto Parser::parseCallWithoutParentheses() -> ExpressionPtr {
 }
 
 auto Parser::parseMember(ExpressionPtr base) -> ExpressionPtr {
-    // Any word can be the name of a field.
-    if (!isWord(peek())) {
-        failExpected("a name after '.'");
-    }
     const auto position = base->position;
     const auto depth = base->depth;
-    const auto& token = advance();
+    const auto& token = expectMemberName();
     return make(position, MemberExpression { .base = std::move(base), .position = token.position, .name = token.text, .arguments = {} }, depth);
 }
 
