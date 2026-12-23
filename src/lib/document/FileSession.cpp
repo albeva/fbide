@@ -110,10 +110,10 @@ auto FileSession::relative(const std::filesystem::path& path) const -> wxString 
         const auto rel = std::filesystem::relative(canonical, dir, relEc);
         if (!relEc && !rel.empty() && !rel.native().starts_with(std::filesystem::path { ".." }.native())) {
             // A bare "." here means the path IS the session folder — kept verbatim.
-            return wxString::FromUTF8(rel.generic_string());
+            return wxString::FromUTF8(toUtf8(rel));
         }
     }
-    return wxString::FromUTF8(canonical.generic_string());
+    return wxString::FromUTF8(toUtf8(canonical));
 }
 
 auto FileSession::relative(const wxString& path) const -> wxString {

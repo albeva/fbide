@@ -225,7 +225,7 @@ auto DocumentManager::openFile(const std::filesystem::path& filePath) -> Documen
     // (Open dialog, recent files, browser, drop). startSession loads the
     // session's documents; any previously active session is saved + dropped
     // first. Currently open documents stay open — the session merges them.
-    if (const auto ext = canonical.extension().string(); ext.size() > 1 && ext.substr(1) == SESSION_EXT) {
+    if (const auto ext = toUtf8(canonical.extension()); ext.size() > 1 && ext.substr(1) == SESSION_EXT) {
         startSession(canonicalWx);
         m_ctx.getFileHistory().addFile(canonicalWx);
         return nullptr;
@@ -711,14 +711,14 @@ void DocumentManager::refreshIntellisenseConfig() {
             continue;
         }
         const auto& cfg = compilerMgr.catalog().resolveByPinnedSlug(doc->getConfiguration());
-        signature += doc->isNew() ? std::string {} : doc->getFilePath().generic_string();
+        signature += doc->isNew() ? std::string {} : toUtf8(doc->getFilePath());
         signature += '\n';
         signature += cfg.compileCommand.utf8_string();
         signature += '\n';
-        signature += cfg.path.generic_string();
+        signature += toUtf8(cfg.path);
         signature += '\n';
     }
-    signature += ec ? std::string {} : cwd.generic_string();
+    signature += ec ? std::string {} : toUtf8(cwd);
     if (m_intellisenseConfigSig == signature) {
         return;
     }

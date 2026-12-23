@@ -138,7 +138,7 @@ namespace {
         if (!entry.is_regular_file(ec)) {
             continue;
         }
-        const auto ext = entry.path().extension().string();
+        const auto ext = toUtf8(entry.path().extension());
         for (const auto sv : exts) {
             if (ext == sv) {
                 files.emplace_back(entry.path());
@@ -178,10 +178,10 @@ auto ConfigManager::getAllThemes() const -> std::vector<wxString> {
     // but not ordered map; sort by basename in a separate pass.
     std::unordered_map<std::string, fs::path> byName;
     for (auto& path : bundle) {
-        byName[path.filename().string()] = std::move(path);
+        byName[toUtf8(path.filename())] = std::move(path);
     }
     for (auto& path : user) {
-        byName[path.filename().string()] = std::move(path);
+        byName[toUtf8(path.filename())] = std::move(path);
     }
     std::vector<fs::path> merged;
     merged.reserve(byName.size());

@@ -12,6 +12,7 @@
 #include "editor/Editor.hpp"
 #include "ui/ArtiProvider.hpp"
 #include "ui/UIManager.hpp"
+#include "utils/PathConversions.hpp"
 using namespace fbide;
 
 namespace {
@@ -368,14 +369,14 @@ void SymbolBrowser::appendIncludes(
     std::unordered_map<std::string, std::pair<std::size_t, const SymbolTable*>> tableByName;
     tableByName.reserve(tables.size());
     for (std::size_t ti = 1; ti < tables.size(); ti++) { // skip [0] = the document
-        tableByName.try_emplace(tables[ti]->getSourcePath().filename().string(), ti, tables[ti]);
+        tableByName.try_emplace(toUtf8(tables[ti]->getSourcePath().filename()), ti, tables[ti]);
     }
 
     for (std::size_t idx = 0; idx < includes.size(); idx++) {
         const bool pathMatches = passesFilter(includes[idx].path, SymbolKind::Include);
 
         // Match this directive to its resolved imported table by file name.
-        const auto wantedName = std::filesystem::path(includes[idx].path.utf8_string()).filename().string();
+        const auto wantedName = toUtf8(toFsPath(includes[idx].path).filename());
         const SymbolTable* importedTable = nullptr;
         std::size_t tableIndex = 0;
         if (const auto it = tableByName.find(wantedName); it != tableByName.end()) {
