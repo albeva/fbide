@@ -15,10 +15,12 @@
 #include <gtest/gtest.h>
 #include "compiler/CompilerConfigCatalog.hpp"
 #include "config/ConfigManager.hpp"
+#include "config/Version.hpp"
 #include "document/Document.hpp"
 #include "workspace/EphemeralProject.hpp"
 #include "workspace/Project.hpp"
 #include "workspace/ProjectBase.hpp"
+#include "workspace/ProjectFile.hpp"
 
 using namespace fbide;
 namespace fs = std::filesystem;
@@ -776,18 +778,220 @@ TEST_F(ProjectTest, NonAsciiNamesSurviveSaveAndReload) {
     }
 }
 
-TEST_F(ProjectTest, LoadFromMissingFileIsIoError) {
-    const auto result = Project::loadFrom(rootDir() / "nope.fbp", *m_catalog, *m_config);
-    ASSERT_FALSE(result.has_value());
-    EXPECT_EQ(result.error(), Project::Error::IoError);
+// --- .fbp layout -----------------------------------------------------------
+
+/// Works on the text of a `.fbp`, to pin down the layout itself.
+class ProjectFileTest : public ProjectTest {
+protected:
+    using Kind = ProjectFile::Error::Kind;
+
+    /// The lines every project file starts with.
+    [[nodiscard]] static auto header() -> wxString {
+        return "format=1\nversion=" + Version::fbide().asString() + "\nname=demo\n";
+    }
+
+    [[nodiscard]] auto file() const -> fs::path { return rootDir() / "demo.fbp"; }
+
+    [[nodiscard]] auto load(const wxString& text) -> std::expected<std::unique_ptr<Project>, ProjectFile::Error> {
+        std::ofstream(file(), std::ios::binary) << text.utf8_string();
+        return Project::loadFrom(file(), *m_catalog, *m_config);
+    }
+
+    /// The exact bytes that saving `project` writes.
+    [[nodiscard]] auto save(const Project& project) const -> wxString {
+        EXPECT_TRUE(project.saveTo(file()).has_value());
+        std::ifstream in(file(), std::ios::binary);
+        return wxString::FromUTF8(std::string(std::istreambuf_iterator(in), {}));
+    }
+
+    /// Lines of `text` that `other` doesn't have.
+    [[nodiscard]] static auto linesOnlyIn(const wxString& text, const wxString& other) -> std::vector<wxString> {
+        std::vector<wxString> result;
+        const auto otherLines = wxSplit(other, '\n', '\0');
+        for (const auto& line : wxSplit(text, '\n', '\0')) {
+            if (otherLines.Index(line) == wxNOT_FOUND) {
+                result.push_back(line);
+            }
+        }
+        return result;
+    }
+
+    /// `load` must fail with `kind`, naming `where`.
+    void expectError(const wxString& text, const Kind kind, const wxString& where = {}) {
+        const auto result = load(text);
+        ASSERT_FALSE(result.has_value()) << text;
+        EXPECT_EQ(result.error().kind, kind) << text;
+        EXPECT_EQ(result.error().where, where);
+    }
+
+    /// src/{main.bas, util.bi}, src/net/socket.bas, README.md
+    [[nodiscard]] static auto demo() -> wxString {
+        return header()
+             + "[folders]\n"
+               "aZ3kP9q=src\n"
+               "[folders/aZ3kP9q]\n"
+               "c1Qf8Lp=net\n"
+               "[files]\n"
+               "h7Wq2Nd=README.md\n"
+               "[files/aZ3kP9q]\n"
+               "d4Rb9nW=main.bas\n"
+               "e8Tz3kP=util.bi\n"
+               "[files/c1Qf8Lp]\n"
+               "f2Yh7Qm=socket.bas\n"
+               "[options]\n" // wxFileConfig always writes the parent section
+               "[options/f2Yh7Qm]\n"
+               "encoding=UTF-16-LE\n";
+    }
+};
+
+TEST_F(ProjectFileTest, LoadBuildsTheTree) {
+    const auto project = load(demo());
+    ASSERT_TRUE(project.has_value());
+
+    const auto* socket = (*project)->findNode(Project::Node::Id { wxString { "f2Yh7Qm" } });
+    ASSERT_NE(socket, nullptr);
+    EXPECT_EQ(socket->path, rootDir() / "src" / "net" / "socket.bas");
+    EXPECT_EQ(socket->parent->name(), "net");
+    EXPECT_EQ(socket->parent->parent->name(), "src");
+    EXPECT_EQ(socket->parent->parent->parent, (*project)->getRoot());
+    EXPECT_EQ(socket->document()->getEncoding(), TextEncoding::UTF16_LE);
+    EXPECT_EQ((*project)->getDocuments().size(), 4U);
 }
 
-TEST_F(ProjectTest, LoadFromMalformedIsFormatError) {
-    const auto fbp = rootDir() / "bad.fbp";
-    { std::ofstream { fbp } << "[folders]\nnot-a-uuid=src\n"; }
-    const auto result = Project::loadFrom(fbp, *m_catalog, *m_config);
+TEST_F(ProjectFileTest, SavingAnUnchangedProjectKeepsTheText) {
+    const auto project = load(demo());
+    ASSERT_TRUE(project.has_value());
+    EXPECT_EQ(save(**project), demo());
+}
+
+TEST_F(ProjectFileTest, WindowsLineEndsAreReadButNotWritten) {
+    auto text = demo();
+    text.Replace("\n", "\r\n");
+    const auto project = load(text);
+    ASSERT_TRUE(project.has_value());
+    EXPECT_EQ(save(**project), demo());
+}
+
+TEST_F(ProjectFileTest, EntriesFollowTreeOrderNotInsertionOrder) {
+    auto project = makePersistent();
+    for (const auto* name : { "c.bas", "B.bas", "a.bas" }) {
+        ASSERT_TRUE(project.addFile(nullptr, name).has_value());
+    }
+    const auto text = save(project);
+    EXPECT_LT(text.Find("=a.bas"), text.Find("=B.bas"));
+    EXPECT_LT(text.Find("=B.bas"), text.Find("=c.bas"));
+}
+
+TEST_F(ProjectFileTest, RenamingAFolderChangesOneLine) {
+    fs::create_directories(rootDir() / "src" / "net");
+    const auto project = load(demo());
+    ASSERT_TRUE(project.has_value());
+    ASSERT_TRUE((*project)->renameNode((*project)->findByPath(rootDir() / "src"), "source").has_value());
+
+    const auto text = save(**project);
+    EXPECT_EQ(linesOnlyIn(text, demo()), std::vector<wxString> { "aZ3kP9q=source" });
+    EXPECT_EQ(linesOnlyIn(demo(), text), std::vector<wxString> { "aZ3kP9q=src" });
+}
+
+TEST_F(ProjectFileTest, MovingAFileKeepsItsIdAndOptions) {
+    fs::create_directories(rootDir() / "src" / "net");
+    std::ofstream { rootDir() / "src" / "net" / "socket.bas" } << "\n";
+    const auto project = load(demo());
+    ASSERT_TRUE(project.has_value());
+    auto* socket = (*project)->findByPath(rootDir() / "src" / "net" / "socket.bas");
+    ASSERT_TRUE((*project)->moveNode(socket, (*project)->getRoot()).has_value());
+
+    const auto text = save(**project);
+    EXPECT_TRUE(text.Contains("[files]\nh7Wq2Nd=README.md\nf2Yh7Qm=socket.bas\n"));
+    EXPECT_TRUE(text.Contains("[options/f2Yh7Qm]\nencoding=UTF-16-LE\n"));
+    EXPECT_FALSE(text.Contains("[files/c1Qf8Lp]"));
+}
+
+TEST_F(ProjectFileTest, NamesAreTakenLiterally) {
+    // wxFileConfig expands environment variables in values unless told not to.
+    wxSetEnv("FBIDE_TEST_NAME", "expanded");
+    const auto text = header() + "[files]\nd4Rb9nW=$FBIDE_TEST_NAME.bas\ne8Tz3kP=%FBIDE_TEST_NAME%.bas\n";
+    const auto project = load(text);
+    wxUnsetEnv("FBIDE_TEST_NAME");
+    ASSERT_TRUE(project.has_value());
+    EXPECT_NE((*project)->findByPath(rootDir() / "$FBIDE_TEST_NAME.bas"), nullptr);
+    EXPECT_NE((*project)->findByPath(rootDir() / "%FBIDE_TEST_NAME%.bas"), nullptr);
+}
+
+TEST_F(ProjectFileTest, ByteOrderMarkIsAccepted) {
+    // Older versions of Notepad add one when saving.
+    const auto project = load(wxString(wxUniChar(0xFEFF)) + demo());
+    ASSERT_TRUE(project.has_value());
+    EXPECT_EQ((*project)->getDocuments().size(), 4U);
+    EXPECT_EQ(save(**project), demo());
+}
+
+TEST_F(ProjectFileTest, SameItemAddedOnTwoBranchesIsLoadedOnce) {
+    // Both branches added src/ and src/main.bas, each with its own ids.
+    const auto project = load(
+        header()
+        + "[folders]\naZ3kP9q=src\nb7Kt2mX=src\n"
+          "[files/aZ3kP9q]\nd4Rb9nW=main.bas\n"
+          "[files/b7Kt2mX]\ne8Tz3kP=main.bas\nf2Yh7Qm=extra.bas\n"
+    );
+    ASSERT_TRUE(project.has_value());
+    ASSERT_EQ((*project)->getRoot()->getFolder()->children.size(), 1U);
+    const auto& children = (*project)->getRoot()->getFolder()->children.front()->getFolder()->children;
+    ASSERT_EQ(children.size(), 2U);
+    EXPECT_EQ(children[0]->name(), "extra.bas");
+    EXPECT_EQ(children[1]->name(), "main.bas");
+}
+
+TEST_F(ProjectFileTest, MissingFileIsUnreadable) {
+    const wxLogNull quiet;
+    const auto result = Project::loadFrom(rootDir() / "nope.fbp", *m_catalog, *m_config);
     ASSERT_FALSE(result.has_value());
-    EXPECT_EQ(result.error(), Project::Error::FormatError);
+    EXPECT_EQ(result.error().kind, Kind::Unreadable);
+}
+
+TEST_F(ProjectFileTest, FormatIsChecked) {
+    expectError("name=demo\n", Kind::NotAProject);
+    expectError("format=2\nname=demo\n", Kind::NewerFormat);
+}
+
+TEST_F(ProjectFileTest, InvalidEntriesAreReported) {
+    expectError(header() + "[folders]\nnot-an-id=src\n", Kind::InvalidEntry, "[folders] not-an-id=src");
+    expectError(header() + "[files]\n0d4Rb9nW=a.bas\n", Kind::InvalidEntry, "[files] 0d4Rb9nW=a.bas");
+    // Names that would leave the folder they are listed in.
+    for (const wxString name : { "", ".", "..", "../a.bas", "sub/a.bas" }) {
+        expectError(header() + "[files]\nd4Rb9nW=" + name + "\n", Kind::InvalidEntry, "[files] d4Rb9nW=" + name);
+    }
+    // A file and a folder can't share a path.
+    expectError(header() + "[folders]\naZ3kP9q=src\n[files]\nd4Rb9nW=src\n", Kind::InvalidEntry, "[folders] aZ3kP9q=src");
+}
+
+TEST_F(ProjectFileTest, IdUsedTwiceIsReported) {
+    expectError(
+        header() + "[folders]\naZ3kP9q=src\n[files]\nd4Rb9nW=a.bas\n[files/aZ3kP9q]\nd4Rb9nW=b.bas\n",
+        Kind::InvalidEntry, "[files/aZ3kP9q] d4Rb9nW=b.bas"
+    );
+    // A folder inside itself must not recurse for ever.
+    expectError(
+        header() + "[folders]\naZ3kP9q=src\n[folders/aZ3kP9q]\naZ3kP9q=src\n",
+        Kind::InvalidEntry, "[folders/aZ3kP9q] aZ3kP9q=src"
+    );
+}
+
+TEST_F(ProjectFileTest, SectionOfAnUnlistedFolderIsReported) {
+    // Loading the rest would drop socket.bas from the project on the next save.
+    expectError(header() + "[files/c1Qf8Lp]\nf2Yh7Qm=socket.bas\n", Kind::UnknownFolder, "[files/c1Qf8Lp]");
+    expectError(header() + "[folders/c1Qf8Lp]\naZ3kP9q=src\n", Kind::UnknownFolder, "[folders/c1Qf8Lp]");
+    // Only a folder can own a section.
+    expectError(header() + "[files]\nd4Rb9nW=a.bas\n[files/d4Rb9nW]\ne8Tz3kP=b.bas\n", Kind::UnknownFolder, "[files/d4Rb9nW]");
+}
+
+TEST_F(ProjectFileTest, UnresolvedMergeConflictIsReported) {
+    expectError(
+        header() + "[files]\n<<<<<<< HEAD\nd4Rb9nW=a.bas\n=======\ne8Tz3kP=b.bas\n>>>>>>> other\n",
+        Kind::MergeConflict, "<<<<<<< HEAD"
+    );
+    // An entry without a name makes wxFileConfig assert.
+    expectError(header() + "[files]\r\n =a.bas\r\n", Kind::InvalidEntry, "=a.bas");
 }
 
 TEST_F(ProjectTest, MutationAutoSavesWhenLoaded) {

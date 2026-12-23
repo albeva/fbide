@@ -33,6 +33,7 @@ public:
             Unreadable,    ///< The file is missing or cannot be read.
             NotAProject,   ///< No valid `format=` — not a project file.
             NewerFormat,   ///< Written by a newer FBIde, in a layout unknown here.
+            MergeConflict, ///< Holds conflict markers left by version control.
             InvalidEntry,  ///< Bad id or name, or an id used more than once.
             UnknownFolder, ///< A section belongs to a folder the project doesn't list.
         };

@@ -196,6 +196,15 @@ TEST_F(EncodingDetectorTests, DetectFallbackWhenInvalidUtf8) {
     EXPECT_FALSE(result.hadBom);
 }
 
+TEST_F(EncodingDetectorTests, DetectUtf16FallbackOnlyWhenPossible) {
+    // UTF-16 without a BOM is still accepted...
+    const char utf16[] = { 'h', 0, 'i', 0, '\n', 0 };
+    EXPECT_EQ(EncodingDetector::detect(utf16, sizeof(utf16), TextEncoding { TextEncoding::UTF16_LE }).encoding, TextEncoding::UTF16_LE);
+    // ...but text without a single zero byte can't be that.
+    const char ascii[] = "pure ascii\n";
+    EXPECT_EQ(EncodingDetector::detect(ascii, sizeof(ascii) - 1, TextEncoding { TextEncoding::UTF16_LE }).encoding, TextEncoding::UTF8);
+}
+
 TEST_F(EncodingDetectorTests, DetectEmptyUsesFallback) {
     const auto result = EncodingDetector::detect(nullptr, 0, TextEncoding { TextEncoding::UTF8 });
     EXPECT_EQ(result.encoding, TextEncoding::UTF8);

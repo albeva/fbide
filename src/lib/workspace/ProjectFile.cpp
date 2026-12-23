@@ -5,6 +5,8 @@
 // https://github.com/albeva/fbide
 //
 #include "ProjectFile.hpp"
+#include <wx/ffile.h>
+#include <wx/sstream.h>
 #include "Project.hpp"
 #include "config/Version.hpp"
 #include "document/Document.hpp"
@@ -173,11 +175,36 @@ private:
 };
 } // namespace fbide
 
+namespace {
+/// Catch lines wxFileConfig can't be trusted with: it skips two of the three
+/// conflict markers, and asserts on an entry without a name ("=======").
+auto checkLines(const wxString& text) -> std::expected<void, Error> {
+    for (auto& line : wxSplit(text, '\n', '\0')) {
+        line.Trim().Trim(false);
+        if (line.StartsWith("<<<<<<<") || line.StartsWith(">>>>>>>")) {
+            return std::unexpected(Error { .kind = Error::Kind::MergeConflict, .where = line });
+        }
+        if (line.StartsWith("=")) {
+            return std::unexpected(Error { .kind = Error::Kind::InvalidEntry, .where = line });
+        }
+    }
+    return {};
+}
+} // namespace
+
 auto ProjectFile::read(const std::filesystem::path& path, Project& project) -> std::expected<void, Error> {
-    wxFFileInputStream in(toWxString(path));
-    if (!in.IsOk()) {
+    wxString text;
+    if (wxFFile file; !file.Open(toWxString(path), "rb") || !file.ReadAll(&text, wxConvUTF8)) {
         return std::unexpected(Error { .kind = Error::Kind::Unreadable });
     }
+    // Some editors add a byte order mark, which would become part of the first key.
+    if (text.StartsWith(wxString(wxUniChar(0xFEFF)))) {
+        text.erase(0, 1);
+    }
+    if (auto result = checkLines(text); !result) {
+        return result;
+    }
+    wxStringInputStream in(text);
     wxFileConfig cfg(in, wxConvUTF8);
     cfg.SetExpandEnvVars(false); // '$' and '%' are legal in file names
 
@@ -251,6 +278,15 @@ auto ProjectFile::write(const std::filesystem::path& path, const Project& projec
     writeEntries(cfg, root, false);
     writeOptions(cfg, root);
 
-    wxFFileOutputStream out(toWxString(path));
-    return out.IsOk() && cfg.Save(out, wxConvUTF8) && out.Close();
+    wxString text;
+    wxStringOutputStream buffer(&text, wxConvUTF8);
+    if (!cfg.Save(buffer, wxConvUTF8)) {
+        return false;
+    }
+    // Save uses the line ends of the platform. Always write '\n', so that a
+    // project shared between platforms doesn't change on every line.
+    text.Replace("\r\n", "\n");
+
+    wxFFile out;
+    return out.Open(toWxString(path), "wb") && out.Write(text, wxConvUTF8) && out.Close();
 }

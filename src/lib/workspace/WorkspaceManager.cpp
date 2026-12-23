@@ -33,6 +33,8 @@ auto loadErrorMessage(const Context& ctx, const ProjectFile::Error& error) -> wx
             return ctx.tr("project.error.notAProject");
         case ProjectFile::Error::Kind::NewerFormat:
             return ctx.tr("project.error.newerFormat");
+        case ProjectFile::Error::Kind::MergeConflict:
+            return ctx.tr("project.error.mergeConflict");
         case ProjectFile::Error::Kind::InvalidEntry:
             return ctx.tr("project.error.invalidEntry");
         case ProjectFile::Error::Kind::UnknownFolder:
@@ -66,7 +68,7 @@ WorkspaceManager::WorkspaceManager(Context& ctx)
 
 WorkspaceManager::~WorkspaceManager() = default;
 
-auto WorkspaceManager::openFile(const std::filesystem::path& path) -> Document* {
+auto WorkspaceManager::openFile(const std::filesystem::path& path, const wxConfigBase* state) -> Document* {
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) {
         return nullptr;
@@ -98,7 +100,7 @@ auto WorkspaceManager::openFile(const std::filesystem::path& path) -> Document* 
     }
 
     // Otherwise open it as a standalone document in the shared ephemeral.
-    return docManager.openDocument(canonical);
+    return docManager.openDocument(canonical, state);
 }
 
 void WorkspaceManager::openFile() {

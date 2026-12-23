@@ -52,8 +52,10 @@ public:
     ///     project; anything else opens as a standalone document in the
     ///     shared ephemeral project.
     /// Returns the document for the ordinary case (nullptr on failure), and
-    /// nullptr for the session / project dispatches.
-    auto openFile(const std::filesystem::path& path) -> Document*;
+    /// nullptr for the session / project dispatches. `state` is passed on to
+    /// `DocumentManager::openDocument`; a project member uses what the project
+    /// stores instead.
+    auto openFile(const std::filesystem::path& path, const wxConfigBase* state = nullptr) -> Document*;
 
     /// Show the open-file dialog and route every selected path through
     /// `openFile`.

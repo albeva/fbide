@@ -212,7 +212,7 @@ auto DocumentManager::openInclude(const Document& origin, const wxString& includ
     return nullptr;
 }
 
-auto DocumentManager::openDocument(const std::filesystem::path& filePath) -> Document* {
+auto DocumentManager::openDocument(const std::filesystem::path& filePath, const wxConfigBase* state) -> Document* {
     std::error_code ec;
     if (!std::filesystem::exists(filePath, ec)) {
         return nullptr;
@@ -239,6 +239,9 @@ auto DocumentManager::openDocument(const std::filesystem::path& filePath) -> Doc
     // Standalone document, owned by the shared ephemeral project.
     auto doc = std::make_unique<Document>(m_ctx.getConfigManager(), m_ctx.getConfigManager().documentTypeForPath(canonical), nullptr);
     doc->setFilePath(canonical);
+    if (state != nullptr) {
+        doc->loadSessionAttributes(*state, SessionScope::Project);
+    }
     auto* ptr = m_ctx.getWorkspaceManager().adoptStandalone(std::move(doc));
     m_ctx.getFileHistory().addFile(canonical);
     openEditorFor(*ptr);
@@ -259,7 +262,9 @@ void DocumentManager::openEditorFor(Document& doc) {
     // Populate from disk for a saved document; untitled documents start empty.
     wxString content;
     if (!doc.isNew()) {
-        if (const auto loaded = DocumentIO::load(doc.getFilePath(), defaultEncoding(), defaultEolMode())) {
+        // The document starts out with the default encoding and EOL, or with
+        // those stored in its project or session.
+        if (const auto loaded = DocumentIO::load(doc.getFilePath(), doc.getEncoding(), doc.getEolMode())) {
             loadFile(doc, loaded->text, loaded->eolMode);
             doc.setEncoding(loaded->encoding);
             doc.setEolMode(loaded->eolMode);
@@ -285,8 +290,18 @@ void DocumentManager::moveToProject(Document& doc, Project& project, Project::No
     // The project may spell the path differently (case, symlink), and watches
     // are keyed by path: drop the old one before the document switches over.
     m_watcher->removeDocument(doc);
+    const auto stored = node.document()->getEncoding();
     project.adoptDocument(&node, m_ctx.getWorkspaceManager().ephemeral().release(&doc));
     m_watcher->addDocument(doc);
+
+    if (stored == defaultEncoding() || stored == doc.getEncoding() || doc.isModified()) {
+        return;
+    }
+    const auto loaded = DocumentIO::load(doc.getFilePath(), stored, doc.getEolMode());
+    if (loaded.has_value() && loaded->encoding != doc.getEncoding()) {
+        doc.setEncoding(loaded->encoding);
+        applyReload(doc);
+    }
 }
 
 void DocumentManager::closeEditor(Document& doc) {
@@ -483,6 +498,12 @@ auto DocumentManager::saveFileAs(Document& doc) -> bool {
     if (clash != nullptr && clash != &doc) {
         clash->markSaved();
         closeFile(*clash);
+    }
+    // A project may store another encoding for this file; it has ours now.
+    if (auto* member = findByPath(newPath); member != nullptr && member != &doc) {
+        member->setEncoding(doc.getEncoding());
+        member->setEolMode(doc.getEolMode());
+        member->markSaved();
     }
 
     // Re-point the watcher: drop the old directory (no-op when the document

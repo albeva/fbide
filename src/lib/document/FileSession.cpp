@@ -205,11 +205,12 @@ void FileSession::loadV3() {
             continue;
         }
 
-        auto* doc = workspace.openFile(filePath);
+        // cfg's path is the current file group — Document reads its state from
+        // it: how to read the file before opening it, the rest afterwards.
+        auto* doc = workspace.openFile(filePath, &cfg);
         if (doc == nullptr) {
             continue;
         }
-        // cfg's path is the current file group — Document reads its state from it.
         doc->loadSessionAttributes(cfg, SessionScope::Ephemeral);
     }
 

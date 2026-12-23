@@ -58,8 +58,9 @@ public:
     /// `Document` (owned by the shared ephemeral project) plus its editor, and
     /// load the content. Session (`.fbs`) / project (`.fbp`) files are routed
     /// elsewhere by `WorkspaceManager::openFile` before reaching here. Returns
-    /// the document, or nullptr on failure.
-    auto openDocument(const std::filesystem::path& filePath) -> Document*;
+    /// the document, or nullptr on failure. `state`, if given, holds the
+    /// attributes a session stored for the file (group already selected).
+    auto openDocument(const std::filesystem::path& filePath, const wxConfigBase* state = nullptr) -> Document*;
 
     /// Ensure `doc` has an editor + tab and focus it: if already open, select
     /// its tab; otherwise create the editor, load its on-disk content (for
@@ -68,7 +69,9 @@ public:
     void openEditorFor(Document& doc);
 
     /// Hand the open standalone document `doc` over to `project` as the document
-    /// of its file `node`. The tab stays as it is, unsaved edits included.
+    /// of its file `node`. The tab stays as it is, unsaved edits included. A
+    /// file without unsaved edits is read again if the project stores another
+    /// encoding for it.
     void moveToProject(Document& doc, Project& project, Project::Node& node);
 
     /// Tear down `doc`'s editor + tab *without* destroying the document or

@@ -48,6 +48,10 @@ void Document::attachView(wxWindow* view, Editor* editor) {
 void Document::detachView() {
     m_view = nullptr;
     m_editor = nullptr;
+    // Changes that were not saved are gone with the editor.
+    m_encoding = m_savedEncoding;
+    m_eolMode = m_savedEolMode;
+    m_metaModified = false;
 }
 
 void Document::showMinimap(const bool enabled) {
@@ -172,6 +176,8 @@ void Document::markSaved() {
     if (m_editor != nullptr) {
         m_editor->SetSavePoint();
     }
+    m_savedEncoding = m_encoding;
+    m_savedEolMode = m_eolMode;
     m_metaModified = false;
 }
 
@@ -278,11 +284,12 @@ void Document::setSessionAttributes(wxConfigBase& cfg, const SessionScope scope)
     if (scope != SessionScope::Session) {
         // Only persist encoding / EOL when they differ from the config default —
         // a default value is re-derived on open, so storing it is just noise.
-        if (m_encoding != defaultEncodingFromConfig(m_config)) {
-            cfg.Write("encoding", wxString(m_encoding.toString()));
+        // They describe the file on disk, so unsaved changes don't count.
+        if (m_savedEncoding != defaultEncodingFromConfig(m_config)) {
+            cfg.Write("encoding", wxString(m_savedEncoding.toString()));
         }
-        if (m_eolMode != defaultEolModeFromConfig(m_config)) {
-            cfg.Write("eolMode", wxString(m_eolMode.toString()));
+        if (m_savedEolMode != defaultEolModeFromConfig(m_config)) {
+            cfg.Write("eolMode", wxString(m_savedEolMode.toString()));
         }
         if (m_typeOverridden) {
             const auto typeKey = documentTypeKey(m_type);
@@ -326,17 +333,23 @@ void Document::setSessionAttributes(wxConfigBase& cfg, const SessionScope scope)
 
 void Document::loadSessionAttributes(const wxConfigBase& cfg, const SessionScope scope) {
     if (scope != SessionScope::Session) {
-        wxString encKey;
-        if (cfg.Read("encoding", &encKey) && !encKey.empty()) {
-            if (const auto enc = TextEncoding::parse(encKey.ToStdString())) {
-                setEncoding(*enc);
+        // Encoding and EOL decide how the file is read, so they only apply
+        // before that. An open document keeps what its text was read with.
+        if (!hasView()) {
+            wxString encKey;
+            if (cfg.Read("encoding", &encKey) && !encKey.empty()) {
+                if (const auto enc = TextEncoding::parse(encKey.ToStdString())) {
+                    setEncoding(*enc);
+                }
             }
-        }
-        wxString eolKey;
-        if (cfg.Read("eolMode", &eolKey) && !eolKey.empty()) {
-            if (const auto eol = EolMode::parse(eolKey.ToStdString())) {
-                setEolMode(*eol);
+            wxString eolKey;
+            if (cfg.Read("eolMode", &eolKey) && !eolKey.empty()) {
+                if (const auto eol = EolMode::parse(eolKey.ToStdString())) {
+                    setEolMode(*eol);
+                }
             }
+            // setEncoding / setEolMode flip the meta-dirty flag — clear it.
+            markSaved();
         }
         wxString typeKey;
         if (cfg.Read("type", &typeKey) && !typeKey.empty()) {
@@ -344,8 +357,6 @@ void Document::loadSessionAttributes(const wxConfigBase& cfg, const SessionScope
                 setType(*type);
             }
         }
-        // setEncoding / setEolMode flip the meta-dirty flag — clear it.
-        markSaved();
     }
     // Restore the pinned compiler configuration (standalone sessions only).
     if (scope == SessionScope::Ephemeral) {

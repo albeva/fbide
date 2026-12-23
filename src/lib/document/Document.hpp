@@ -291,6 +291,8 @@ public:
 
     /// Read + apply the `scope` slice of attributes previously written by
     /// `setSessionAttributes` (cfg's path/group already selected by the caller).
+    /// Call before the document gets its editor for encoding / EOL to have an
+    /// effect, and with an editor for scroll / caret / folds.
     void loadSessionAttributes(const wxConfigBase& cfg, SessionScope scope);
 
     /// The project that owns this document — the shared `EphemeralProject`
@@ -321,6 +323,8 @@ private:
     std::uintmax_t m_size = 0;                               ///< Last on-disk size — paired with mtime for change detection.
     TextEncoding m_encoding;                                 ///< Bytes-to-text codec used on save.
     EolMode m_eolMode;                                       ///< Line-ending convention applied on save.
+    TextEncoding m_savedEncoding = m_encoding;               ///< Encoding of the file on disk.
+    EolMode m_savedEolMode = m_eolMode;                      ///< Line endings of the file on disk.
     ExternalChange m_pendingExternal = ExternalChange::None; ///< Unresolved external change awaiting the user.
     /// Set when encoding is changed; cleared on save. OR'd with the
     /// view's modify flag in isModified() so encoding-only edits still

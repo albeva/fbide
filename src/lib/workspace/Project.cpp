@@ -342,9 +342,7 @@ void Project::adoptDocument(Node* file, std::unique_ptr<Document> doc) {
 
     const auto previous = std::exchange(slot, std::move(doc));
     slot->bindToProject(this, file);
-    // Encoding and EOL were detected when the file was opened, exactly as they
-    // would be on opening it from the project. Only the type can be a choice
-    // stored in the project.
+    // Encoding and EOL belong to the text that `doc` holds, so they stay.
     if (previous != nullptr && previous->isTypeOverridden() && !slot->isTypeOverridden()) {
         slot->setType(previous->getType());
     }

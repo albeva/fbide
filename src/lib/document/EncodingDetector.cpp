@@ -21,6 +21,12 @@ auto EncodingDetector::detect(const void* bytes, const std::size_t len, const Te
     if (isLikelyUtf8(bytes, len)) {
         return { TextEncoding { TextEncoding::UTF8 }, false };
     }
+    // Every line break in UTF-16 has a zero byte, so without any the fallback
+    // can't be right: reading ASCII as UTF-16 gives unrelated characters.
+    if ((fallback == TextEncoding::UTF16_LE || fallback == TextEncoding::UTF16_BE)
+        && len > 0 && std::memchr(bytes, 0, len) == nullptr) {
+        return { TextEncoding { TextEncoding::UTF8 }, false };
+    }
     return { fallback, false };
 }
 

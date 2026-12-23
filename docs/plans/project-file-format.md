@@ -21,85 +21,126 @@ project-root/
 The **project root** is the directory containing `.fbp`. All file and
 folder paths in the project tree must sit under the project root —
 enforced by `Project::isUnderRoot()` and validated at every mutation
-that takes a path (`addFile`, `addRealFolder`, `setFilePath`).
+that takes a path (`addFile`, `addFolder`, `setFilePath`).
 
 ## `.fbp` — project structure
 
-INI via `wxFileConfig`. Committed to git. Stable across IDE sessions
-and machines. Schema-versioned for future migrations.
-
-### Top-level
-
-```ini
-format=1                   ; schema version (bump on incompatible changes)
-version=0.6.0              ; fbide version that last wrote the file
-name=snake game            ; project display name (distinct from root folder name)
-```
-
-- `format` — schema version. Always present. Bumped only when a
-  load-incompatible change is made.
-- `version` — fbide version footprint, matches the `version=` field
-  in `themes` / `config` files. Informational.
-- `name` — project's display name. Distinct from the root folder's
-  display name (which mirrors the on-disk dir basename).
-
-### Folder summary
-
-`<id>=<basename>`. Lists every folder in the tree except the implicit
-root. `<id>` is the node's `Node::Id` — a short base-62 string (see
-`utils/Identifier.hpp`). Each entry is a key under the `[folders]` group,
-iterable via `wxFileConfig::GetFirstEntry`.
+INI via `wxFileConfig`. Committed to git, so it is written to diff and merge
+well: entries follow the order of the project tree, and one change in the tree
+changes as few lines as possible. UTF-8 with `\n` line ends on every platform.
+Read and written by `ProjectFile`
+(`src/lib/workspace/ProjectFile.cpp`).
 
 ```ini
+format=1
+version=0.6.0
+name=snake game
 [folders]
 aZ3kP9q=src
 b7Kt2mX=docs
-c1Qf8Lp=inc
-```
-
-### File summary
-
-`<id>=<basename>`. Lists every file in the tree.
-
-```ini
+[folders/aZ3kP9q]
+c1Qf8Lp=net
 [files]
-d4Rb9nW=hello.bas
-e8Tz3kP=world.bas
-f2Yh7Qm=main.bas
 g6Lc1Xs=README.md
+[files/aZ3kP9q]
+d4Rb9nW=main.bas
+e8Tz3kP=util.bi
+[files/c1Qf8Lp]
+f2Yh7Qm=socket.bas
+[options]
+[options/f2Yh7Qm]
+encoding=UTF-16-LE
 ```
 
-### Per-folder detail
+This is `README.md`, `src/main.bas`, `src/util.bi`, `src/net/socket.bas` and an
+empty `docs` folder.
 
-Only emit when the folder has non-default fields. Top-level folders
-omit `parent` (implicit root parent). Real folders omit `virtual`
-(real is the default).
+### Top-level
 
-```ini
-[folders/c1Qf8Lp]
-parent=aZ3kP9q             ; omit for root-level folders
-virtual=1                  ; 0 is default; only write when virtual
-```
+- `format` — layout version. Always present. Bumped only for a change that
+  older versions can't load.
+- `version` — FBIde version that last wrote the file. Informational.
+- `name` — project's display name. Distinct from the root folder's
+  display name (which mirrors the on-disk dir basename).
 
-### Per-file detail
+### Ids
 
-Emitted only when the field is set. The project file is the source of
-truth for project-meaningful per-file values, so the project still builds
-correctly even if the per-user session (`.fbide/session.ini`) is absent.
+Every folder and file has a `Node::Id`: a short base-62 string that starts with
+a letter (see `utils/Identifier.hpp`). It stays the same when the item is
+renamed or moved, so options and the session keep pointing at it. wxFileConfig
+ignores the case of keys, so ids in one project must differ in more than case.
 
-```ini
-[files/d4Rb9nW]
-parent=aZ3kP9q
-encoding=UTF-16LE          ; only when it differs from the editor default
-eolMode=CRLF              ; only when it differs from the editor default
-type=freebasic             ; only when the user overrode the detected type
-```
+### `[folders]` and `[files]`
+
+`<id>=<name>`, one line per item, in a section named after the **parent** folder:
+
+- `[folders]`, `[files]` — items directly in the project root.
+- `[folders/<id>]`, `[files/<id>]` — items in the folder with that id.
+
+wxFileConfig writes the line of a parent section even when that section is empty,
+like `[options]` above. Empty sections have no meaning when read.
+
+A name is a single path component, never a path. It is taken literally: `$` and
+`%` do not expand environment variables. Files and folders without children have
+no section. The tree is rebuilt from the root down with one lookup per folder.
+
+| Change in the tree | Lines changed |
+|---|---|
+| Rename a file or folder | its own line |
+| Move a file | its line moves to another section |
+| Move a folder | its line moves; its contents stay as they are |
+
+### `[options/<id>]`
+
+Settings of one file or folder. Written only for values that differ from the
+default, so most items have no section. For `encoding` and `eolMode` the default
+is the one in the user's editor settings, so users with different settings write
+different lines here (see Open questions).
+
+| Key | For | Values |
+|---|---|---|
+| `encoding` | file | as in `TextEncoding`, e.g. `UTF-16-LE` |
+| `eolMode` | file | as in `EolMode`, e.g. `CRLF` |
+| `type` | file | document type, when the user overrode the detected one |
+| `sort` | folder | reserved: order of the folder's children |
+
+`sort` is not written or read yet, because sorting by name is the only order.
+
+Files read and write their options with `Document::loadSessionAttributes` and
+`setSessionAttributes`, the same code that the `.fbs` session uses. The options
+are loaded before the file is opened, because they decide how it is read:
+
+- A byte order mark, or text that is clearly UTF-8, wins over the stored
+  `encoding`. The file may have been converted outside of FBIde.
+- The line endings found in the file win over the stored `eolMode`.
+- Both describe the file on disk. A change made in the editor is stored once the
+  file is saved.
 
 A file's **encoding**, **line endings**, and **type override** are stored
 here (not in the session) because they affect how the file builds and must
 be versioned with the project. Per-user runtime UI state — caret, scroll,
 and folds — lives in `.fbide/session.ini` instead. The compiler
 configuration selection is not persisted for project files.
+
+### Loading
+
+A project that can't be read completely is not opened at all. Opening a part of
+it would remove the rest from the file on the next save. `ProjectFile::Error`
+says what is wrong and names the line or section:
+
+| Error | When |
+|---|---|
+| `Unreadable` | the file can't be opened |
+| `NotAProject` | `format` is missing |
+| `NewerFormat` | `format` is higher than this FBIde knows |
+| `MergeConflict` | conflict markers are left in the file |
+| `InvalidEntry` | malformed id, id used twice, name that is not a single path component, file and folder with the same path |
+| `UnknownFolder` | entries under a folder id that is not in the project |
+
+Two branches may add the same folder or file, each with its own id. After a merge
+the folders are joined into one and the file is listed once; the first id read is
+kept. An `[options/<id>]` section without its file is ignored and dropped on the
+next save.
 
 ### Reserved (future) — `[build]` section
 
@@ -108,24 +149,11 @@ Deferred for a separate design pass. Will cover: output kind
 executable to launch on Run, compile/run command overrides,
 pre/post hooks.
 
-## Disk path composition — recursive backtrack
+## Disk path composition
 
-A file's on-disk path is **derived**, not stored. The algorithm:
-
-1. Start with the file's `basename` (from the `[files]` summary).
-2. Walk up `parent` links.
-3. For each ancestor:
-   - **Real folder** (path on disk): join its disk path onto the basename
-     under construction. Stop.
-   - **Virtual folder**: skip — virtual folders are display-only and
-     don't contribute to disk layout. Continue walking up.
-4. If the walk reaches the project root without hitting a real folder,
-   the file sits directly at the root: `<root>/<basename>`.
-
-Result: virtual folders are transparent to disk layout. Real files
-can be grouped under virtual folders for organisation without
-affecting their on-disk locations. The same algorithm `moveNode`
-already uses to find the closest real ancestor for auto-`fs::rename`.
+An item's on-disk path is **derived**, not stored: the project root, then the
+names of its parent folders, then its own name. All folders are real folders on
+disk.
 
 ## `.fbide/session.ini` — per-user runtime state
 
@@ -168,78 +196,14 @@ only window/cursor positions; the project still builds correctly.
 - Untitled or non-project files are never in this file (they belong to
   the standalone `.fbs` session flow).
 
-## Implementation API — proposed
-
-Member functions on `Project`:
-
-```cpp
-class Project {
-public:
-    // Project display name (top-level `name=` in .fbp). Distinct from
-    // the root folder's display name.
-    [[nodiscard]] auto getName() const -> const std::string&;
-    void setName(std::string name);
-
-    // Save the tree to `projectFile` (writes the .fbp). Caller must
-    // already have ensured projectFile.parent_path() matches the
-    // project's root, or have called setProjectRoot() first. Does
-    // not touch the session file — WorkspaceManager owns that side.
-    [[nodiscard]] auto saveTo(const std::filesystem::path& projectFile) const
-        -> std::expected<void, Error>;
-
-    // Construct a Persistent project from a .fbp. Project root is
-    // set to projectFile.parent_path(). The session file (if any) is
-    // NOT loaded by this call — WorkspaceManager pairs the two.
-    [[nodiscard]] static auto loadFrom(
-        const std::filesystem::path& projectFile,
-        ConfigManager& config
-    ) -> std::expected<std::unique_ptr<Project>, Error>;
-};
-```
-
-Errors added to `Project::Error`:
-
-- `FormatError` — `.fbp` couldn't be parsed (malformed INI, missing
-  required keys, dangling parent reference).
-- `IoError` — read/write failed (already exists).
-- `Error::Clash` / `Error::InvalidName` / `Error::OutOfTree` — unchanged.
-
-## Implementation split
-
-Three commits, each independently testable:
-
-### 3A — `.fbp` round-trip
-
-- `Project::m_name` field + getter/setter.
-- `saveTo` / `loadFrom` for the project file.
-- `Project::Error::FormatError`.
-- Tests: TempDir + save + reload + assert tree shape preserved.
-- No session, no WorkspaceManager hookup yet.
-
-### 3B — Per-project session
-
-- Save/load `.fbide/session.ini` (UI state only).
-- Hooked into the Document / Editor layer to read folds / scroll /
-  cursor at save time and apply them at load time.
-- Decision deferred: extend `FileSession` or new helper class.
-
-### 3C — `WorkspaceManager` open/close
-
-- `WorkspaceManager::openProject(path)` / `closeProject(project)`.
-- UI command + recent-project list.
-- Auto-pairs `.fbp` + `.fbide/session.ini` on open/save.
-
 ## Open questions
 
-- Where do `saveTo` / `loadFrom` ultimately live — `Project` members
-  (current proposal) or a new `ProjectIO` class? Punted to when 3A
-  lands; revisit if the IO grows.
+- `encoding` and `eolMode` are compared with the editor settings of whoever saves
+  the project. Defaults fixed by the format would keep the file the same for
+  everyone.
 - `.fbide/` may host more than session state over time (build cache,
   per-user notes, etc.). Convention is established now; specific
   files come as needed.
 - `[build]` section needs its own design pass — at minimum:
   output kind, build path, artefact path, executable path,
   pre/post-build/run hooks, compile/run command overrides.
-- Cross-platform path encoding: emit all relative paths via
-  `lexically_relative(path, root).generic_string()` so forward
-  slashes are written on every platform.
