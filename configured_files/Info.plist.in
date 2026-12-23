@@ -50,15 +50,15 @@
     <string>11.0</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.developer-tools</string>
-    <!-- Three document types, one per associated extension so each carries
+    <!-- Four document types, one per associated extension so each carries
          its own icon (file-*.icns in Resources/), matching the Windows doc_*
          icons in src/lib/rc/app.rc:
            1. FreeBASIC source — .bas (program). Role `Editor`; the user
               authors / edits these.
            2. FreeBASIC header — .bi. Role `Editor`, same reason.
-           3. FBIde session — .fbs. Role `Owner` because the format is
-              FBIde's own (machine-managed workspace state, not hand-edited
-              prose); `Owner` marks FBIde as the canonical creator.
+           3. FBIde project — .fbp. Role `Owner` because the format is
+              FBIde's own; `Owner` marks FBIde as the canonical creator.
+           4. FBIde session — .fbs. Role `Owner`, same reason.
          The source types register at `LSHandlerRank=Default`, claiming FBIde
          as the system handler unless the user has chosen another default. -->
     <key>CFBundleDocumentTypes</key>
@@ -90,6 +90,20 @@
             <string>Default</string>
             <key>CFBundleTypeIconFile</key>
             <string>file-bi</string>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>FBIde project</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>fbp</string>
+            </array>
+            <key>CFBundleTypeRole</key>
+            <string>Owner</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>CFBundleTypeIconFile</key>
+            <string>file-fbp</string>
         </dict>
         <dict>
             <key>CFBundleTypeName</key>

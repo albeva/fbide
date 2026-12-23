@@ -21,7 +21,7 @@ OUT_DIR="$REPO_ROOT/src/lib/rc"
 # Document types that get their own icon. Keep in sync with the
 # CFBundleDocumentTypes entries in configured_files/Info.plist.in and the
 # Windows doc_* icons in src/lib/rc/app.rc.
-DOC_TYPES=(file-bas file-bi file-fbs)
+DOC_TYPES=(file-bas file-bi file-fbp file-fbs)
 
 # Min deployment target — matches LSMinimumSystemVersion in Info.plist.in.
 DEPLOYMENT_TARGET=11.0

@@ -11,7 +11,7 @@ namespace fbide {
 
 /// Windows-only: register per-user (HKCU) associations for FBIde's document
 /// types, using icons embedded in the executable. Sets the per-user class
-/// default ProgID for .bas/.bi/.fbs so they show FBIde's icons and open with
+/// default ProgID for .bas/.bi/.fbp/.fbs so they show FBIde's icons and open with
 /// FBIde, and lists FBIde in the Open-with menu. Does not override the user's
 /// explicit default-app choice (the OS-protected UserChoice still wins).
 class FileAssociations final {

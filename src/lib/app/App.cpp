@@ -309,7 +309,7 @@ auto App::OnInit() -> bool {
     // first run (issue #127). Also fixes the default parent for dialogs.
     SetTopWindow(m_context->getUIManager().getMainFrame());
 #ifdef __WXMSW__
-    // Register per-user associations so .bas/.bi/.fbs show FBIde's icons and open
+    // Register per-user associations so .bas/.bi/.fbp/.fbs show FBIde's icons and open
     // with FBIde. ensureRegistered() self-skips on installed builds (the installer
     // records a marker under Software\FBIde and owns the associations, honouring
     // the user's per-type choices in the setup wizard); portable (zip) builds
@@ -317,7 +317,7 @@ auto App::OnInit() -> bool {
     FileAssociations::ensureRegistered();
 #elifdef __WXGTK__
     // AppImage self-integration: publish the desktop entry, MIME types and
-    // icons into ~/.local/share so .bas/.bi/.fbs associate with FBIde.
+    // icons into ~/.local/share so .bas/.bi/.fbp/.fbs associate with FBIde.
     FileAssociationsLinux::ensureRegistered();
 #endif
     // Wire up the bundled FreeBASIC manual when no help file is set yet — the
@@ -642,7 +642,7 @@ void App::openFiles(const wxArrayString& files) {
 void App::MacOpenFiles(const wxArrayString& fileNames) {
     // macOS can deliver the open-document event while OnInit is
     // still running (when Finder launches FBIde fresh by double-
-    // clicking a .bas/.bi/.fbs file): the Apple event is queued
+    // clicking a .bas/.bi/.fbp/.fbs file): the Apple event is queued
     // before m_context is built. Re-dispatch through CallAfter so
     // the actual file open runs on a later event-loop tick, by
     // which point OnInit has finished and the document manager
