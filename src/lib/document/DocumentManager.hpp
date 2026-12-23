@@ -207,9 +207,10 @@ public:
         const std::filesystem::path& oldPath, const std::filesystem::path& newPath, const std::function<bool()>& rename
     ) -> bool;
 
-    /// React to a delete performed inside the IDE: close any open document at
-    /// `path`, or under it when a directory was deleted.
-    void handleExternalDelete(const std::filesystem::path& path);
+    /// Delete the file or folder at `path` by calling `erase`, which returns
+    /// whether it worked. If so, close the open documents at or under `path`
+    /// without asking to save them. Returns the result of `erase`.
+    auto deletePath(const std::filesystem::path& path, const std::function<bool()>& erase) -> bool;
 
     // -----------------------------------------------------------------------
     // Sessions — one active session at a time, owned here. The active session

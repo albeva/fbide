@@ -22,6 +22,8 @@
 #include "sidebar/FileActions.hpp"
 #include "sidebar/FileIcons.hpp"
 #include "sidebar/ProjectTreeView.hpp"
+#include "utils/PathConversions.hpp"
+#include "utils/PlatformTrash.hpp"
 #include "workspace/Project.hpp"
 #include "workspace/ProjectSession.hpp"
 #include "workspace/WorkspaceManager.hpp"
@@ -31,22 +33,47 @@ namespace fs = std::filesystem;
 using Action = Project::Action;
 
 namespace {
+/// Where deleted files go, so that the tests don't fill the trash of the user.
+/// Empty for a place without a trash, such as a network drive.
+fs::path trashDir;
+} // namespace
+
+/// Takes the place of the one in the library. Like the Recycle Bin, it can't take
+/// a folder while something below it is watched.
+auto fbide::moveToTrash(const fs::path& path) -> bool {
+    std::error_code ec;
+    if (!trashDir.empty()) {
+        fs::rename(path, trashDir / path.filename(), ec);
+    }
+    return !trashDir.empty() && !ec;
+}
+
+namespace {
 
 /// Answers message boxes instead of the user, and counts them.
 class DialogAnswer final : public wxModalDialogHook {
 public:
     explicit DialogAnswer(const int answer)
-    : m_answer(answer) {
+    : DialogAnswer(answer, answer) {}
+    DialogAnswer(const int first, const int others)
+    : m_first(first)
+    , m_others(others) {
         Register();
     }
     [[nodiscard]] auto count() const -> int { return m_count; }
+    /// What the last message box said.
+    [[nodiscard]] auto text() const -> const wxString& { return m_text; }
 
 private:
-    auto Enter(wxDialog* /*dialog*/) -> int override {
-        m_count++;
-        return m_answer;
+    auto Enter(wxDialog* dialog) -> int override {
+        if (const auto* message = dynamic_cast<wxMessageDialogBase*>(dialog)) {
+            m_text = message->GetMessage() + "\n" + message->GetExtendedMessage();
+        }
+        return m_count++ == 0 ? m_first : m_others;
     }
-    int m_answer;
+    int m_first;
+    int m_others;
+    wxString m_text;
     int m_count = 0;
 };
 
@@ -56,6 +83,8 @@ protected:
     void SetUp() override {
         IdeTest::SetUp();
         m_root = m_dir / "demo";
+        trashDir = m_dir / "trash";
+        fs::create_directories(trashDir);
         fs::create_directories(m_root / "src" / "net");
         fs::create_directories(m_root / "lib");
         write("main.bas", "print 1\n");
@@ -217,6 +246,21 @@ protected:
     }
 
     [[nodiscard]] auto documents() const -> DocumentManager& { return m_ctx->getDocumentManager(); }
+
+    /// Have the folder "src/net" watched, for an open file and for an include of
+    /// "main.bas", which is open too.
+    void watchSubfolder() {
+        m_ctx->getConfigManager().config()["editor"]["autoReload"] = true;
+        documents().refreshAutoReload();
+        write("src/net/util.bi", "Sub first()\nEnd Sub\n");
+        write("main.bas", "#include \"src/net/util.bi\"\n");
+        auto& workspace = m_ctx->getWorkspaceManager();
+        const auto* main = workspace.openFile(m_root / "main.bas");
+        ASSERT_NE(main, nullptr);
+        ASSERT_NE(workspace.openFile(m_root / "src" / "net" / "socket.bas"), nullptr);
+        ASSERT_TRUE(pumpUntil([&] { return !main->getImportedTables().empty(); }));
+        pump(50); // the list of includes to watch comes right after the symbols
+    }
 
     fs::path m_root;
     Project* m_project = nullptr;
@@ -487,10 +531,81 @@ TEST_F(ProjectTreeTests, RenameAndDeleteInTheFileBrowserReachTheProject) {
     auto& workspace = m_ctx->getWorkspaceManager();
     ASSERT_TRUE(workspace.renamePath(m_root / "src", "source"));
     EXPECT_EQ(outline(), "lib source[net[socket.bas] util.bas] main.bas") << outline();
-    fs::remove_all(m_root / "source" / "net");
-    workspace.forgetPath(m_root / "source" / "net");
+    EXPECT_TRUE(FileActions(*m_ctx, m_tree).remove(toWxString(m_root / "source" / "net")));
     EXPECT_EQ(outline(), "lib source[util.bas] main.bas") << outline();
     EXPECT_EQ(read("demo.fbp").find("socket.bas"), std::string::npos);
+}
+
+TEST_F(ProjectTreeTests, DeletingAFolderSaysWhatElseIsDeleted) {
+    const auto question = [&] {
+        const DialogAnswer cancel(wxID_CANCEL);
+        choose(item("src"), Action::Remove);
+        return cancel.text();
+    };
+    EXPECT_TRUE(question().Contains("everything in it")) << question();
+    EXPECT_FALSE(question().Contains("not in the project")) << question();
+    write("src/net/notes.txt", "x");
+    write("src/data.bin", "x");
+    EXPECT_TRUE(question().Contains("not in the project: 2")) << question();
+    EXPECT_TRUE(fs::exists(m_root / "src" / "net" / "notes.txt"));
+    EXPECT_EQ(outline(), "lib src[net[socket.bas] util.bas] main.bas") << outline();
+}
+
+TEST_F(ProjectTreeTests, DeletedFolderGoesToTheTrashWithoutAskingToSave) {
+    watchSubfolder();
+    auto* main = documents().findByPath(m_root / "main.bas");
+    auto* socket = documents().findByPath(m_root / "src" / "net" / "socket.bas");
+    ASSERT_TRUE(main != nullptr && socket != nullptr);
+    socket->getEditor()->SetText("changed");
+    ASSERT_TRUE(socket->isModified());
+
+    const DialogAnswer andDelete(wxID_NO);
+    choose(item("src"), Action::Remove);
+    EXPECT_EQ(andDelete.count(), 1) << andDelete.text();
+    EXPECT_EQ(outline(), "lib main.bas") << outline();
+    EXPECT_EQ(documents().getCount(), 1U);
+    EXPECT_FALSE(fs::exists(m_root / "src"));
+    EXPECT_TRUE(fs::exists(trashDir / "src" / "net" / "util.bi"));
+    EXPECT_EQ(read("demo.fbp").find("socket.bas"), std::string::npos);
+
+    // The rest is still watched. The folder of the include is not, which must not
+    // matter once the include is no longer used.
+    write("main.bas", "' from outside\n");
+    EXPECT_TRUE(pumpUntil([&] { return main->getEditor()->GetText().Contains("from outside"); }));
+    EXPECT_TRUE(pumpUntil([&] { return main->getImportedTables().empty(); }));
+    pump(50);
+}
+
+TEST_F(ProjectTreeTests, DeletingPermanentlyNeedsAnotherYes) {
+    trashDir.clear();
+    auto* doc = m_ctx->getWorkspaceManager().openFile(m_root / "src" / "util.bas");
+    ASSERT_NE(doc, nullptr);
+    doc->getEditor()->SetText("changed");
+    {
+        const DialogAnswer refuse(wxID_NO, wxID_NO); // delete, but not permanently
+        choose(item("src"), Action::Remove);
+        EXPECT_EQ(refuse.count(), 2);
+        EXPECT_TRUE(refuse.text().Contains("cannot be undone")) << refuse.text();
+    }
+    EXPECT_TRUE(fs::exists(m_root / "src" / "util.bas"));
+    EXPECT_EQ(outline(), "lib src[net[socket.bas] util.bas] main.bas") << outline();
+    EXPECT_TRUE(doc->hasView() && doc->isModified());
+
+    const DialogAnswer agree(wxID_NO, wxID_YES);
+    choose(item("src"), Action::Remove);
+    EXPECT_EQ(agree.count(), 2);
+    EXPECT_FALSE(fs::exists(m_root / "src"));
+    EXPECT_EQ(outline(), "lib main.bas") << outline();
+    EXPECT_EQ(documents().getCount(), 0U);
+}
+
+TEST_F(ProjectTreeTests, MissingFileIsRemovedWithoutMoreQuestions) {
+    trashDir.clear();
+    fs::remove(m_root / "src" / "util.bas");
+    const DialogAnswer andDelete(wxID_NO);
+    choose(item("src/util.bas"), Action::Remove);
+    EXPECT_EQ(andDelete.count(), 1) << andDelete.text();
+    EXPECT_EQ(outline(), "lib src[net[socket.bas]] main.bas") << outline();
 }
 
 TEST_F(ProjectTreeTests, RenamedProjectFileIsFollowed) {
@@ -518,6 +633,37 @@ TEST_F(ProjectTreeTests, RenamedProjectFolderIsFollowed) {
     workspace.saveProjectSession();
     EXPECT_NE(read(".fbide/session.ini").find("open=e8Tz3kP"), std::string::npos);
     EXPECT_FALSE(fs::exists(m_dir / "demo"));
+}
+
+TEST_F(ProjectTreeTests, FolderIsRenamedAndMovedWhileItsSubfolderIsWatched) {
+    watchSubfolder();
+    const auto* socket = documents().findByPath(m_root / "src" / "net" / "socket.bas");
+    ASSERT_NE(socket, nullptr);
+    const auto reloads = [&](const char* name, const char* text) {
+        EXPECT_EQ(socket->getFilePath(), m_root / name);
+        write(name, text); // by another program
+        return pumpUntil([&] { return socket->getEditor()->GetText() == text; });
+    };
+
+    ASSERT_TRUE(m_ctx->getWorkspaceManager().renamePath(m_root / "src", "source"));
+    EXPECT_EQ(outline(), "lib source[net[socket.bas] util.bas] main.bas") << outline();
+    EXPECT_FALSE(fs::exists(m_root / "src"));
+    EXPECT_TRUE(reloads("source/net/socket.bas", "' renamed"));
+
+    const DialogAnswer error(wxID_OK);
+    drag(item("source"), item("lib"));
+    EXPECT_EQ(error.count(), 0) << error.text();
+    EXPECT_EQ(outline(), "lib[source[net[socket.bas] util.bas]] main.bas") << outline();
+    EXPECT_TRUE(reloads("lib/source/net/socket.bas", "' moved"));
+}
+
+TEST_F(ProjectTreeTests, FailedRenameKeepsWatching) {
+    watchSubfolder();
+    const auto* socket = documents().findByPath(m_root / "src" / "net" / "socket.bas");
+    ASSERT_NE(socket, nullptr);
+    EXPECT_FALSE(m_ctx->getWorkspaceManager().renamePath(m_root / "src", "lib")); // is taken
+    write("src/net/socket.bas", "' from outside");
+    EXPECT_TRUE(pumpUntil([&] { return socket->getEditor()->GetText() == "' from outside"; }));
 }
 
 TEST_F(ProjectTreeTests, UsesTheIconsOfTheFileBrowser) {

@@ -13,11 +13,12 @@
 namespace fbide {
 
 /// Move a file or directory to the OS trash / recycle bin so the user can
-/// recover it, rather than permanently deleting it. Returns true on success.
+/// recover it. Returns false and leaves it alone when that isn't possible, for
+/// example on a network drive; it is never deleted permanently instead.
 ///
 /// Per-platform implementation: macOS `NSFileManager trashItemAtURL`
-/// (PlatformTrash.mm), Windows `SHFileOperation` with `FOF_ALLOWUNDO`, and
-/// Linux/other Unix `gio trash` (both in PlatformTrash.cpp).
+/// (PlatformTrash.mm), Windows `IFileOperation`, and Linux/other Unix
+/// `gio trash` (both in PlatformTrash.cpp).
 [[nodiscard]] auto moveToTrash(const std::filesystem::path& path) -> bool;
 
 } // namespace fbide

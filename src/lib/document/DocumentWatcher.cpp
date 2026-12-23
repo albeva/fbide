@@ -151,6 +151,28 @@ void DocumentWatcher::syncAll() {
     syncIncludes();
 }
 
+auto DocumentWatcher::withoutWatching(const std::function<bool()>& action) -> bool {
+    if (!isEnabled()) {
+        return action();
+    }
+    // Removing a watch isn't enough, as wxWidgets keeps the folder open until
+    // something changes in it. Only destroying the watcher closes it at once.
+    m_watcher.reset();
+    const bool result = action();
+    m_watcher = std::make_unique<wxFileSystemWatcher>();
+    m_watcher->SetOwner(this);
+    std::erase_if(m_watchedDirs, [this](const auto& entry) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(entry.first, ec)) {
+            return true;
+        }
+        m_watcher->Add(wxFileName::DirName(toWxString(entry.first)), kFsEvents);
+        return false;
+    });
+    m_debounce.StartOnce(kDebounceMs); // for what changed meanwhile
+    return result;
+}
+
 auto DocumentWatcher::stampOf(const std::filesystem::path& path) -> IncludeStamp {
     std::error_code ec;
     const auto mtime = std::filesystem::last_write_time(path, ec);

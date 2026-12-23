@@ -66,6 +66,11 @@ public:
     /// follow. Returns the new path, or "" when it was refused, cancelled or
     /// failed; the reason was shown.
     auto rename(const wxString& path, const wxString& newName) const -> wxString;
+    /// Delete the file or folder at `path`: move it to the trash or, when that
+    /// isn't possible and the user agrees, delete it permanently. Its documents
+    /// are closed without saving, and the open project drops it. Returns false
+    /// when it was refused or failed; the reason was shown.
+    auto remove(const wxString& path) const -> bool;
     /// Validate a new file/dir name and check it does not collide with a
     /// sibling in `dir`. `ignorePath`, when set, is the item being renamed and
     /// is excluded from the collision check (so a no-op or case-only rename is

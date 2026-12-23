@@ -428,6 +428,7 @@ void ProjectTreeView::removeNode(Node* node) {
         m_ctx.tr("project.remove.title"),
         wxYES_NO | wxCANCEL | wxICON_WARNING
     );
+    dlg.SetExtendedMessage(deletionNote(node));
     dlg.SetYesNoCancelLabels(
         m_ctx.tr("project.remove.fromProject"),
         m_ctx.tr("project.remove.andDelete"),
@@ -437,15 +438,25 @@ void ProjectTreeView::removeNode(Node* node) {
     if (choice == wxID_CANCEL) {
         return;
     }
-    // Close any open tabs in the subtree first so the model invariant holds.
-    if (!closeBoundDocuments(node)) {
+    if (choice == wxID_NO) {
+        m_actions.remove(toWxString(node->path)); // also takes it out of the project
         return;
     }
-
-    const auto mode = (choice == wxID_NO) ? Project::RemoveMode::AndTrash : Project::RemoveMode::FromProjectOnly;
-    if (!m_project.removeNode(node, mode)) {
-        showProjectError("project.error.trashFailed");
+    // Close any open tabs in the subtree first so the model invariant holds.
+    if (closeBoundDocuments(node)) {
+        m_project.removeNode(node);
     }
+}
+
+auto ProjectTreeView::deletionNote(const Node* node) const -> wxString {
+    if (node->isFile()) {
+        return m_ctx.tr("project.remove.deleteFile");
+    }
+    wxString note = m_ctx.tr("project.remove.deleteFolder");
+    if (const auto others = m_project.countOtherFiles(node); others > 0) {
+        note += "\n\n" + wxString::Format(m_ctx.tr("project.remove.notInProject"), static_cast<int>(others));
+    }
+    return note;
 }
 
 auto ProjectTreeView::closeBoundDocuments(Node* node) -> bool {

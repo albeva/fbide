@@ -118,6 +118,8 @@ private:
     void runAction(Action action, Node* node);
     void addExisting();
     void removeNode(Node* node);
+    /// What deleting `node` from disk means, to show before the user chooses.
+    [[nodiscard]] auto deletionNote(const Node* node) const -> wxString;
     /// Open the (modal) project settings dialog. Root-node action.
     void openSettings();
     /// Ask whether to add the already-existing item named `name`. `msgKey` is

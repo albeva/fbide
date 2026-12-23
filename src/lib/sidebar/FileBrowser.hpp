@@ -86,6 +86,9 @@ private:
     /// Enable or disable filesystem watching (driven by panel visibility):
     /// enabling watches the currently-expanded folders, disabling drops them.
     void setWatchEnabled(bool enabled);
+    /// Call `action`, which renames or deletes a file or folder, while nothing is
+    /// watched. See `DocumentWatcher::withoutWatching` for the reason.
+    void withoutWatching(const std::function<void()>& action);
 
     /// Start watching `path` (a single folder, non-recursive). No-op when
     /// disabled, already watched, or the folder no longer exists.

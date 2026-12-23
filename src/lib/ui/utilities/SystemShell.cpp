@@ -36,28 +36,6 @@ void SystemShell::revealInFileManager(const wxString& path) {
 #endif
 }
 
-auto SystemShell::moveToTrash(const wxString& path) -> bool {
-#ifdef __WXMSW__
-    // SHFileOperationW with FOF_ALLOWUNDO sends to the Recycle Bin. pFrom must
-    // be double-null-terminated; the extra push_back plus c_str()'s implicit
-    // terminator provide the two trailing NULs.
-    std::wstring from = path.ToStdWstring();
-    from.push_back(L'\0');
-    SHFILEOPSTRUCTW op {};
-    op.wFunc = FO_DELETE;
-    op.pFrom = from.c_str();
-    op.fFlags = static_cast<FILEOP_FLAGS>(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT);
-    return SHFileOperationW(&op) == 0 && op.fAnyOperationsAborted == FALSE;
-#elif defined(__WXMAC__)
-    // Ask Finder to move the item to the Trash.
-    const wxString script = "tell application \"Finder\" to delete POSIX file " + quoted(path);
-    return wxExecute("osascript -e " + quoted(script), wxEXEC_SYNC) == 0;
-#else
-    // gio (GLib/GVfs) ships with most Linux desktops and honours the trash spec.
-    return wxExecute("gio trash " + quoted(path), wxEXEC_SYNC) == 0;
-#endif
-}
-
 void SystemShell::showProperties(const wxString& path) {
 #ifdef __WXMSW__
     SHObjectProperties(nullptr, SHOP_FILEPATH, path.wc_str(), nullptr);

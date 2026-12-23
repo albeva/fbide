@@ -1268,12 +1268,11 @@ auto DocumentManager::relocate(
             affected.push_back(doc);
         }
     }
-    // Watches are keyed by path, and on Windows a folder can't be renamed while
-    // something below it is watched.
+    // Watches are keyed by path.
     for (auto* doc : affected) {
         m_watcher->removeDocument(*doc);
     }
-    const bool renamed = rename();
+    const bool renamed = m_watcher->withoutWatching(rename);
     for (auto* doc : affected) {
         // The project already updated the paths of its own documents.
         if (renamed && doc->getNode() == nullptr) {
@@ -1290,7 +1289,10 @@ auto DocumentManager::relocate(
     return renamed;
 }
 
-void DocumentManager::handleExternalDelete(const std::filesystem::path& path) {
+auto DocumentManager::deletePath(const std::filesystem::path& path, const std::function<bool()>& erase) -> bool {
+    if (!m_watcher->withoutWatching(erase)) {
+        return false;
+    }
     // Collect first — closeFile mutates the open-document set.
     std::vector<Document*> victims;
     for (auto* doc : openDocuments()) {
@@ -1302,4 +1304,5 @@ void DocumentManager::handleExternalDelete(const std::filesystem::path& path) {
         doc->setModified(false); // the file is gone; close without prompting to save
         closeFile(*doc);
     }
+    return true;
 }

@@ -503,12 +503,15 @@ auto WorkspaceManager::renamePath(const std::filesystem::path& path, const wxStr
     });
 }
 
-void WorkspaceManager::forgetPath(const std::filesystem::path& path) {
-    m_ctx.getDocumentManager().handleExternalDelete(path);
-    auto* node = m_project != nullptr ? m_project->findByPath(path) : nullptr;
-    if (node != nullptr && node != m_project->getRoot()) {
-        std::ignore = m_project->removeNode(node); // only takes it out of the tree, which can't fail
+auto WorkspaceManager::deletePath(const std::filesystem::path& path, const std::function<bool()>& erase) -> bool {
+    auto* node = m_project != nullptr ? findMember(*m_project, path) : nullptr;
+    pauseProjectSave(true); // saving may load the project again, which destroys the node
+    const bool erased = m_ctx.getDocumentManager().deletePath(path, erase);
+    if (erased && node != nullptr && node != m_project->getRoot()) {
+        m_project->removeNode(node);
     }
+    pauseProjectSave(false);
+    return erased;
 }
 
 void WorkspaceManager::restoreProjectSession() {

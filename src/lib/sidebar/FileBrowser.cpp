@@ -15,7 +15,6 @@
 #include "document/FileSession.hpp"
 #include "ui/UIManager.hpp"
 #include "ui/controls/FlatButton.hpp"
-#include "ui/utilities/SystemShell.hpp"
 #include "utils/PathConversions.hpp"
 #include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
@@ -100,11 +99,21 @@ void FileBrowser::setWatchEnabled(const bool enabled) {
         for (const auto& path : collectExpandedPaths()) {
             watchFolder(path);
         }
+        if (!m_pendingDirs.empty()) {
+            m_refreshTimer.StartOnce(kDebounceMs); // stopped before these were refreshed
+        }
     } else {
         m_refreshTimer.Stop();
         m_fsWatcher.reset(); // drops every OS watch
         m_watchedDirs.clear();
     }
+}
+
+void FileBrowser::withoutWatching(const std::function<void()>& action) {
+    const bool watching = m_fsWatcher != nullptr;
+    setWatchEnabled(false);
+    action();
+    setWatchEnabled(watching);
 }
 
 void FileBrowser::locateFile(const wxString& path) {
@@ -529,12 +538,11 @@ void FileBrowser::renameNode(const wxString& path) {
     if (newName.IsEmpty() || newName == oldName) {
         return;
     }
-    const wxString renamed = m_actions.rename(path, newName);
-    if (renamed.IsEmpty()) {
-        return;
+    wxString renamed;
+    withoutWatching([&] { renamed = m_actions.rename(path, newName); });
+    if (!renamed.IsEmpty()) {
+        afterMutation(toWxString(toFsPath(path).parent_path()), renamed);
     }
-    unwatchFolder(path); // the old path is gone; a no-op for a file
-    afterMutation(toWxString(toFsPath(path).parent_path()), renamed);
 }
 
 void FileBrowser::deleteNode(const wxString& path, const bool isDir) {
@@ -548,18 +556,11 @@ void FileBrowser::deleteNode(const wxString& path, const bool isDir) {
         return;
     }
     const wxString parentDir = wxFileName(path).GetPath();
-    if (!SystemShell::moveToTrash(path)) {
-        // No trash support / failed — fall back to a permanent delete.
-        std::error_code ec;
-        std::filesystem::remove_all(toFsPath(path), ec);
-        if (ec) {
-            m_actions.showError("deleteFailed", R"(Could not delete "%s".)", name);
-            return;
-        }
+    bool deleted = false;
+    withoutWatching([&] { deleted = m_actions.remove(path); });
+    if (deleted) {
+        afterMutation(parentDir, wxEmptyString);
     }
-    m_ctx.getWorkspaceManager().forgetPath(toFsPath(path)); // close any open docs
-    unwatchFolder(path); // drop the watch if it was an expanded directory
-    afterMutation(parentDir, wxEmptyString);
 }
 
 void FileBrowser::newFolderIn(const wxString& dir) {

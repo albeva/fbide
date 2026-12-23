@@ -146,9 +146,10 @@ public:
     /// folder that contains the project. Returns false when it failed.
     auto renamePath(const std::filesystem::path& path, const wxString& newName) -> bool;
 
-    /// Close the documents of a file or folder that was just deleted, and take
-    /// it out of the open project.
-    void forgetPath(const std::filesystem::path& path);
+    /// Delete the file or folder at `path` by calling `erase`, which returns
+    /// whether it worked. If so, close its documents without asking to save them,
+    /// and take it out of the open project. Returns the result of `erase`.
+    auto deletePath(const std::filesystem::path& path, const std::function<bool()>& erase) -> bool;
 
     /// Resolve `id` to a live `ProjectBase*`, or `nullptr` if no project
     /// with that id is currently owned. Exposed for the serialisation

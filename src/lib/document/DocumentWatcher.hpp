@@ -60,6 +60,12 @@ public:
     /// intellisense worker supplies the set after each parse. No-op when disabled.
     void setIncludeWatches(std::vector<std::filesystem::path> includes);
 
+    /// Call `action`, which renames, moves or deletes files or folders, and
+    /// return its result. Nothing is watched meanwhile: Windows can't rename or
+    /// move a folder, not even to the Recycle Bin, while something below it is
+    /// watched.
+    auto withoutWatching(const std::function<bool()>& action) -> bool;
+
     /// Show a deferred conflict/deleted bar for a document that just became
     /// the active tab. No-op when it has no pending external change.
     void flushPending(Document& doc) const;
@@ -100,9 +106,9 @@ private:
     [[nodiscard]] static auto stampOf(const std::filesystem::path& path) -> IncludeStamp;
 
     Context& m_ctx;
-    std::unique_ptr<wxFileSystemWatcher> m_watcher;     ///< Null while the feature is off.
-    wxTimer m_debounce;                                 ///< Coalesces event bursts from atomic saves.
-    std::map<std::filesystem::path, int> m_watchedDirs; ///< Watched directory → open-file refcount.
+    std::unique_ptr<wxFileSystemWatcher> m_watcher;                ///< Null while the feature is off.
+    wxTimer m_debounce;                                            ///< Coalesces event bursts from atomic saves.
+    std::map<std::filesystem::path, int> m_watchedDirs;            ///< Watched directory → open-file refcount.
     std::map<std::filesystem::path, IncludeStamp> m_includeStamps; ///< Watched closed includes → (mtime, size).
 
     wxDECLARE_EVENT_TABLE();

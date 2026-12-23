@@ -450,15 +450,13 @@ TEST_F(ProjectTest, FindByPathNullForUnknown) {
 }
 
 // --- removeNode ------------------------------------------------------------
-// NOTE: RemoveMode::AndTrash is intentionally not exercised here — it would
-// move scratch files into the real OS trash bin. Its disk side-effect is
-// platform code validated manually; the tree-side removal is covered below.
+// Deleting from disk as well is up to FileActions, see ProjectTreeTests.
 
-TEST_F(ProjectTest, RemoveFileFromProjectOnlyLeavesDisk) {
+TEST_F(ProjectTest, RemovedFileStaysOnDisk) {
     auto project = makePersistent();
     auto* file = project.addFile(project.getRoot(), "a.bas").value();
     const auto fileId = file->id;
-    ASSERT_TRUE(project.removeNode(file).has_value());
+    project.removeNode(file);
     EXPECT_EQ(project.findNode(fileId), nullptr);
     EXPECT_TRUE(project.getRoot()->getFolder()->children.empty());
     EXPECT_TRUE(fs::exists(rootDir() / "a.bas"));
@@ -472,10 +470,31 @@ TEST_F(ProjectTest, RemoveFolderIsRecursive) {
     const auto folderId = folder->id;
     const auto aId = fileA->id;
     const auto bId = fileB->id;
-    ASSERT_TRUE(project.removeNode(folder).has_value());
+    project.removeNode(folder);
     EXPECT_EQ(project.findNode(folderId), nullptr);
     EXPECT_EQ(project.findNode(aId), nullptr);
     EXPECT_EQ(project.findNode(bId), nullptr);
+}
+
+TEST_F(ProjectTest, CountsFilesInAFolderThatAreNotInTheProject) {
+    auto project = makePersistent();
+    auto* folder = project.addFolder(project.getRoot(), "grp").value();
+    auto* sub = project.addFolder(folder, "sub").value();
+    ASSERT_TRUE(project.addFile(folder, "a.bas").has_value());
+    ASSERT_TRUE(project.addFile(sub, "b.bas").has_value());
+    ASSERT_TRUE(project.addFile(project.getRoot(), "outside.bas").has_value());
+    EXPECT_EQ(project.countOtherFiles(folder), 0U);
+
+    std::ofstream(folder->path / "notes.txt") << "x";
+    std::ofstream(sub->path / "data.bin") << "x";
+    fs::create_directories(folder->path / "unknown" / "empty");
+    std::ofstream(folder->path / "unknown" / "more.txt") << "x";
+    EXPECT_EQ(project.countOtherFiles(folder), 3U);
+    EXPECT_EQ(project.countOtherFiles(sub), 1U);
+
+    // A member that is gone must not hide a file that isn't in the project.
+    fs::remove(folder->path / "a.bas");
+    EXPECT_EQ(project.countOtherFiles(folder), 3U);
 }
 
 // --- moveNode --------------------------------------------------------------
@@ -758,7 +777,7 @@ TEST_F(ProjectTest, ListenerIsToldOncePerChange) {
     project.addExisting(files);
     EXPECT_EQ(calls(), 0);
 
-    ASSERT_TRUE(project.removeNode(folder).has_value());
+    project.removeNode(folder);
     EXPECT_EQ(calls(), 1);
 }
 

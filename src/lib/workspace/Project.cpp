@@ -11,7 +11,6 @@
 #include "document/DocumentPath.hpp"
 #include "document/DocumentType.hpp"
 #include "utils/PathConversions.hpp"
-#include "utils/PlatformTrash.hpp"
 
 using namespace fbide;
 namespace fs = std::filesystem;
@@ -267,24 +266,33 @@ auto Project::attachExisting(const fs::path& path) -> std::expected<Node*, Error
     return node;
 }
 
-auto Project::removeNode(Node* node, const RemoveMode mode) -> std::expected<void, Error> {
+void Project::removeNode(Node* node) {
     assert(node != nullptr);
     assert(node != m_root && "cannot remove the project root");
     assertNoOpenEditor(node);
-
-    // Trash the on-disk subtree first (best-effort). The tree mutation runs
-    // either way — once the user asks to remove, the tree should reach the
-    // requested state even if the trash op fails; the failure is reported.
-    std::expected<void, Error> result;
-    if (mode == RemoveMode::AndTrash && !node->path.empty()) {
-        if (!moveToTrash(node->path)) {
-            result = std::unexpected(Error::IoError);
-        }
-    }
-
     detachNode(node);
     changed();
-    return result;
+}
+
+auto Project::countOtherFiles(const Node* node) const -> std::size_t {
+    assert(node != nullptr && node->isFolder());
+    std::error_code ec;
+    std::size_t onDisk = 0;
+    for (fs::recursive_directory_iterator it(node->path, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
+        std::error_code statusError;
+        if (!fs::is_directory(it->symlink_status(statusError))) {
+            onDisk++;
+        }
+    }
+    // By key, as two entries of the project may mean the same file.
+    std::unordered_set<wxString> members;
+    for (const auto* doc : getDocuments()) {
+        const auto& path = doc->getFilePath();
+        if (std::error_code existsError; underPath(path, node->path) && fs::exists(path, existsError)) {
+            members.insert(pathKey(path));
+        }
+    }
+    return onDisk - std::min(onDisk, members.size());
 }
 
 auto Project::moveNode(Node* node, Node* newParent) -> std::expected<void, Error> {

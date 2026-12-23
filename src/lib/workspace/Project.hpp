@@ -33,7 +33,7 @@ struct ResolvedCompilerConfig;
  * This is the **view-model** for `ProjectTreeView`: it owns all tree
  * mutation plus the rules (under-root, name clashes, sort order, which
  * context actions apply). It performs filesystem side-effects (create dir /
- * file, rename, move, trash) but never touches wxWidgets UI — the view
+ * file, rename, move) but never touches wxWidgets UI — the view
  * drives the dialogs and renders the results.
  *
  * **Build configuration is still stubbed** — persistent build targets land
@@ -90,12 +90,6 @@ public:
         InvalidName,   ///< Name is empty or contains a path separator.
         OutOfTree,     ///< Target path lives outside the project root.
         ChangedOnDisk, ///< Another program changed the project file.
-    };
-
-    /// How `removeNode` treats the on-disk artifact.
-    enum class RemoveMode : std::uint8_t {
-        FromProjectOnly, ///< Drop from the tree; leave the file/folder on disk.
-        AndTrash,        ///< Also move the file/folder to the OS trash bin.
     };
 
     /// Context-menu actions a node supports. `Project` decides which apply
@@ -196,11 +190,14 @@ public:
     };
     auto addExisting(const std::vector<std::filesystem::path>& paths) -> AddResult;
 
-    /// Remove `node` (and its subtree) from the project. `AndTrash` also
-    /// moves the on-disk artifact to the OS trash. Preconditions (asserted):
-    /// not the root; no open document bound in the subtree (caller closes
-    /// tabs first).
-    auto removeNode(Node* node, RemoveMode mode = RemoveMode::FromProjectOnly) -> std::expected<void, Error>;
+    /// Remove `node` (and its subtree) from the project; what is on disk stays.
+    /// Preconditions (asserted): not the root; no open document bound in the
+    /// subtree (caller closes tabs first).
+    void removeNode(Node* node);
+
+    /// The number of files on disk in the folder `node` and its subfolders that
+    /// are not in the project. Deleting the folder deletes them too.
+    [[nodiscard]] auto countOtherFiles(const Node* node) const -> std::size_t;
 
     /// Reparent `node` under `newParent` (a folder): renames the artifact on
     /// disk and rewrites descendant paths. `Error::Clash` if the destination

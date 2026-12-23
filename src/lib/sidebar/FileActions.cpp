@@ -15,6 +15,7 @@
 #include "format/QuickFormat.hpp"
 #include "ui/utilities/SystemShell.hpp"
 #include "utils/PathConversions.hpp"
+#include "utils/PlatformTrash.hpp"
 #include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
 
@@ -183,6 +184,29 @@ auto FileActions::rename(const wxString& path, const wxString& newName) const ->
         return {};
     }
     return toWxString(source.parent_path() / toFsPath(newName));
+}
+
+auto FileActions::remove(const wxString& path) const -> bool {
+    const auto target = toFsPath(path);
+    return m_ctx.getWorkspaceManager().deletePath(target, [&] {
+        std::error_code ec;
+        if (std::filesystem::symlink_status(target, ec).type() == std::filesystem::file_type::not_found || moveToTrash(target)) {
+            return true;
+        }
+        const wxString name = toWxString(target.filename());
+        const wxString msg = wxString::Format(
+            text("deletePermanentConfirm", R"(Could not move "%s" to the Recycle Bin. Delete it permanently? This cannot be undone.)"), name
+        );
+        if (wxMessageBox(msg, text("deletePermanentTitle", "Delete Permanently"), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING, m_window) != wxYES) {
+            return false;
+        }
+        std::filesystem::remove_all(target, ec);
+        if (ec) {
+            showError("deleteFailed", R"(Could not delete "%s".)", name);
+            return false;
+        }
+        return true;
+    });
 }
 
 auto FileActions::checkNameValid(const wxString& name) const -> bool {
