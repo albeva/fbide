@@ -196,7 +196,7 @@ TEST(ScriptNamespaceTests, NamesOfUsingComeLast) {
 TEST(ScriptNamespaceTests, AmbiguousNames) {
     const std::string spaces = "Namespace A\nConst Size = 1\nType T\nx As Integer\nEnd Type\nEnd Namespace\nNamespace B\nConst Size = 2\nType T\nx As Integer\nEnd Type\nEnd Namespace\n";
     EXPECT_EQ(check(spaces + "Using A, B\nPrint A.Size; B.Size"), "");
-    EXPECT_EQ(check(spaces + "Using A, B\nPrint Size"), "14,7: 'Size' can be 'A.Size' or 'B.Size', write it with its namespace\n");
+    EXPECT_EQ(check(spaces + "Using A, B\nPrint Size"), "14,7: 'Size' can be 'A.Size' or 'B.Size', write one of these\n");
     EXPECT_EQ(codes(spaces + "Using A, B"), kNone);
     EXPECT_EQ(codes(spaces + "Using A\nSub S()\nUsing B\nPrint Size\nEnd Sub\nPrint Size"), Codes { ErrorCode::AmbiguousName });
     EXPECT_EQ(codes(spaces + "Using A\nUsing B\nDim v As T"), Codes { ErrorCode::AmbiguousName });
@@ -226,7 +226,7 @@ TEST(ScriptNamespaceTests, HostHasNamespacesInEachOther) {
     EXPECT_EQ(check("Print App.Nothing; App.Editor.Nothing", host), "1,11: Unknown name 'Nothing' in 'App'\n1,31: Unknown name 'Nothing' in 'App.Editor'\n");
     EXPECT_EQ(check("Print App.Editor", host), "1,7: 'App.Editor' is a namespace. Write a name in it, as in 'App.Editor.Name'\n");
     EXPECT_EQ(check("App.Editor.Open(1)", host), "1,17: Argument 'path' of 'App.Editor.Open' has to be String, not Integer\n");
-    EXPECT_EQ(check("Using App, Tool\nPrint Version", host), "2,7: 'Version' can be 'App.Version' or 'Tool.Version', write it with its namespace\n");
+    EXPECT_EQ(check("Using App, Tool\nPrint Version", host), "2,7: 'Version' can be 'App.Version' or 'Tool.Version', write one of these\n");
 }
 
 TEST(ScriptNamespaceTests, ScriptAddsToANamespaceOfTheHost) {

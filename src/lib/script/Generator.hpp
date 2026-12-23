@@ -62,6 +62,11 @@ private:
     void generate(const ForStatement& statement);
     void generate(const LoopStatement& statement);
     void generate(const JumpStatement& statement);
+    void generate(const LabelStatement& statement);
+    void generate(const GotoStatement& statement);
+    void generate(const OnErrorStatement& statement);
+    /// Let an instruction get the place of a label when it is known.
+    void addLabelUse(std::size_t instruction, const std::string& label);
     void generate(const ReturnStatement& statement);
     void generate(const PrintStatement& statement);
     void generate(const FileStatement& statement);
@@ -71,6 +76,7 @@ private:
     // The checker or `generate()` has done everything for these.
     void generate(const ConstStatement& /* statement */) {}
     void generate(const TypeStatement& /* statement */) {}
+    void generate(const EnumStatement& /* statement */) {}
     void generate(const ProcedureStatement& /* statement */) {}
     void generate(const NamespaceStatement& /* statement */) {}
     void generate(const UsingStatement& /* statement */) {}
@@ -122,6 +128,8 @@ private:
     CompiledProcedure m_code;
     std::vector<Location> m_locations; ///< For each slot of the checker.
     std::vector<Exits> m_exits;
+    std::unordered_map<std::string, std::size_t> m_labels; ///< In lower case.
+    std::vector<std::pair<std::size_t, std::string>> m_labelUses;
     Position m_position; ///< Of the current statement.
     bool m_isMain = true;
 };

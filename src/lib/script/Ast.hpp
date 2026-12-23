@@ -190,6 +190,17 @@ struct TypeStatement {
     std::vector<FieldDeclaration> fields {};
 };
 
+struct EnumStatement {
+    struct Member {
+        Position position;
+        std::string name;
+        ExpressionPtr value {}; ///< Can be missing.
+    };
+    std::string name {}; ///< Can be empty.
+    bool isExplicit = false;
+    std::vector<Member> members {};
+};
+
 /// `target = value`, or `target op= value`.
 struct AssignStatement {
     ExpressionPtr target {};
@@ -200,7 +211,25 @@ struct AssignStatement {
 
 struct CallStatement {
     ExpressionPtr call {};
-    bool isLabelLike = false; ///< `name:` at the start of a line.
+};
+
+/// `name:` at the start of a line. A label, or the call of a procedure.
+struct LabelStatement {
+    std::string name;
+    CallStatement call {};
+    bool isLabel = false; ///< Set by the checker.
+};
+
+struct GotoStatement {
+    Position position; ///< Of `label`.
+    std::string label;
+};
+
+/// `On Error Goto label`, or `Goto 0` without a label.
+struct OnErrorStatement {
+    Position position; ///< Of `label`.
+    std::string label {};
+    bool isLocal = false;
 };
 
 struct IfStatement {
@@ -224,6 +253,7 @@ struct SelectStatement {
         Block body {};
         std::vector<ExpressionPtr> conditions {}; ///< The tests as conditions. Set by the checker.
     };
+    bool isConst = false; ///< `As Const`
     ExpressionPtr value {};
     std::vector<Case> cases {};
     Block otherwise {};
@@ -339,9 +369,9 @@ struct UsingStatement {
 
 struct Statement {
     using Node = std::variant<
-        DimStatement, ConstStatement, TypeStatement, AssignStatement, CallStatement, IfStatement, SelectStatement, ForStatement,
-        LoopStatement, JumpStatement, ReturnStatement, PrintStatement, FileStatement, ReDimStatement, EraseStatement, EndStatement,
-        ProcedureStatement, NamespaceStatement, UsingStatement
+        DimStatement, ConstStatement, TypeStatement, EnumStatement, AssignStatement, CallStatement, IfStatement, SelectStatement,
+        ForStatement, LoopStatement, JumpStatement, LabelStatement, GotoStatement, OnErrorStatement, ReturnStatement, PrintStatement,
+        FileStatement, ReDimStatement, EraseStatement, EndStatement, ProcedureStatement, NamespaceStatement, UsingStatement
     >;
 
     Position position;
@@ -369,6 +399,7 @@ struct Procedure {
     std::vector<ParameterDeclaration> parameters {};
     TypeName resultName {};
     Block body {};
+    std::unordered_set<std::string> targets {}; ///< Where `Goto` and `On Error` jump to, in lower case.
     // Set by the checker.
     Signature signature;
     std::vector<Type> slots {}; ///< Variables: first the parameters, then for a function the result, then the others.
@@ -378,6 +409,8 @@ struct Program {
     Procedure main;
     std::vector<std::unique_ptr<Procedure>> procedures {};
     std::vector<std::unique_ptr<RecordType>> types {}; ///< Set by the checker.
+    /// All names that can be labels, in lower case.
+    std::unordered_set<std::string> labels;
     /// Names in lines that couldn't be read. They may have been declared there.
     std::unordered_set<std::string> namesInBrokenLines;
 };

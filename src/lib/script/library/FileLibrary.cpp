@@ -12,6 +12,7 @@
 #include "script/library/DirSearch.hpp"
 #include "script/library/FileStatements.hpp"
 #include "script/library/FolderGuard.hpp"
+#include "script/library/Format.hpp"
 #include "script/library/Glob.hpp"
 #include "script/library/Library.hpp"
 #include "script/library/System.hpp"
@@ -103,10 +104,17 @@ auto deleteFile(const Call& call, const std::string& path) -> Status {
     return statusOf(error, action, kFileNotFound);
 }
 
-auto fileLength(const Call& call, const std::string& path) -> std::int64_t {
+auto fileLength(Call& call, const std::string& path) -> std::int64_t {
     std::error_code error;
     const auto size = fs::file_size(call.resolve(path), error);
+    call.lastError().number = error ? 1 : 0;
     return error ? 0 : static_cast<std::int64_t>(size);
+}
+
+/// Serial of the time when a file was changed, or 0.
+auto fileDateTime(const Call& call, const std::string& path) -> double {
+    const auto time = lastChange(resolveFolder(call, path));
+    return time ? toDateSerial(localTime(*time)) : 0;
 }
 
 auto readText(const Call& call, const std::string& path) -> std::expected<std::string, std::string> {
@@ -251,6 +259,7 @@ void addFiles(Environment& env) {
         return toFlag(fs::exists(file, error) && !isFolder(file));
     });
     env.function("FileLen", { "path" }, &fileLength);
+    env.function("FileDateTime", { "path" }, &fileDateTime);
     env.function("FileCopy", { "source", "target" }, &copyFile);
     env.function("CopyIfChanged", { "source", "target" }, &copyIfChanged);
     env.function("Name", { "path", "newPath" }, &renamePath);
@@ -307,4 +316,5 @@ void fbide::script::addFileLibrary(Environment& environment) {
     addFolders(environment);
     addDir(environment);
     addFileStatements(environment);
+    environment.setErrAfter({ "FileCopy", "CopyIfChanged", "Kill", "ReadText", "WriteText", "AppendText", "MakeFolders", "DeleteFolder" });
 }

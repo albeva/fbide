@@ -42,7 +42,7 @@ public:
         std::string second;
     };
     /// What a path stands for. The first one means nothing.
-    using Meaning = std::variant<std::monostate, const Symbol*, const RecordType*, const Environment::Entry*, Namespace, Ambiguity>;
+    using Meaning = std::variant<std::monostate, const Symbol*, Type, const Environment::Entry*, Namespace, Ambiguity>;
 
     /// The body of a procedure, or a block, while it exists.
     class OpenScope;
@@ -53,9 +53,13 @@ public:
 
     /// Add a name to the innermost scope or namespace. False when it is taken.
     auto declare(const std::string& name, Symbol symbol) -> bool;
-    auto declareType(const std::string& name, const RecordType* type) -> bool;
+    auto declareType(const std::string& name, const Type& type) -> bool;
+    /// Add an `Enum`: a namespace for its members, and a name for `Integer`.
+    /// Without `isExplicit`, its members are found as if after `Using`.
+    auto declareEnum(const std::string& name, bool isExplicit) -> bool;
     /// Search in a namespace too, until the innermost scope or namespace ends.
     void use(const Namespace& used);
+    [[nodiscard]] auto isEnum(const Namespace& space) const -> bool;
     /// Forget `use` outside of procedures and blocks, to read the script again.
     void forgetUsed() { m_used.clear(); }
 
@@ -92,16 +96,20 @@ private:
     [[nodiscard]] auto findUsed(std::vector<std::string> spaces, const std::string& name, Kind kind) const -> Meaning;
     [[nodiscard]] auto findInScript(const std::string& fullName, Kind kind) const -> Meaning;
     [[nodiscard]] auto findInHost(const std::string& fullName, Kind kind) const -> Meaning;
-    /// Whether the script has a namespace that a new `name` would hide.
+    /// Whether the script has a namespace that a new `name` would hide. An
+    /// `Enum` counts only in the same place, so that `mode As Mode` is possible.
     [[nodiscard]] auto isNamespace(const std::string& name) const -> bool;
     [[nodiscard]] auto isInProcedure() const -> bool { return isInScope() && m_scopes.front().isProcedure; }
-    [[nodiscard]] auto usedIn(const std::string& space) const -> std::span<const std::string>;
+    /// Add the namespaces that `space` uses, with those of its enumerations.
+    void addUsed(const std::string& space, std::vector<std::string>& list) const;
 
     const Environment& m_environment;
     // Declarations outside of procedures and blocks. The keys are full names in lower case.
     std::unordered_map<std::string, Symbol> m_symbols;
-    std::unordered_map<std::string, const RecordType*> m_types;
+    std::unordered_map<std::string, Type> m_types;
     std::unordered_set<std::string> m_namespaces;
+    std::unordered_set<std::string> m_enums;                               ///< Those of `m_namespaces` that are an `Enum`.
+    std::unordered_map<std::string, std::vector<std::string>> m_openEnums; ///< Without `Explicit`, by the namespace around them.
     std::unordered_map<std::string, std::vector<std::string>> m_used;
 
     std::string m_namespace;     ///< Being read. Empty outside of all.

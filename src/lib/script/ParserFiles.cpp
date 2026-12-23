@@ -113,7 +113,7 @@ auto Parser::parseOpen(const bool isFunction) -> ExpressionPtr {
     if (isPipe) {
         advance();
     }
-    for (const std::string_view device : { "com", "cons", "lpt", "scrn" }) {
+    for (const std::string_view device : { "com", "cons", "err", "lpt", "scrn" }) {
         if (atWord(device)) {
             fail(ErrorCode::Unsupported, peek().position, "Scripts can't open devices such as " + quote(peek().text));
         }
@@ -245,6 +245,12 @@ auto Parser::parseTransfer(const bool isFunction) -> ExpressionPtr {
         expect(TokenKind::ParenClose, "')'");
     }
     return makeStatement(word.position, name, std::move(number), std::move(position), std::move(value), std::move(bytesRead));
+}
+
+auto Parser::parseSetErr() -> CallStatement {
+    const auto position = advance().position;
+    expect(TokenKind::Equal, "'=' and a number");
+    return { .call = makeStatement(position, "Err =", parseExpression()) };
 }
 
 auto Parser::parseSeek() -> CallStatement {

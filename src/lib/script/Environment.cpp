@@ -24,7 +24,7 @@ auto isValidName(const std::string_view name) -> bool {
 }
 
 /// Statements that the parser turns into calls.
-constexpr std::array<std::string_view, 10> kStatements { "Open", "Open Pipe", "Close", "Print #", "Write #", "Input #", "Line Input #", "Get", "Put", "Seek #" };
+constexpr std::array<std::string_view, 11> kStatements { "Open", "Open Pipe", "Close", "Print #", "Write #", "Input #", "Line Input #", "Get", "Put", "Seek #", "Err =" };
 
 auto haveSameTypes(const Signature& left, const Signature& right) -> bool {
     return std::ranges::equal(left.parameters, right.parameters, {}, &Parameter::type, &Parameter::type);
@@ -106,6 +106,23 @@ void Environment::constant(const std::string& name, Value value) {
         misuse(name, "a constant has to be a simple value");
     }
     add(name, std::move(value));
+}
+
+void Environment::setErrAfter(const std::initializer_list<std::string_view> names) {
+    for (const auto name : names) {
+        std::vector<HostFunction>* functions = nullptr;
+        if (const auto it = m_statements.find(name); it != m_statements.end()) {
+            functions = &it->second;
+        } else if (const auto entry = m_entries.find(toLower(name)); entry != m_entries.end()) {
+            functions = std::get_if<std::vector<HostFunction>>(&entry->second);
+        }
+        if (functions == nullptr) {
+            misuse(std::string { name }, "there is no such function or statement");
+        }
+        for (auto& function : *functions) {
+            function.setsErr = true;
+        }
+    }
 }
 
 auto Environment::find(const std::string_view name) const -> const Entry* {

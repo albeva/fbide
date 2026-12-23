@@ -6,6 +6,7 @@
 //
 #pragma once
 #include "pch.hpp"
+#include <ctime>
 #include "script/HostTypes.hpp"
 
 namespace fbide::script {
@@ -42,8 +43,12 @@ private:
 /// Status for a failure: what was tried, and why it didn't work.
 [[nodiscard]] auto failure(const std::string& action, const std::string& reason, std::int64_t code = 1) -> Status;
 
+[[nodiscard]] auto localTime(std::time_t time) -> std::tm;
+
 [[nodiscard]] auto isFolder(const std::filesystem::path& path) -> bool;
 /// Whether there is anything with this name, also a link to nothing.
 [[nodiscard]] auto pathExists(const std::filesystem::path& path) -> bool;
+/// When a file or folder was changed. Nullopt when there is none.
+[[nodiscard]] auto lastChange(const std::filesystem::path& path) -> std::optional<std::time_t>;
 
 } // namespace fbide::script

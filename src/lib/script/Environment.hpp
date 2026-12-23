@@ -51,7 +51,7 @@ public:
      * A function or lambda. Its parameters and result give the signature:
      * `T&` is `ByRef`, and `void` makes a `Sub`. It can take a `Call&` first,
      * return a `Status`, or return `std::expected<T, std::string>` to stop the
-     * script with a message. C++ doesn't know the names of the parameters, so
+     * script with a message, or `Raised` in place of the text. C++ doesn't know the names of the parameters, so
      * they are needed here: `{ "symbol", { "value", "default" } }`.
      */
     template<typename F>
@@ -62,12 +62,16 @@ public:
     /**
      * What a statement with a syntax of its own does. The parser knows these:
      * `Open`, `Open Pipe`, `Close`, `Print #`, `Write #`, `Input #`,
-     * `Line Input #`, `Get`, `Put` and `Seek #`. Otherwise like `function`.
+     * `Line Input #`, `Get`, `Put`, `Seek #` and `Err =`. Otherwise like `function`.
      */
     template<typename F>
     void statement(const std::string& name, const std::initializer_list<ParameterName> parameters, F callable) {
         addStatement(bind(name, std::move(callable)), parameters);
     }
+
+    /// Let `Err` have the result of these functions and statements each time,
+    /// so 0 after a success. An error that goes to a handler always sets it.
+    void setErrAfter(std::initializer_list<std::string_view> names);
 
     /// Find a full name such as `App.Editor.Open`, ignoring case.
     [[nodiscard]] auto find(std::string_view name) const -> const Entry*;

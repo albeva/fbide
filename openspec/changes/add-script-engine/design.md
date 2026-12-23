@@ -286,6 +286,41 @@ Different from FreeBASIC. A script that both accept still means the same in both
 
 *Alternative:* a tree of namespace objects. It needs a parent and children for each, and a second structure for the host's names, and finds the same.
 
+### D19: Labels and error handlers
+
+The rules are those of FreeBASIC 1.10.1 with `-exx`, tried out with small programs.
+
+- **Labels belong to a procedure.** The parser notes the targets of all jumps of a procedure, so the checker knows whether `name:` is a label or a call. The generator fills in the targets when it has the whole procedure, as for `Exit`.
+- **What a jump can pass.** The checker keeps the variables and `For` loops that are open at each point as a chain, where each points to the one before it. The part of the chain at the label that isn't in the chain at the `Goto` is what the jump passes. FreeBASIC refuses this for texts, arrays and records with these, and leaves numbers undefined, which are 0 here. For the latter, a procedure with jumps gives all its variables their first values when it starts. An error handler can be anywhere, except in a `For` that the `On Error` isn't in.
+- **A jump into a `For`** works in FreeBASIC when the limits are constant, and counts to a random number otherwise. Here it is refused, as the machine would find no limit.
+- **The machine has one active handler:** the number of its frame and an instruction. An error throws in C++, as before. `run` catches it, removes the frames above that of the handler and all intermediate values, and continues there. So scripts without errors pay nothing, and there is no table for each instruction.
+- `On Error` notes the handler from before when a procedure uses it for the first time, and the end of the procedure gives it back: always after `On Local Error`, and otherwise only when the active handler would be one of the procedure that ends.
+- An error in a handler goes to the same handler, as in FreeBASIC. So it can go on forever, and each round checks whether the script was cancelled.
+- `Fail` isn't caught, so that a handler can use it to stop the script with a message.
+- `Err`, `Erl` and `ErrorMessage` are ordinary functions of the library, which read `Call::lastError`. `Err = n` is a statement of the library with a syntax of its own, like `Open`. The list of what sets `Err` follows FreeBASIC, also where it is surprising, such as `Print`.
+
+FreeBASIC crashes when a procedure without a handler has an error and its caller has one, and when a handler was set in a procedure that has ended. Here the first goes to the caller, and the second to the handler from before.
+
+*Alternatives:* `Try … Catch` isn't FreeBASIC. `On Error Resume Next` isn't in `-lang fb` either, and a script gets the same by looking at the result.
+
+### D20: Enumerations
+
+- An `Enum` is a namespace of constants, a `Using` that belongs to the place of the `Enum`, and a name for the type `Integer`. This gives FreeBASIC's rules for free: `Mode.Fast` always works, `Fast` only when nothing else has the name, and two enumerations with the same member are fine until a script uses it alone.
+- Members are calculated together with the constants outside of procedures, in the order of the text, as they can use each other.
+- As a `Type`, an `Enum` can't be in a procedure or block. FreeBASIC allows both.
+- A parameter or variable of a procedure can have the name of an `Enum`, as in `mode As Mode`. FreeBASIC allows this only for parameters.
+- An `Enum` without a name has ordinary constants.
+- `Select Case As Const` is checked as in FreeBASIC, but makes the same bytecode as without `As Const`. A table of jumps would gain little, as calls and file operations take most of the time of a script.
+
+### D21: Dates and Format
+
+- A date is a `Double` in FreeBASIC, not a type. So the engine needs nothing new, and `FileDateTime(a) > FileDateTime(b)` just works.
+- `Format` follows the results of FreeBASIC, compared for some 200,000 pairs of a number and a mask. Halves go towards zero, and so does what is up to 1e-15 above a half.
+- It is different where FreeBASIC gives a wrong number: digits in the wrong place when a mask with `,` has a `0` before the comma and the number has more digits than the mask, `0.0` for 0.09, noise after the 16th digit, and nothing for a large number without a mask. With an exponent, FreeBASIC rounds halves up or down depending on the number, here they go towards zero as well. `+` prints a space for 0, and not the character 0.
+- FreeBASIC returns an empty text for a mask that it can't read. Here it is an error, as a script would otherwise write files with empty names.
+- `ddddd`, `ttttt`, `/`, `:`, names of days and months, and the point don't depend on the settings of the system: they are `mm/dd/yyyy`, `hh:mm:ss` and English. A script makes the same file on every computer.
+- `FileDateTime` gives the time that the file manager shows. FreeBASIC on Windows is an hour off for files from the other half of the year, as it uses the offset of today.
+
 ## Risks / Trade-offs
 
 - [Reading like FreeBASIC raises the expectation of all of FreeBASIC] → Refused features have their own message, and `docs/scripting.md` starts with what is missing.

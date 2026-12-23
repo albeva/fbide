@@ -11,6 +11,7 @@
 #include "script/Environment.hpp"
 #include "script/Operators.hpp"
 #include "script/Token.hpp"
+#include "script/library/Format.hpp"
 #include "script/library/Library.hpp"
 #include "script/library/Numbers.hpp"
 #include "script/library/System.hpp"
@@ -167,13 +168,7 @@ auto lastDigits(std::string digits, const std::int64_t count) -> std::string {
 // ---------------------------------------------------------------------------
 
 auto formatNow(const char* format) -> std::string {
-    const auto now = std::time(nullptr);
-    std::tm local {};
-#ifdef _WIN32
-    localtime_s(&local, &now);
-#else
-    localtime_r(&now, &local);
-#endif
+    const auto local = localTime(std::time(nullptr));
     std::array<char, 32> buffer {};
     return { buffer.data(), std::strftime(buffer.data(), buffer.size(), format, &local) };
 }
@@ -197,6 +192,50 @@ auto setVariable(Call& call, const std::string& text) -> Status {
     }
     call.state<EnvironmentVariables>().set(text.substr(0, separator), text.substr(separator + 1));
     return {};
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+/// FreeBASIC's names for the errors from 1 on.
+constexpr std::array<std::string_view, 17> kErrors {
+    "illegal function call",
+    "file not found",
+    "file I/O error",
+    "out of memory",
+    "illegal resume",
+    "out of bounds array access",
+    "null pointer access",
+    "no privileges",
+    "\"interrupted\" signal",
+    "\"illegal instruction\" signal",
+    "\"floating point error\" signal",
+    "\"segmentation violation\" signal",
+    "\"termination request\" signal",
+    "\"abnormal termination\" signal",
+    "\"quit request\" signal",
+    "return without gosub",
+    "end of file",
+};
+
+auto raise(const std::int64_t number) -> std::expected<void, Raised> {
+    auto message = "Error " + std::to_string(number);
+    if (number >= 1 && number <= std::ssize(kErrors)) {
+        message += " (" + std::string { kErrors[static_cast<std::size_t>(number - 1)] } + ")";
+    }
+    return std::unexpected(Raised { .message = std::move(message), .number = number });
+}
+
+void addErrors(Environment& env) {
+    env.function("Err", {}, [](Call& call) { return call.lastError().number; });
+    env.statement("Err =", { "number" }, [](Call& call, const std::int64_t number) { call.lastError().number = number; });
+    env.function("Erl", {}, [](Call& call) { return call.lastError().line; });
+    env.function("ErrorMessage", {}, [](Call& call) { return call.lastError().message; });
+    env.function("Error", { "number" }, &raise);
+    env.function("Fail", { "message" }, [](const std::string& message) -> std::expected<void, Raised> {
+        return std::unexpected(Raised { .message = message, .isFinal = true });
+    });
 }
 
 void addText(Environment& env) {
@@ -259,6 +298,8 @@ void addConversion(Environment& env) {
     env.function("CBool", { "value" }, [](const bool value) { return value; });
     env.function("CBool", { "value" }, [](const std::string& value) { return readBoolean(value); });
 
+    env.function("Format", { "number", { "mask", "" } }, [](const double number, const std::string& mask) { return formatNumber(number, mask); });
+
     const auto addDigits = [&](const char* name, const unsigned bits) {
         env.function(name, { "number", { "digits", 0 } }, [bits](const std::int64_t number, const std::int64_t digits) { return lastDigits(toDigits(number, bits), digits); });
     };
@@ -283,6 +324,7 @@ void addSystem(Environment& env) {
     env.function("Timer", {}, [] { return std::chrono::duration<double> { std::chrono::steady_clock::now().time_since_epoch() }.count(); });
     env.function("Date", {}, [] { return formatNow("%m-%d-%Y"); });
     env.function("Time", {}, [] { return formatNow("%H:%M:%S"); });
+    env.function("Now", {}, [] { return toDateSerial(localTime(std::time(nullptr))); });
     env.function("Sleep", { "milliseconds", { "keyflag", 0 } }, [](const Call& call, const std::int64_t milliseconds, const std::int64_t /* keyFlag */) { wait(call, milliseconds); });
     env.function("Environ", { "name" }, [](Call& call, const std::string& name) { return call.state<EnvironmentVariables>().get(name); });
     env.function("SetEnviron", { "variable" }, &setVariable);
@@ -295,7 +337,6 @@ void addSystem(Environment& env) {
         return "linux";
 #endif
     });
-    env.function("Fail", { "message" }, [](const std::string& message) -> OrError<void> { return std::unexpected(message); });
 }
 
 } // namespace
@@ -305,4 +346,6 @@ void fbide::script::addCoreLibrary(Environment& environment) {
     addConversion(environment);
     addMaths(environment);
     addSystem(environment);
+    addErrors(environment);
+    environment.setErrAfter({ "Format" });
 }

@@ -7,7 +7,7 @@ Defines the FBIde scripting language: which FreeBASIC syntax a script can use, w
 ## ADDED Requirements
 
 ### Requirement: Shared syntax means the same as in FreeBASIC
-A construct that is valid both in a script and in FreeBASIC (64-bit, `-lang fb`) SHALL have the same meaning in both. The exceptions are the text of non-finite and very large or small `Double` values, which is the same on every platform, `Erase`, which empties every array, commands started by a script, whose input and output go through the host, and errors that FreeBASIC ignores or leaves undefined, which stop the script.
+A construct that is valid both in a script and in FreeBASIC (64-bit, `-lang fb`) SHALL have the same meaning in both. The exceptions are the text of non-finite and very large or small `Double` values, which is the same on every platform, `Erase`, which empties every array, commands started by a script, whose input and output go through the host, and errors that FreeBASIC ignores or leaves undefined, which stop the script or go to its error handler.
 
 #### Scenario: Rounding to Integer
 - **WHEN** a script runs `Print CInt(0.5); CInt(1.5); CInt(2.5)`
@@ -29,7 +29,7 @@ A script SHALL use only syntax that FreeBASIC (64-bit, `-lang fb`) has. A few ru
 - **THEN** it is refused with a syntax error in that line
 
 ### Requirement: Unsupported FreeBASIC features are refused by name
-A script that uses a FreeBASIC feature which the language lacks SHALL be refused before it runs, with a message that names the feature. This covers `Class`, `Enum`, `Union`, methods, inheritance and default values in a `Type`, type aliases, pointers, preprocessor directives, `Goto`, `Gosub`, labels, `Static`, `With`, `Asm`, `Err`, `Input` from the keyboard, `Random` files, `Lock`, `Open Com`, `Cons`, `Err`, `Lpt` and `Scrn`, and other numeric and string types.
+A script that uses a FreeBASIC feature which the language lacks SHALL be refused before it runs, with a message that names the feature. This covers `Class`, `Union`, methods, inheritance and default values in a `Type`, type aliases, pointers, preprocessor directives, `Gosub`, `Resume`, `On … Goto` with a number, line numbers, `Static`, `With`, `Asm`, `Input` from the keyboard, `Random` files, `Lock`, `Open Com`, `Cons`, `Err`, `Lpt` and `Scrn`, and other numeric and string types.
 
 #### Scenario: Preprocessor line
 - **WHEN** a script contains `#include "file.bi"`
@@ -133,6 +133,28 @@ Variables SHALL be declared with `Dim` or `Var` before they are used, and are vi
 - **WHEN** a script assigns to a name declared with `Const`
 - **THEN** it is refused
 
+### Requirement: Enumerations
+`Enum Name … End Enum` SHALL declare names for whole numbers, outside of procedures and blocks. A member without a value is one more than the one before it, and the first is 0. A value has to be constant, and can use earlier members. Members stand on lines of their own, or have a comma or `:` between them. The name of an `Enum` is a type that is the same as `Integer`.
+
+#### Scenario: Values
+- **WHEN** a script declares `Enum Mode : Fast : Safe = 5 : Slow : End Enum` and runs `Print Fast; Safe; Mode.Slow`
+- **THEN** it prints ` 0 5 6`
+
+#### Scenario: As a type
+- **WHEN** a script declares `Sub Build(mode As Mode = Fast)`, a field `mode As Mode`, or `Dim modes(2) As Mode`
+- **THEN** each of them holds an `Integer`
+
+### Requirement: Names of members
+A member SHALL be used as `Name.Member`, and also without the name of the `Enum` when nothing else that is visible has this name. After `Enum Name Explicit` only `Name.Member` works. An `Enum` without a name has constants.
+
+#### Scenario: Same member in two enumerations
+- **WHEN** `Enum Color` and `Enum Fruit` both have a member `Orange`, and a script uses `Orange`
+- **THEN** it is refused at that use, and the message names `Color.Orange` and `Fruit.Orange`
+
+#### Scenario: Changing a member
+- **WHEN** a script assigns to a member of an `Enum`
+- **THEN** it is refused
+
 ### Requirement: Expressions
 The language SHALL support FreeBASIC's operators `^ * / \ Mod + - & Shl Shr = <> < > <= >= Not And Or Xor Eqv Imp AndAlso OrElse`, with FreeBASIC's precedence, and `IIf`. `AndAlso`, `OrElse` and `IIf` evaluate only the operands that are needed. The assignment operators `+= -= *= /= \= ^= &=` are supported.
 
@@ -149,7 +171,7 @@ The language SHALL support FreeBASIC's operators `^ * / \ Mod + - & Shl Shr = <>
 - **THEN** it prints ` 3.5 3-3-1`
 
 ### Requirement: Conditional statements
-The language SHALL support `If`, `ElseIf`, `Else`, `End If`, the form of `If` on one line, and `Select Case` with values, `a To b`, `Is` with a comparison, several of these separated by commas, and `Case Else`. Only the first matching `Case` runs.
+The language SHALL support `If`, `ElseIf`, `Else`, `End If`, the form of `If` on one line, and `Select Case` with values, `a To b`, `Is` with a comparison, several of these separated by commas, and `Case Else`. Only the first matching `Case` runs. The values can be of any simple type, and members of an `Enum`. `Select Case As Const` takes only whole numbers: its cases have to be constant, without `Is`, and no value can be in two of them.
 
 #### Scenario: One line
 - **WHEN** a script runs `If 1 Then Print 1 : Print 2 Else Print 3 : Print 4`
@@ -158,6 +180,14 @@ The language SHALL support `If`, `ElseIf`, `Else`, `End If`, the form of `If` on
 #### Scenario: Overlapping cases
 - **WHEN** a script runs `Select Case 5` with `Case 1 To 5` followed by `Case 5`
 - **THEN** only the first of them runs
+
+#### Scenario: Members of an enumeration
+- **WHEN** a script runs `Select Case mode` with `Case Fast, Safe` and `Case Mode.Slow`
+- **THEN** the case with the member that has the value of `mode` runs
+
+#### Scenario: Value in two constant cases
+- **WHEN** a script has `Select Case As Const n` with `Case 1 To 5` and `Case 4`
+- **THEN** it is refused at the second one
 
 ### Requirement: Loops
 The language SHALL support `For … To … Step … Next`, `While … Wend`, and `Do … Loop` with `While` or `Until` at either end, with `Exit` and `Continue` for each. `For` evaluates its limit and step once, and can declare its variable with `As`.
@@ -173,6 +203,50 @@ The language SHALL support `For … To … Step … Next`, `While … Wend`, and
 #### Scenario: Leaving an outer loop
 - **WHEN** `Exit For` runs in a `While` inside a `For`
 - **THEN** the script continues after the `For`
+
+### Requirement: Labels and Goto
+`name:` at the start of a line SHALL be a label, unless `name` is a procedure and nothing jumps to it: then it is a call, as in FreeBASIC. `Goto name` continues there. `If condition Goto name` needs no `Then`. A label belongs to its procedure or to the main program, and a jump can't leave these.
+
+#### Scenario: Repeating
+- **WHEN** a script has the label `again:`, then `n += 1`, and `If n < 3 Goto again`
+- **THEN** `n` is 3 after it
+
+#### Scenario: Label of another procedure
+- **WHEN** a `Sub` contains `Goto done`, and only the main program has the label `done:`
+- **THEN** the script is refused, and the message says that the label is in another procedure
+
+#### Scenario: Unknown label
+- **WHEN** a script contains `Goto nowhere` and no such label
+- **THEN** it is refused at that line
+
+### Requirement: What a jump can pass
+`Goto` SHALL be able to go into and out of blocks, but not into a `For` from outside, and not past the declaration of a text, an array, or a record that contains one. A number that a jump leaves undeclared is 0.
+
+#### Scenario: Past a declaration
+- **WHEN** `Dim s As String` stands between `Goto done` and `done:` in the same block
+- **THEN** the script is refused, and the message names `s`
+
+### Requirement: Error handlers
+After `On Error Goto label`, an error that would stop the script SHALL continue it at the label instead. `On Error Goto 0` ends this. The label has to be in the same procedure. The handler stays active in its own code, until the script changes it. `Fail` and the host that cancels a script always stop it.
+
+#### Scenario: Failure of a statement
+- **WHEN** a script runs `On Error Goto failed`, then `Open "missing.txt" For Input As #1`, and there is no such file
+- **THEN** it continues at `failed:`, and `Err` is 2
+
+#### Scenario: Cancelled in a handler
+- **WHEN** a handler causes an error itself, so that it runs again and again, and the host cancels the script
+- **THEN** the script ends as cancelled
+
+### Requirement: Error handlers and procedures
+A handler SHALL also get errors in procedures that are called while it is active, and these are left. `On Local Error Goto`, only in procedures, gives back the handler from before when the procedure ends. Without `Local`, `On Error Goto 0` in a procedure also ends the handler of its callers. A handler of a procedure that has ended is never used.
+
+#### Scenario: Error in a called procedure
+- **WHEN** the main program has a handler and calls a `Sub` that divides by zero
+- **THEN** the `Sub` ends, and the main program continues at its label, where `Err` is 11
+
+#### Scenario: Handler of one procedure
+- **WHEN** a `Sub` with `On Local Error Goto failed` ends, and the main program then has an error
+- **THEN** the handler of the main program gets it, or the script stops when there is none
 
 ### Requirement: Arrays
 Every array SHALL be dynamic. It can be declared with an upper bound, with `lower To upper`, without bounds, or with a list of values. `ReDim` and `ReDim Preserve` change the bounds of any array, also of one in a record, and `Erase` empties it. Bounds are inclusive, and the lower bound is 0 by default. Using an element outside the bounds stops the script.

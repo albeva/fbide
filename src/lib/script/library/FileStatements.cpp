@@ -303,21 +303,28 @@ auto seekFile(Call& call, const std::int64_t number, const std::int64_t position
 // Functions
 // ---------------------------------------------------------------------------
 
-/// A number about an open file, or `missing` when there is none.
+/// A number about an open file, or 0 when there is none.
 template<typename Read>
-auto ask(const std::int64_t missing, const Read& read) {
-    return [missing, read](Call& call, const std::int64_t number) -> std::int64_t {
+auto ask(const Read& read) {
+    return [read](Call& call, const std::int64_t number) -> std::int64_t {
         const auto* entry = call.state<Files>().find(number);
-        return entry == nullptr ? missing : read(*entry);
+        if (entry == nullptr) {
+            return 0;
+        }
+        call.lastError().number = 0;
+        return read(*entry);
     };
 }
 
 void addFunctions(Environment& env) {
     env.function("FreeFile", {}, [](Call& call) { return call.state<Files>().freeNumber(); });
-    env.function("Eof", { "number" }, ask(-1, [](const Files::Entry& entry) { return std::int64_t { entry.file.isAtEnd() ? -1 : 0 }; }));
-    env.function("Lof", { "number" }, ask(0, [](const Files::Entry& entry) { return entry.file.size(); }));
-    env.function("Seek", { "number" }, ask(0, [](const Files::Entry& entry) { return entry.file.position() + 1; }));
-    env.function("Loc", { "number" }, ask(0, [](const Files::Entry& entry) {
+    env.function("Eof", { "number" }, [](Call& call, const std::int64_t number) -> std::int64_t {
+        const auto* entry = call.state<Files>().find(number);
+        return entry == nullptr || entry->file.isAtEnd() ? -1 : 0;
+    });
+    env.function("Lof", { "number" }, ask([](const Files::Entry& entry) { return entry.file.size(); }));
+    env.function("Seek", { "number" }, ask([](const Files::Entry& entry) { return entry.file.position() + 1; }));
+    env.function("Loc", { "number" }, ask([](const Files::Entry& entry) {
         constexpr std::int64_t kBlock = 128; // In text, FreeBASIC counts blocks like old dialects.
         return entry.isBinary ? entry.file.position() : entry.file.position() / kBlock;
     }));
@@ -349,4 +356,5 @@ void fbide::script::addFileStatements(Environment& environment) {
     environment.statement("Line Input #", { "number", "variable" }, &readLine);
     environment.statement("Seek #", { "number", "position" }, &seekFile);
     addFunctions(environment);
+    environment.setErrAfter({ "Open", "Close", "Print #", "Write #", "Input #", "Line Input #", "Get", "Put", "Seek #", "Input", "Reset" });
 }

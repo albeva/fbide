@@ -40,6 +40,7 @@ private:
         Sub,
         Function,
         Type,
+        Enum,
         Namespace,
     };
     struct BlockInfo;
@@ -104,10 +105,12 @@ private:
     [[nodiscard]] auto parseConst() -> ConstStatement;
     [[nodiscard]] auto parseType() -> TypeStatement;
     void parseFields(TypeStatement& type);
+    [[nodiscard]] auto parseEnum() -> EnumStatement;
+    void parseMembers(EnumStatement& statement);
     [[nodiscard]] auto parseIf() -> IfStatement;
     void parseIfOnOneLine(IfStatement& statement);
     [[nodiscard]] auto parseSelect() -> SelectStatement;
-    [[nodiscard]] auto parseCaseTests() -> std::vector<SelectStatement::Test>;
+    [[nodiscard]] auto parseCaseTests(bool isConst) -> std::vector<SelectStatement::Test>;
     [[nodiscard]] auto parseFor() -> ForStatement;
     [[nodiscard]] auto parseWhile() -> LoopStatement;
     [[nodiscard]] auto parseDo() -> LoopStatement;
@@ -115,6 +118,10 @@ private:
     void parseNext(const std::string& name, Position start);
     /// `Exit` or `Continue`.
     [[nodiscard]] auto parseJump() -> Statement::Node;
+    [[nodiscard]] auto parseGoto() -> GotoStatement;
+    [[nodiscard]] auto parseOnError() -> OnErrorStatement;
+    /// Name of a label that something jumps to.
+    [[nodiscard]] auto expectLabel() -> std::string;
     [[nodiscard]] auto parseReDim() -> ReDimStatement;
     [[nodiscard]] auto parseErase() -> EraseStatement;
     [[nodiscard]] auto parseAssignmentOrCall() -> Statement::Node;
@@ -131,6 +138,8 @@ private:
     [[nodiscard]] auto parseInput() -> FileStatement;
     [[nodiscard]] auto parseClose() -> FileStatement;
     [[nodiscard]] auto parseSeek() -> CallStatement;
+    /// `Err = number`
+    [[nodiscard]] auto parseSetErr() -> CallStatement;
     // These are also functions, with parentheses around all arguments
     [[nodiscard]] auto parseOpen(bool isFunction) -> ExpressionPtr;
     [[nodiscard]] auto parseOpenMode() -> std::string;
@@ -175,7 +184,8 @@ private:
     std::vector<Token> m_tokens;
     std::vector<Diagnostic>& m_diagnostics;
     Program m_program;
-    std::vector<BlockKind> m_open; ///< Open blocks, the innermost last.
+    std::vector<BlockKind> m_open;             ///< Open blocks, the innermost last.
+    std::unordered_set<std::string> m_targets; ///< Labels that the current procedure jumps to.
     std::size_t m_index = 0;
     int m_nesting = 0;
     int m_brokenLine = 0;     ///< The last one that couldn't be read.

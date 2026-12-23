@@ -87,6 +87,10 @@ auto describeOpcode(const Opcode opcode) -> Description {
         return { .name = "Return" };
     case Opcode::End:
         return { .name = "End" };
+    case Opcode::SetHandler:
+        return { .name = "SetHandler", .hasA = true, .hasB = true };
+    case Opcode::ClearHandler:
+        return { .name = "ClearHandler", .hasB = true };
     case Opcode::CallHost:
         return { .name = "CallHost", .hasA = true, .hasB = true };
     case Opcode::LoadHost:

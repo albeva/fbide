@@ -39,11 +39,12 @@ private:
 
     // Declarations outside of procedures and blocks, known in the whole script
     void declareNamespaces(const Block& block);
-    /// Call `visit` with each statement of one kind, also in namespaces, where
-    /// names mean what they mean at that line.
-    template<typename Node, typename Visit>
+    /// Call `visit` with each statement that it accepts, also in namespaces,
+    /// where names mean what they mean at that line.
+    template<typename Visit>
     void forEach(Block& block, const Visit& visit);
     void declareConstants(ConstStatement& statement);
+    void declareEnum(EnumStatement& statement, Position position);
     void declareType(TypeStatement& statement, Position position);
     void declareProcedure(Procedure& procedure);
     void checkProcedure(Procedure& procedure);
@@ -65,13 +66,19 @@ private:
     void checkConstant(const VariableDeclaration& variable);
     void check(ConstStatement& statement);
     void check(TypeStatement& statement);
+    void check(EnumStatement& statement);
     void check(AssignStatement& statement);
     void check(CallStatement& statement);
     void check(IfStatement& statement);
     void check(SelectStatement& statement);
+    /// Check the values of `Select Case As Const`.
+    void checkConstantCases(SelectStatement& statement);
     void check(ForStatement& statement);
     void check(LoopStatement& statement);
     void check(JumpStatement& statement);
+    void check(LabelStatement& statement);
+    void check(GotoStatement& statement);
+    void check(OnErrorStatement& statement);
     void check(ReturnStatement& statement);
     void check(PrintStatement& statement);
     void check(FileStatement& statement);
@@ -82,6 +89,10 @@ private:
     void check(NamespaceStatement& statement);
     void check(UsingStatement& statement);
 
+    /// Note a variable, or with an empty name a `For`, that starts here.
+    void addBarrier(const std::string& name, const Type& type);
+    /// Check the jumps of a procedure when all its labels are known.
+    void checkGotos();
     /// Check the body of a loop.
     void checkLoopBody(Block& body, JumpTarget target);
     void checkBounds(Bounds& bounds);
@@ -135,6 +146,26 @@ private:
     /// How messages call an unchecked expression.
     [[nodiscard]] static auto nameOf(const Expression& expression) -> std::string;
 
+    /// Something that a jump can't enter, or not always.
+    struct Barrier {
+        std::size_t outer = 0; ///< The one around or before it.
+        std::string name = {}; ///< Of a variable. Empty for a `For`.
+        Type type = {};
+    };
+    struct Goto {
+        Position position;
+        std::string label;
+        std::size_t barrier; ///< The last one before the statement.
+        bool isHandler;      ///< Of `On Error`.
+    };
+    /// Labels and jumps of a procedure.
+    struct Gotos {
+        std::vector<Barrier> barriers { Barrier {} };        ///< The first stands for none.
+        std::size_t barrier = 0;                             ///< The last one before the current statement.
+        std::unordered_map<std::string, std::size_t> labels; ///< In lower case, with the last barrier before them.
+        std::vector<Goto> gotos;
+    };
+
     Program& m_program;
     const Environment& m_environment;
     std::vector<Diagnostic>& m_diagnostics;
@@ -143,6 +174,7 @@ private:
     Procedure* m_procedure;            ///< Being checked.
     Position m_position;               ///< Of the statement being checked.
     std::vector<JumpTarget> m_targets; ///< Loops and `Select` around the statement.
+    Gotos m_gotos;                     ///< Of `m_procedure`.
 };
 
 } // namespace fbide::script

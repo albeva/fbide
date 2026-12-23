@@ -27,6 +27,8 @@ private:
     struct Failure {
         ErrorCode code;
         std::string message;
+        std::int64_t number;  ///< For `Err`.
+        bool isFinal = false; ///< Doesn't go to an error handler.
     };
     struct Cancelled {};
 
@@ -48,13 +50,30 @@ private:
         std::size_t next;       ///< Instruction to execute next.
         std::size_t values;     ///< Where its slots start in the stack of values.
         std::size_t references; ///< Where its parameters by reference start.
+        [[nodiscard]] auto position() const -> Position { return procedure->positions[std::max<std::size_t>(next, 1) - 1]; }
+    };
+    /// Where errors go: an instruction of an active procedure.
+    struct Handler {
+        std::size_t frame;
+        std::size_t target;
+    };
+    /// What the end of a procedure that uses `On Error` gives back.
+    struct SavedHandler {
+        std::size_t frame;
+        std::optional<Handler> before;                  ///< When the procedure started.
+        std::optional<std::optional<Handler>> local {}; ///< Before the first `On Local Error`.
     };
 
     [[noreturn]] static void fail(ErrorCode code, std::string message);
     /// The value, or stop with the error.
     template<typename T>
     [[nodiscard]] static auto orFail(std::expected<T, ErrorCode>&& result) -> T;
-    [[nodiscard]] auto failed(ErrorCode code, std::string message) const -> RunResult;
+    /// Do something, and give the failure that ended it.
+    template<typename Action>
+    [[nodiscard]] static auto failureOf(const Action& action) -> std::optional<Failure>;
+    /// Let the script continue in its error handler, if it has one.
+    [[nodiscard]] auto handle(Failure& failure) -> bool;
+    [[nodiscard]] auto failed(Failure failure) const -> RunResult;
     void checkCancelled() const;
 
     /// Execute until the script ends. Gives the exit code.
@@ -65,6 +84,11 @@ private:
     [[nodiscard]] auto isStatementEnd() const -> bool;
     void callHost(const HostFunction& function, bool ignoresResult);
     void jump(std::size_t target);
+    void setHandler(std::optional<Handler> handler, bool isLocal);
+    /// Undo what the procedure that ends did with `setHandler`.
+    void restoreHandler();
+    /// `Print` and a few others set `Err`, as in FreeBASIC.
+    void print(std::string_view text);
     [[nodiscard]] static auto exitCodeOf(std::int64_t code) -> int;
 
     // Values
@@ -126,6 +150,8 @@ private:
     std::vector<Reference> m_references;
     std::vector<Step> m_steps; ///< Of the references, in their order.
     std::vector<Frame> m_frames;
+    std::optional<Handler> m_handler;
+    std::vector<SavedHandler> m_savedHandlers; ///< At most one for each frame, in their order.
 };
 
 } // namespace fbide::script

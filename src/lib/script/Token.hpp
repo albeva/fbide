@@ -36,13 +36,16 @@ enum class TokenKind : std::uint8_t {
     ElseIf,
     End,
     EndIf,
+    Enum,
     Eqv,
     Erase,
+    Err,
     Exit,
     False,
     For,
     Function,
     Get,
+    Goto,
     If,
     IIf,
     Imp,
@@ -55,6 +58,7 @@ enum class TokenKind : std::uint8_t {
     Namespace,
     Next,
     Not,
+    On,
     Open,
     Or,
     OrElse,
@@ -143,7 +147,7 @@ struct ReservedWord {
 
 /// Whether a reserved word is also the name of a function, as in `Seek(1)`.
 [[nodiscard]] constexpr auto isFunctionWord(const TokenKind kind) -> bool {
-    return kind == TokenKind::TypeString || kind == TokenKind::Seek || kind == TokenKind::Input;
+    return kind == TokenKind::TypeString || kind == TokenKind::Seek || kind == TokenKind::Input || kind == TokenKind::Err;
 }
 
 /// Lower case of the ASCII letters. Names are compared in this form.

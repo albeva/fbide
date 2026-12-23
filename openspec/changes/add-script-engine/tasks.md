@@ -123,3 +123,12 @@ Tests use a temporary folder of their own and delete only that.
 - [x] 17.2 Replace bytes in messages that aren't UTF-8. Verify with `Fail` and all kinds of wrong bytes.
 - [x] 17.3 Leave out errors that follow from another one. Verify the scenarios of *One mistake is reported once*, and that no script with an error is accepted, by comparing with the earlier version for changed copies of the scripts in the tests.
 - [x] 17.4 Move the text of an error from `ScriptCommand` to the engine, and describe in `doxygen/scripting.md` how a host shows errors.
+
+## 18. Error handlers, enumerations and dates (design D19 to D21)
+
+- [x] 18.1 Add labels, `Goto` and `If … Goto`. Verify the scenarios of *Labels and Goto* with `ScriptJumpTests`, including jumps into and out of all blocks, and past declarations of all types.
+- [x] 18.2 Add `On Error Goto`, `On Local Error Goto`, `Err`, `Erl`, `Error` and `ErrorMessage`. Verify the scenarios of *Error handlers* and *Errors in numbers and words* with `ScriptErrorHandlerTests`, including errors in expressions, arguments, loops and nested calls, and that saved scripts behave the same.
+- [x] 18.3 Add `Enum`, also as a type and in namespaces, and `Select Case As Const`. Verify the scenarios of *Enumerations* and *Conditional statements* with `ScriptEnumTests`.
+- [x] 18.4 Add `Now`, `FileDateTime` and `Format`. Verify the scenarios of *Date and time as a number* and *Format* with `ScriptFormatTests`, and by comparing with FreeBASIC for many masks and numbers.
+- [x] 18.5 Compare the tests that both accept with FreeBASIC 1.10.1, and add a sample script.
+- [x] 18.6 Describe all of it in `docs/scripting.md` and `doxygen/scripting.md`. Verify that all examples in the guide compile with both.

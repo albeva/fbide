@@ -7,6 +7,7 @@
 #include "script/library/System.hpp"
 #include <cerrno>
 #include <cstdlib>
+#include <sys/stat.h>
 #include "script/Paths.hpp"
 #include "script/Token.hpp"
 using namespace fbide::script;
@@ -78,6 +79,16 @@ auto fbide::script::failure(const std::string& action, const std::string& reason
     return { .code = code, .message = "Can't " + action + ": " + reason };
 }
 
+auto fbide::script::localTime(const std::time_t time) -> std::tm {
+    std::tm local {};
+#ifdef _WIN32
+    localtime_s(&local, &time);
+#else
+    localtime_r(&time, &local);
+#endif
+    return local;
+}
+
 auto fbide::script::isFolder(const std::filesystem::path& path) -> bool {
     std::error_code error;
     return std::filesystem::is_directory(path, error);
@@ -86,4 +97,16 @@ auto fbide::script::isFolder(const std::filesystem::path& path) -> bool {
 auto fbide::script::pathExists(const std::filesystem::path& path) -> bool {
     std::error_code error;
     return std::filesystem::exists(std::filesystem::symlink_status(path, error));
+}
+
+auto fbide::script::lastChange(const std::filesystem::path& path) -> std::optional<std::time_t> {
+    // The clock of `std::filesystem` can't be converted with all compilers yet.
+#ifdef _WIN32
+    struct _stat64 info {};
+    const auto result = _wstat64(path.c_str(), &info);
+#else
+    struct stat info {};
+    const auto result = stat(path.c_str(), &info);
+#endif
+    return result == 0 ? std::optional { static_cast<std::time_t>(info.st_mtime) } : std::nullopt;
 }

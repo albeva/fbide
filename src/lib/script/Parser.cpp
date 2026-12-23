@@ -28,7 +28,13 @@ auto refusal(const std::string_view word) -> std::string {
 }
 
 /// FreeBASIC blocks that scripts don't have. `End` and the same word end them.
-constexpr std::array<std::string_view, 7> kRefusedBlocks { "asm", "class", "enum", "extern", "scope", "union", "with" };
+constexpr std::array<std::string_view, 6> kRefusedBlocks { "asm", "class", "extern", "scope", "union", "with" };
+
+/// Words that can be the name of a member of an `Enum`, as in FreeBASIC.
+constexpr std::array<std::string_view, 24> kMemberWords {
+    "close", "erase", "err", "false", "get", "gosub", "input", "lbound", "line", "lock", "on", "open",
+    "option", "preserve", "print", "put", "redim", "resume", "seek", "sizeof", "true", "ubound", "unlock", "write"
+};
 
 } // namespace
 
@@ -51,6 +57,7 @@ auto Parser::blocks() -> std::span<const BlockInfo> {
         BlockInfo { .kind = BlockKind::Sub, .start = "Sub", .end = "End Sub", .token = TokenKind::End, .afterEnd = TokenKind::Sub },
         BlockInfo { .kind = BlockKind::Function, .start = "Function", .end = "End Function", .token = TokenKind::End, .afterEnd = TokenKind::Function },
         BlockInfo { .kind = BlockKind::Type, .start = "Type", .end = "End Type", .token = TokenKind::End, .afterEnd = TokenKind::Type },
+        BlockInfo { .kind = BlockKind::Enum, .start = "Enum", .end = "End Enum", .token = TokenKind::End, .afterEnd = TokenKind::Enum },
         BlockInfo { .kind = BlockKind::Namespace, .start = "Namespace", .end = "End Namespace", .token = TokenKind::End, .afterEnd = TokenKind::Namespace },
     };
     return kBlocks;
@@ -237,6 +244,7 @@ auto Parser::parse() -> Program {
     while (!at(TokenKind::EndOfFile)) {
         std::ranges::move(parseBlock(), std::back_inserter(m_program.main.body));
     }
+    m_program.main.targets = std::move(m_targets);
     return std::move(m_program);
 }
 
@@ -355,6 +363,8 @@ auto Parser::parseStatement() -> Statement::Node {
         return parseConst();
     case TokenKind::Type:
         return parseType();
+    case TokenKind::Enum:
+        return parseEnum();
     case TokenKind::If:
         return parseIf();
     case TokenKind::Select:
@@ -368,6 +378,12 @@ auto Parser::parseStatement() -> Statement::Node {
     case TokenKind::Exit:
     case TokenKind::Continue:
         return parseJump();
+    case TokenKind::Goto:
+        return parseGoto();
+    case TokenKind::On:
+        return parseOnError();
+    case TokenKind::Err:
+        return parseSetErr();
     case TokenKind::Print:
     case TokenKind::Write:
         return parsePrint();
@@ -551,6 +567,83 @@ void Parser::parseFields(TypeStatement& type) {
     }
 }
 
+auto Parser::parseEnum() -> EnumStatement {
+    const auto start = advance().position;
+    EnumStatement statement;
+    const auto isMisplaced = isInBlock() || m_isOneLine;
+    if (isMisplaced) {
+        error(ErrorCode::MisplacedStatement, start, "An Enum has to be outside of procedures and blocks");
+    }
+    const OpenBlock open { *this, BlockKind::Enum };
+    readHead([&] {
+        if (at(TokenKind::Name) && !atWord("explicit")) {
+            statement.name = expectNewName({});
+        }
+        if (atWord("explicit")) {
+            advance();
+            statement.isExplicit = true;
+        }
+    });
+    const auto before = m_diagnostics.size();
+    parseMembers(statement);
+    if (statement.members.empty() && m_diagnostics.size() == before) {
+        error(ErrorCode::SyntaxError, start, "An Enum needs at least one name");
+    }
+    if (isMisplaced) {
+        m_program.namesInBrokenLines.insert(toLower(statement.name));
+        for (const auto& member : statement.members) {
+            m_program.namesInBrokenLines.insert(toLower(member.name));
+        }
+    }
+    expectBlockEnd(BlockKind::Enum, start);
+    return statement;
+}
+
+void Parser::parseMembers(EnumStatement& statement) {
+    const auto isMember = [&] {
+        const auto next = peek(1).kind;
+        return isWord(peek()) && (next == TokenKind::EndOfLine || next == TokenKind::EndOfFile || next == TokenKind::Colon || next == TokenKind::Comma || next == TokenKind::Equal);
+    };
+    const auto parseMember = [&] {
+        constexpr std::string_view kExpected = "a name or 'End Enum'";
+        if (!at(TokenKind::Name) && !isMember()) {
+            failExpected(kExpected);
+        }
+        const auto position = peek().position;
+        const auto isMemberWord = std::ranges::find(kMemberWords, toLower(peek().text)) != kMemberWords.end();
+        auto name = isMemberWord ? advance().text : expectName(kExpected);
+        auto& member = statement.members.emplace_back(EnumStatement::Member { .position = position, .name = std::move(name) });
+        if (accept(TokenKind::Equal)) {
+            member.value = parseExpression();
+        }
+    };
+
+    bool hasUnknownLine = false;
+    while (true) {
+        while (accept(TokenKind::EndOfLine) || accept(TokenKind::Colon)) {}
+        if (at(TokenKind::EndOfFile) || findBlockEnd() == BlockKind::Enum || atProcedure() || at(TokenKind::Namespace)) {
+            return;
+        }
+        if (!isMember()) {
+            if (hasUnknownLine) {
+                skipLine(); // The unknown line could have been the end, and this one after it.
+                continue;
+            }
+            hasUnknownLine = true;
+        }
+        try {
+            do {
+                parseMember();
+            } while (accept(TokenKind::Comma) && !at(TokenKind::EndOfLine)); // A comma can be the last thing in a line.
+            if (!atStatementEnd()) {
+                failExpected("the end of the line");
+            }
+        } catch (const Abandoned&) {
+            skipLine();
+        }
+    }
+}
+
 auto Parser::parseIf() -> IfStatement {
     const auto start = peek().position;
     IfStatement statement;
@@ -558,11 +651,13 @@ auto Parser::parseIf() -> IfStatement {
 
     // The condition of `If` and `ElseIf`.
     const auto readCondition = [&] {
-        advance();
+        const auto isFirst = advance().kind == TokenKind::If;
         auto& branch = statement.branches.emplace_back();
         try {
             branch.condition = parseExpression();
-            expect(TokenKind::Then, "'Then'");
+            if (!isFirst || !at(TokenKind::Goto)) { // `If a Goto b` needs no `Then`.
+                expect(TokenKind::Then, "'Then'");
+            }
         } catch (const Abandoned&) {
             skipLine();
             // Without `Then` at the end of the line it could be an `If` on one line.
@@ -625,6 +720,10 @@ auto Parser::parseSelect() -> SelectStatement {
     m_isOneLine = false;
     readHead([&] {
         expect(TokenKind::Case, "'Case'");
+        if (accept(TokenKind::As)) {
+            expect(TokenKind::Const, "'Const'");
+            statement.isConst = true;
+        }
         statement.value = parseExpression();
     });
 
@@ -643,17 +742,20 @@ auto Parser::parseSelect() -> SelectStatement {
             continue;
         }
         auto& branch = statement.cases.emplace_back();
-        readHead([&] { branch.tests = parseCaseTests(); });
+        readHead([&] { branch.tests = parseCaseTests(statement.isConst); });
         branch.body = parseBlock();
     }
     expectBlockEnd(BlockKind::Select, start);
     return statement;
 }
 
-auto Parser::parseCaseTests() -> std::vector<SelectStatement::Test> {
+auto Parser::parseCaseTests(const bool isConst) -> std::vector<SelectStatement::Test> {
     std::vector<SelectStatement::Test> tests;
     do {
         auto& test = tests.emplace_back();
+        if (isConst && at(TokenKind::Is)) {
+            fail(ErrorCode::SyntaxError, peek().position, "'Is' can't be used in 'Select Case As Const'");
+        }
         if (accept(TokenKind::Is)) {
             const auto* binary = findBinary(peek().kind);
             if (binary == nullptr || binary->level != kNotLevel) {
@@ -765,6 +867,45 @@ auto Parser::parseJump() -> Statement::Node {
     failExpected(isContinue ? "For, While or Do" : "For, While, Do, Select, Sub or Function");
 }
 
+auto Parser::parseGoto() -> GotoStatement {
+    advance();
+    const auto position = peek().position;
+    return { .position = position, .label = expectLabel() };
+}
+
+auto Parser::parseOnError() -> OnErrorStatement {
+    const auto start = advance().position;
+    OnErrorStatement statement;
+    if (atWord("local")) {
+        advance();
+        statement.isLocal = true;
+    }
+    if (!atWord("error")) {
+        fail(ErrorCode::Unsupported, start, "Scripts have only 'On Error Goto'. Use 'Select Case' to choose by a number");
+    }
+    advance();
+    if (atWord("resume")) {
+        fail(ErrorCode::Unsupported, peek().position, "Like FreeBASIC, scripts have no 'On Error Resume Next'. Use the result, as in 'If Open(...) <> 0 Then'");
+    }
+    expect(TokenKind::Goto, "'Goto'");
+    statement.position = peek().position;
+    if (at(TokenKind::Integer) && peek().integer == 0) {
+        advance();
+    } else {
+        statement.label = expectLabel();
+    }
+    return statement;
+}
+
+auto Parser::expectLabel() -> std::string {
+    if (at(TokenKind::Integer)) {
+        fail(ErrorCode::Unsupported, peek().position, "Scripts have no line numbers. Write a name, and the same name with ':' at the start of a line");
+    }
+    auto name = expectName("the name of a label");
+    m_targets.insert(toLower(name));
+    return name;
+}
+
 auto Parser::parseReDim() -> ReDimStatement {
     advance();
     ReDimStatement statement { .isPreserve = accept(TokenKind::Preserve), .items = {} };
@@ -823,12 +964,17 @@ auto Parser::parseAssignmentOrCall() -> Statement::Node {
         return AssignStatement { .target = std::move(target), .op = assignment->op, .value = parseExpression() };
     }
     if (atStatementEnd()) {
-        const auto isLabelLike = isFirst && at(TokenKind::Colon) && m_index == start + 1;
-        return CallStatement { .call = std::move(target), .isLabelLike = isLabelLike };
+        CallStatement call { .call = std::move(target) };
+        if (isFirst && at(TokenKind::Colon) && m_index == start + 1) {
+            const auto& name = m_tokens[start].text;
+            m_program.labels.insert(toLower(name));
+            return LabelStatement { .name = name, .call = std::move(call) };
+        }
+        return call;
     }
     // `Foo (1), 2` and `Foo -1`: what follows the name are arguments.
     m_index = start;
-    return CallStatement { .call = parseCallWithoutParentheses(), .isLabelLike = false };
+    return CallStatement { .call = parseCallWithoutParentheses() };
 }
 
 auto Parser::parseProcedure() -> ProcedureStatement {
@@ -856,7 +1002,10 @@ auto Parser::parseProcedure() -> ProcedureStatement {
             fail(ErrorCode::Unsupported, peek().position, "A Function can't return an array. Fill one that is a parameter, such as 'result() As String'");
         }
     });
+    // Its jumps have nothing to do with those around it.
+    auto outer = std::exchange(m_targets, {});
     procedure->body = parseBlock();
+    procedure->targets = std::exchange(m_targets, std::move(outer));
     expectBlockEnd(kind, start);
     return { .procedure = m_program.procedures.emplace_back(std::move(procedure)).get() };
 }
@@ -1062,6 +1211,8 @@ auto Parser::parseOperand() -> ExpressionPtr {
         return parseTransfer(true);
     case TokenKind::Input:
         return parseInputFunction();
+    case TokenKind::Err:
+        return parseReference();
     case TokenKind::Seek:
     case TokenKind::TypeString:
         // Functions with the name of a statement or type.

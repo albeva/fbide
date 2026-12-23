@@ -6,6 +6,7 @@
 //
 #include "script/Generator.hpp"
 #include "script/Bytes.hpp"
+#include "script/Token.hpp"
 using namespace fbide::script;
 
 Generator::Generator(Program& program)
@@ -35,17 +36,25 @@ auto Generator::generate(const Procedure& procedure) -> CompiledProcedure {
     }
     m_code.values = procedure.signature.parameters.size() - m_code.references;
 
-    if (procedure.isFunction) {
-        emit(Opcode::PushDefault, m_position, addType(procedure.signature.result));
-        emit(Opcode::StoreLocal, m_position, m_code.values);
+    const auto setDefault = [&](const std::size_t slot) {
+        emit(Opcode::PushDefault, m_position, addType(procedure.slots[slot]));
+        emit(Opcode::StoreLocal, m_position, m_locations[slot].index);
+    };
+    const auto parameters = procedure.signature.parameters.size();
+    if (!procedure.targets.empty()) {
+        // A jump can go past the declaration of a variable.
+        for (auto slot = parameters; slot < procedure.slots.size(); slot++) {
+            setDefault(slot);
+        }
+    } else if (procedure.isFunction) {
+        setDefault(parameters);
     }
     if (m_isMain) {
         // A procedure can use these before the program gets to their `Dim`.
         for (const auto& statement : procedure.body) {
             if (const auto* dim = std::get_if<DimStatement>(&statement->node); dim != nullptr && dim->isShared) {
                 for (const auto& variable : dim->variables) {
-                    emit(Opcode::PushDefault, variable.position, addType(variable.type));
-                    emit(Opcode::StoreLocal, variable.position, variable.slot);
+                    setDefault(variable.slot);
                 }
             }
         }
@@ -58,6 +67,11 @@ auto Generator::generate(const Procedure& procedure) -> CompiledProcedure {
     } else {
         emit(Opcode::Return, m_position);
     }
+    for (const auto& [instruction, label] : m_labelUses) {
+        m_code.instructions[instruction].a = static_cast<std::uint32_t>(m_labels.at(label));
+    }
+    m_labels.clear();
+    m_labelUses.clear();
     return std::move(m_code);
 }
 
@@ -320,6 +334,29 @@ void Generator::generate(const JumpStatement& statement) {
             return;
         }
     }
+}
+
+void Generator::generate(const LabelStatement& statement) {
+    if (statement.isLabel) {
+        m_labels.emplace(toLower(statement.name), here());
+    } else {
+        generate(statement.call);
+    }
+}
+
+void Generator::generate(const GotoStatement& statement) {
+    addLabelUse(emit(Opcode::Jump, m_position), statement.label);
+}
+
+void Generator::generate(const OnErrorStatement& statement) {
+    const auto handler = emit(statement.label.empty() ? Opcode::ClearHandler : Opcode::SetHandler, m_position, 0, statement.isLocal ? 1 : 0);
+    if (!statement.label.empty()) {
+        addLabelUse(handler, statement.label);
+    }
+}
+
+void Generator::addLabelUse(const std::size_t instruction, const std::string& label) {
+    m_labelUses.emplace_back(instruction, toLower(label));
 }
 
 void Generator::generate(const ReturnStatement& statement) {

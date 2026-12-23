@@ -1,0 +1,24 @@
+' Format, as in FreeBASIC
+Dim numbers(...) As Double = {0, 5, -5, 0.5, 2.5, 1234.567, -9876543.21, 0.256, 1000000}
+Dim masks(...) As String = {"0", "#", "000", "0.00", "#.##", "#,##0.00", "0%", "0.0#E+00", "$#,##0;", "-0.0", "0 \f\i\l\es", """x""0""0"""}
+
+For i As Integer = 0 To UBound(masks)
+    Print masks(i); ":";
+    For j As Integer = 0 To UBound(numbers)
+        Print " ["; Format(numbers(j), masks(i)); "]";
+    Next
+    Print
+Next
+
+Dim days(...) As Double = {0, 1, 60, 36526.25, 46379.999, 46380.5, -1.25, 73050}
+Dim forms(...) As String = {"yyyy-mm-dd", "d.m.yy", "ddd dd mmm yyyy", "dddd, mmmm d", "hh:nn:ss", "h:mm AM/PM", "yyyymmdd\Thhnnss", "ttttt", "mm/dd hh:mm"}
+
+For i As Integer = 0 To UBound(forms)
+    Print forms(i); ":";
+    For j As Integer = 0 To UBound(days)
+        Print " ["; Format(days(j), forms(i)); "]";
+    Next
+    Print
+Next
+
+Print Format(12.5); Format(-3); Format(0.25)

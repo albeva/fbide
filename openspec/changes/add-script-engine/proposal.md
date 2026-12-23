@@ -8,7 +8,7 @@ This change adds the language and the engine that runs it. Projects don't use it
 
 ## What Changes
 
-- **A scripting language with FreeBASIC grammar.** Statically typed: a script is checked completely before its first line runs. It has `Boolean`, `Integer`, `Double`, `String`, records declared with `Type`, and arrays of all of these; variables and constants; `If`, `Select Case`, `For`, `While`, `Do`; `Sub` and `Function`; `Print`.
+- **A scripting language with FreeBASIC grammar.** Statically typed: a script is checked completely before its first line runs. It has `Boolean`, `Integer`, `Double`, `String`, records declared with `Type`, and arrays of all of these; variables and constants; `Enum`; `If`, `Select Case`, `For`, `While`, `Do`; `Sub` and `Function`; labels and `Goto`; `Print`.
 - **One compatibility rule:** what is valid in both languages means the same in both. A FreeBASIC feature that scripts don't have is refused with a message that says so. It never does something else silently.
 - **Records and dynamic arrays.** `Type` groups values, including strings, other records and arrays. Records are plain values: assigning one copies everything in it. They have no methods, no inheritance and no visibility. Every array can change its size.
 - **Namespaces as in FreeBASIC.** `Namespace` and `Using` keep the names of a longer script apart. A host puts its names into namespaces too, such as `Project.Files`, so more of them can come later without clashing with scripts.
@@ -19,6 +19,7 @@ This change adds the language and the engine that runs it. Projects don't use it
 - **A context provided by the host.** The application that runs a script decides what the script can see: functions, constants, live variables and arrays, plain (`Glob`) or in a namespace (`Project.Files`). They are typed, and checked like the script's own code. The engine knows nothing about FBIde.
 - **A standard library, provided the same way:** strings, conversion, maths, files, folders, paths and starting programs. A host can leave the parts for files and programs out.
 - **Failures stop the script.** When a script ignores the result of a file operation that failed, it stops with file, line and reason. A script that uses the result handles the failure itself.
+- **`On Error Goto` as in FreeBASIC.** A script can send all errors to a label instead, for example to remove temporary files. `On Local Error` does this for one procedure. `Err` and `Erl` tell what happened and where.
 - **`fbide script <file> [arguments]`** runs a script from the command line, and `--check` only checks it. This makes the engine usable and testable before anything in the GUI uses it.
 
 Out of scope, each for a later change:
@@ -26,10 +27,10 @@ Out of scope, each for a later change:
 - Projects: `Project.*` and `Build.*` values, commands before and after a build, a menu of tasks, asking the user whether to trust a project's scripts.
 - Archives (`Zip`, `TarGz`). They build on the context added here.
 - The editor: a file extension and document type for scripts, highlighting, completion, a debugger.
-- `Random` files, `Lock`, devices such as `Open Com` and `Open Cons`, input from the keyboard, `Err` and `On Error`.
+- `Random` files, `Lock`, devices such as `Open Com` and `Open Cons`, and input from the keyboard.
 - Automating FBIde itself, and host values with fields or methods.
 
-Not planned: classes, methods and inheritance, pointers, `#include`, the preprocessor, inline assembler, `Goto`, compatibility with the older FreeBASIC dialects.
+Not planned: classes, methods and inheritance, pointers, `#include`, the preprocessor, inline assembler, `Gosub`, `Resume`, compatibility with the older FreeBASIC dialects.
 
 Classic-FBIde parity: the classic IDE had no scripting, so this is a new feature and parity is unaffected. Legacy formats: no `.fbt`, `.fbl`, `.ini`, `.lng` or `.fbs` change.
 

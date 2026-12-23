@@ -24,6 +24,21 @@ struct Status {
     bool isFailure = code != 0; ///< False for a number such as an exit code.
 };
 
+/// An error that stops the script, or goes to its error handler. A function
+/// that needs only the message can use `std::string` instead.
+struct Raised {
+    std::string message;
+    std::int64_t number = 1; ///< For `Err`.
+    bool isFinal = false;    ///< Stops the script in any case.
+};
+
+/// What `Err`, `Erl` and `ErrorMessage` give.
+struct LastError {
+    std::int64_t number = 0;
+    std::int64_t line = 0; ///< Of the last error that went to a handler.
+    std::string message = {};
+};
+
 class Call;
 
 /// What a library keeps during a run, see `Call::state`.
@@ -62,6 +77,8 @@ public:
     /// Functions that take long have to stop soon after this is true.
     [[nodiscard]] auto isCancelled() const -> bool;
 
+    [[nodiscard]] auto lastError() -> LastError& { return m_lastError; }
+
     /// The only `T` of this run. Made when it is used for the first time.
     template<std::derived_from<RunState> T>
     [[nodiscard]] auto state() -> T& {
@@ -79,6 +96,7 @@ private:
     Print m_print;
     const std::atomic<bool>* m_cancelled;
     std::size_t m_column = 0;
+    LastError m_lastError;
     std::map<std::type_index, std::unique_ptr<RunState>> m_states;
 };
 
@@ -87,11 +105,13 @@ struct HostResult {
     enum class Kind : std::uint8_t {
         Success,
         Failure, ///< Stops the script when it ignores the result.
-        Error,   ///< Stops the script.
+        Error,   ///< Stops the script, or goes to its error handler.
+        Stop,    ///< Stops the script in any case.
     };
     Value value = {};
     std::string message = {}; ///< Reason, if it isn't a success.
     Kind kind = Kind::Success;
+    std::int64_t number = 0; ///< For `Err`.
 };
 
 struct HostFunction {
@@ -99,6 +119,7 @@ struct HostFunction {
     Signature signature;
     /// Gets one value for each parameter, and can change those by reference.
     std::function<HostResult(Call&, std::span<Value>)> invoke;
+    bool setsErr = false; ///< Changes `Err` also when it succeeds.
 };
 
 struct HostVariable {
@@ -190,15 +211,17 @@ namespace detail {
     struct Result<Status> {
         static constexpr Type type { .base = BaseType::Integer };
         static auto make(Status result) -> HostResult {
-            return { .value = result.code, .message = std::move(result.message), .kind = result.isFailure ? HostResult::Kind::Failure : HostResult::Kind::Success };
+            return { .value = result.code, .message = std::move(result.message), .kind = result.isFailure ? HostResult::Kind::Failure : HostResult::Kind::Success, .number = result.code };
         }
     };
-    template<typename T>
-    struct Result<std::expected<T, std::string>> {
+    template<typename T, typename E>
+        requires std::same_as<E, std::string> || std::same_as<E, Raised>
+    struct Result<std::expected<T, E>> {
         static constexpr Type type = Result<T>::type;
-        static auto make(std::expected<T, std::string> result) -> HostResult {
+        static auto make(std::expected<T, E> result) -> HostResult {
             if (!result.has_value()) {
-                return { .message = std::move(result.error()), .kind = HostResult::Kind::Error };
+                Raised raised { std::move(result.error()) };
+                return { .message = std::move(raised.message), .kind = raised.isFinal ? HostResult::Kind::Stop : HostResult::Kind::Error, .number = raised.number };
             }
             if constexpr (std::is_void_v<T>) {
                 return {};

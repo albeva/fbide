@@ -1,0 +1,82 @@
+' Labels, Goto and error handlers, as in FreeBASIC
+Sub Show(text As String)
+    Print text; " ";
+End Sub
+
+' Out of loops, forward and back
+Dim tries As Integer
+Again:
+tries += 1
+For i As Integer = 1 To 10
+    For j As Integer = 1 To 10
+        If i * j = 12 Then
+            Print i; j;
+            Goto Found
+        End If
+    Next
+Next
+Found: Print " found"
+If tries < 3 Then Goto Again
+Print tries
+
+' In a function
+Function FirstPower(limit As Integer) As Integer
+    Dim result As Integer = 1
+More:
+    If result >= limit Then Goto Done
+    result *= 2
+    Goto more
+Done:
+    Return result
+End Function
+Print FirstPower(100); FirstPower(1); FirstPower(1025)
+
+' A label at the end of a block
+For i As Integer = 1 To 4
+    If i = 2 Then Goto Skip
+    Show Str(i)
+Skip:
+Next
+Print
+
+' Handlers
+Dim steps As Integer
+Dim number As Integer
+On Error Goto Failed
+Error 5
+Print "not here"
+Back:
+Error 20
+Print "not here"
+Last:
+On Error Goto 0
+Print "steps"; steps
+Print Err
+
+' Err after statements
+Err = 7
+number = Err
+Print number;
+Print Err
+
+' A handler in a procedure
+Sub Careful(code As Integer)
+    On Local Error Goto Problem
+    If code > 0 Then Error code
+    Print "no problem"
+    Exit Sub
+Problem:
+    Var problem = Err
+    Print "problem"; problem
+End Sub
+Careful 0
+Careful 3
+Careful 44
+End
+
+Failed:
+number = Err
+steps += 1
+Print "error"; number
+If steps = 1 Then Goto Back
+Goto Last

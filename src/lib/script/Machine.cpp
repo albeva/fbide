@@ -17,6 +17,21 @@ namespace {
 /// should end soon.
 constexpr std::size_t kMaxCalls = 10'000;
 
+/// FreeBASIC's number for an error, as `Err` gives it.
+auto numberOf(const ErrorCode code) -> std::int64_t {
+    switch (code) {
+    case ErrorCode::OutOfMemory:
+    case ErrorCode::TooManyCalls:
+        return 4;
+    case ErrorCode::IndexOutOfBounds:
+        return 6;
+    case ErrorCode::DivisionByZero:
+        return 11;
+    default:
+        return 1; // Illegal function call
+    }
+}
+
 /// Doesn't fail, not even when the current folder of the process is gone.
 auto startFolder(const std::filesystem::path& folder) -> std::filesystem::path {
     std::error_code error;
@@ -31,26 +46,61 @@ Machine::Machine(const Bytecode& bytecode, const RunOptions& options)
 
 auto Machine::run() -> RunResult {
     try {
-        enter(m_bytecode.procedures.front());
-        const auto exitCode = execute();
-        if (auto status = m_call.finish(); status.isFailure) {
-            fail(ErrorCode::IgnoredFailure, std::move(status.message));
+        int exitCode = 0;
+        auto failure = failureOf([&] {
+            enter(m_bytecode.procedures.front());
+            exitCode = execute();
+        });
+        while (failure && handle(*failure)) {
+            failure = failureOf([&] { exitCode = execute(); });
         }
-        checkCancelled();
-        return { .exitCode = exitCode };
+        if (!failure) {
+            failure = failureOf([&] {
+                if (auto status = m_call.finish(); status.isFailure) {
+                    fail(ErrorCode::IgnoredFailure, std::move(status.message));
+                }
+                checkCancelled();
+            });
+        }
+        return failure ? failed(*std::move(failure)) : RunResult { .exitCode = exitCode };
     } catch (const Cancelled&) {
         return { .exitCode = EXIT_FAILURE, .isCancelled = true };
-    } catch (Failure& failure) {
-        return failed(failure.code, std::move(failure.message));
-    } catch (const std::bad_alloc&) {
-        return failed(ErrorCode::OutOfMemory, "Not enough memory");
-    } catch (const std::exception& exception) {
-        return failed(ErrorCode::HostError, exception.what());
     }
 }
 
 void Machine::fail(const ErrorCode code, std::string message) {
-    throw Failure { .code = code, .message = std::move(message) };
+    throw Failure { .code = code, .message = std::move(message), .number = numberOf(code) };
+}
+
+template<typename Action>
+auto Machine::failureOf(const Action& action) -> std::optional<Failure> {
+    const auto make = [](const ErrorCode code, std::string message) { return Failure { .code = code, .message = std::move(message), .number = numberOf(code) }; };
+    try {
+        action();
+        return std::nullopt;
+    } catch (Failure& failure) {
+        return std::move(failure);
+    } catch (const std::bad_alloc&) {
+        return make(ErrorCode::OutOfMemory, "Not enough memory");
+    } catch (const std::exception& exception) {
+        return make(ErrorCode::HostError, exception.what());
+    }
+}
+
+auto Machine::handle(Failure& failure) -> bool {
+    if (!m_handler || failure.isFinal) {
+        return false;
+    }
+    checkCancelled(); // The handler can fail again and again.
+    m_call.lastError() = { .number = failure.number, .line = m_frames.back().position().line, .message = std::move(failure.message) };
+
+    m_frames.resize(m_handler->frame + 1);
+    assert(m_savedHandlers.empty() || m_savedHandlers.back().frame < m_frames.size()); // The end of each procedure gives back an older handler.
+    auto& frame = m_frames.back();
+    m_values.resize(frame.values + frame.procedure->slots);
+    removeReferences(m_references.size() - frame.references - frame.procedure->references);
+    frame.next = m_handler->target;
+    return true;
 }
 
 template<typename T>
@@ -61,10 +111,10 @@ auto Machine::orFail(std::expected<T, ErrorCode>&& result) -> T {
     return *std::move(result);
 }
 
-auto Machine::failed(const ErrorCode code, std::string message) const -> RunResult {
-    Diagnostic error { .code = code, .position = {}, .message = std::move(message) };
+auto Machine::failed(Failure failure) const -> RunResult {
+    Diagnostic error { .code = failure.code, .position = {}, .message = std::move(failure.message) };
     for (const auto& frame : m_frames | std::views::reverse) {
-        error.calls.push_back({ .procedure = frame.procedure->name, .position = frame.procedure->positions[std::max<std::size_t>(frame.next, 1) - 1] });
+        error.calls.push_back({ .procedure = frame.procedure->name, .position = frame.position() });
     }
     if (!error.calls.empty()) {
         error.position = error.calls.front().position;
@@ -157,11 +207,13 @@ auto Machine::execute() -> int {
             if (const auto result = array.change<Array>().resize(lower, upper, true); !result) {
                 fail(ErrorCode::InvalidBounds, result.error());
             }
+            m_call.lastError().number = 0;
             break;
         }
         case Opcode::EraseReference: {
             auto& array = takeTarget();
             array = Value::defaultOf(array.type());
+            m_call.lastError().number = 0;
             break;
         }
         case Opcode::BoundOfReference: {
@@ -240,6 +292,12 @@ auto Machine::execute() -> int {
             assert(m_frames.size() > 1 || isStatementEnd());
             return exitCodeOf(code);
         }
+        case Opcode::SetHandler:
+            setHandler(Handler { .frame = m_frames.size() - 1, .target = a }, instruction.b != 0);
+            break;
+        case Opcode::ClearHandler:
+            setHandler(std::nullopt, instruction.b != 0);
+            break;
 
         case Opcode::CallHost:
             callHost(*m_bytecode.functions[a], instruction.b != 0);
@@ -252,19 +310,19 @@ auto Machine::execute() -> int {
             break;
 
         case Opcode::PrintValue:
-            m_call.print(pop().toPrintText());
+            print(pop().toPrintText());
             break;
         case Opcode::PrintColumn:
-            m_call.print(spacesAt(m_call.column()));
+            print(spacesAt(m_call.column()));
             break;
         case Opcode::PrintLine:
-            m_call.print("\n");
+            print("\n");
             break;
         case Opcode::WriteValue:
-            m_call.print(pop().toWriteText());
+            print(pop().toWriteText());
             break;
         case Opcode::WriteComma:
-            m_call.print(",");
+            print(",");
             break;
         }
     }
@@ -282,6 +340,7 @@ void Machine::enter(const CompiledProcedure& procedure) {
 
 void Machine::leave() {
     assert(isStatementEnd());
+    restoreHandler();
     const auto frame = m_frames.back();
     auto result = frame.procedure->isFunction ? std::move(m_values[frame.values + frame.procedure->values]) : Value {};
     m_values.resize(frame.values);
@@ -303,8 +362,14 @@ void Machine::callHost(const HostFunction& function, const bool ignoresResult) {
     const auto arguments = std::span { m_values }.subspan(first);
     auto result = function.invoke(m_call, arguments);
     checkCancelled();
-    if (result.kind == HostResult::Kind::Error) {
-        fail(ErrorCode::HostError, std::move(result.message));
+    if (function.setsErr) {
+        m_call.lastError().number = result.number;
+    }
+    if (result.kind != HostResult::Kind::Success && result.message.empty()) {
+        result.message = function.name + " failed with the status " + std::to_string(result.number);
+    }
+    if (result.kind == HostResult::Kind::Error || result.kind == HostResult::Kind::Stop) {
+        throw Failure { .code = ErrorCode::HostError, .message = std::move(result.message), .number = result.number, .isFinal = result.kind == HostResult::Kind::Stop };
     }
 
     const auto count = static_cast<std::size_t>(std::ranges::count_if(parameters, &Parameter::isByRef));
@@ -320,9 +385,45 @@ void Machine::callHost(const HostFunction& function, const bool ignoresResult) {
 
     if (!ignoresResult) {
         push(std::move(result.value));
+        if (result.kind == HostResult::Kind::Failure) {
+            m_call.lastError().message = std::move(result.message);
+        }
     } else if (result.kind == HostResult::Kind::Failure) {
-        fail(ErrorCode::IgnoredFailure, result.message.empty() ? function.name + " failed with the status " + result.value.toText() : std::move(result.message));
+        throw Failure { .code = ErrorCode::IgnoredFailure, .message = std::move(result.message), .number = result.number };
     }
+}
+
+void Machine::setHandler(const std::optional<Handler> handler, const bool isLocal) {
+    const auto frame = m_frames.size() - 1;
+    if (frame > 0) { // Nothing is left to give back at the end of the main program.
+        if (m_savedHandlers.empty() || m_savedHandlers.back().frame != frame) {
+            m_savedHandlers.push_back({ .frame = frame, .before = m_handler });
+        }
+        if (auto& saved = m_savedHandlers.back(); isLocal && !saved.local) {
+            saved.local = m_handler;
+        }
+    }
+    m_handler = handler;
+}
+
+void Machine::restoreHandler() {
+    const auto frame = m_frames.size() - 1;
+    if (m_savedHandlers.empty() || m_savedHandlers.back().frame != frame) {
+        return;
+    }
+    const auto saved = m_savedHandlers.back();
+    m_savedHandlers.pop_back();
+    if (saved.local) {
+        m_handler = *saved.local;
+    }
+    if (m_handler && m_handler->frame == frame) {
+        m_handler = saved.before; // Never one of a procedure that has ended.
+    }
+}
+
+void Machine::print(const std::string_view text) {
+    m_call.print(text);
+    m_call.lastError().number = 0;
 }
 
 void Machine::jump(const std::size_t target) {

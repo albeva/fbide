@@ -454,7 +454,7 @@ TEST(ScriptParserTests, ContinuesAfterErrors) {
 }
 
 TEST(ScriptParserTests, RemembersNamesInBrokenLines) {
-    const auto parsed = parse("Dim count As Long\nEnum Colors\nRed\nEnd Enum");
+    const auto parsed = parse("Dim count As Long\nUnion Colors\nRed As Integer\nEnd Union");
     EXPECT_EQ(parsed.errors.size(), 2U);
     EXPECT_TRUE(parsed.program.namesInBrokenLines.contains("count"));
     EXPECT_TRUE(parsed.program.namesInBrokenLines.contains("red"));

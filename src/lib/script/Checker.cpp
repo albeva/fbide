@@ -43,7 +43,26 @@ auto countText(const std::size_t count) -> std::string {
 auto isDeclaration(const Statement& statement) -> bool {
     const auto& node = statement.node;
     return std::holds_alternative<DimStatement>(node) || std::holds_alternative<ConstStatement>(node) || std::holds_alternative<TypeStatement>(node)
-        || std::holds_alternative<ProcedureStatement>(node) || std::holds_alternative<NamespaceStatement>(node) || std::holds_alternative<UsingStatement>(node);
+        || std::holds_alternative<EnumStatement>(node) || std::holds_alternative<ProcedureStatement>(node) || std::holds_alternative<NamespaceStatement>(node) || std::holds_alternative<UsingStatement>(node);
+}
+
+/// Whether the declaration of such a variable does more than to set a number.
+auto needsDeclaration(const Type& type) -> bool {
+    if (type.isArray || type.base == BaseType::String) {
+        return true;
+    }
+    return type.record != nullptr && std::ranges::any_of(type.record->fields, [](const Field& field) {
+        return field.type.isArray ? field.upper < field.lower || needsDeclaration(field.type.element()) : needsDeclaration(field.type);
+    });
+}
+
+/// Whether a name stands for procedures.
+auto isCallable(const Names::Meaning& meaning) -> bool {
+    if (const auto* symbol = std::get_if<const Names::Symbol*>(&meaning)) {
+        return std::holds_alternative<const Procedure*>(**symbol);
+    }
+    const auto* entry = std::get_if<const Environment::Entry*>(&meaning);
+    return entry != nullptr && std::holds_alternative<std::vector<HostFunction>>(**entry);
 }
 
 auto hasArguments(const Expression& expression) -> bool {
@@ -83,13 +102,17 @@ Checker::Checker(Program& program, const Environment& environment, std::vector<D
 void Checker::check() {
     auto& body = m_program.main.body;
     declareNamespaces(body);
-    forEach<ConstStatement>(body, [&](auto& statement, const Position /* position */) { declareConstants(statement); });
+    forEach(body, Visitor {
+                      [&](ConstStatement& statement, const Position /* position */) { declareConstants(statement); },
+                      [&](EnumStatement& statement, const Position position) { declareEnum(statement, position); },
+                  });
     m_names.forgetUsed();
-    forEach<TypeStatement>(body, [&](auto& statement, const Position position) { declareType(statement, position); });
+    forEach(body, [&](TypeStatement& statement, const Position position) { declareType(statement, position); });
     m_names.forgetUsed();
-    forEach<ProcedureStatement>(body, [&](auto& statement, const Position /* position */) { declareProcedure(*statement.procedure); });
+    forEach(body, [&](ProcedureStatement& statement, const Position /* position */) { declareProcedure(*statement.procedure); });
     m_names.forgetUsed();
     checkStatements(body);
+    checkGotos();
 }
 
 void Checker::error(const ErrorCode code, const Position position, std::string message) {
@@ -109,7 +132,7 @@ void Checker::unknownName(const std::string_view path, const Position position, 
 
 auto Checker::isFound(const Names::Meaning& meaning, const std::string& name, const Position position, std::string message) -> bool {
     if (const auto* ambiguity = std::get_if<Names::Ambiguity>(&meaning)) {
-        error(ErrorCode::AmbiguousName, position, quote(name) + " can be " + quote(ambiguity->first) + " or " + quote(ambiguity->second) + ", write it with its namespace");
+        error(ErrorCode::AmbiguousName, position, quote(name) + " can be " + quote(ambiguity->first) + " or " + quote(ambiguity->second) + ", write one of these");
         return false;
     }
     if (std::holds_alternative<std::monostate>(meaning)) {
@@ -132,14 +155,20 @@ void Checker::declareNamespaces(const Block& block) {
     }
 }
 
-template<typename Node, typename Visit>
+template<typename Visit>
 void Checker::forEach(Block& block, const Visit& visit) {
     for (const auto& statement : block) {
-        if (auto* node = std::get_if<Node>(&statement->node)) {
-            visit(*node, statement->position);
-        } else if (auto* space = std::get_if<NamespaceStatement>(&statement->node)) {
+        std::visit(
+            [&](auto& node) {
+                if constexpr (std::invocable<const Visit&, decltype(node), Position>) {
+                    visit(node, statement->position);
+                }
+            },
+            statement->node
+        );
+        if (auto* space = std::get_if<NamespaceStatement>(&statement->node)) {
             const Names::OpenNamespace open { m_names, space->path };
-            forEach<Node>(space->body, visit);
+            forEach(space->body, visit);
         } else if (const auto* names = std::get_if<UsingStatement>(&statement->node)) {
             for (const auto& item : names->items) {
                 // `check` reports unknown ones.
@@ -164,6 +193,29 @@ void Checker::declareConstants(ConstStatement& statement) {
         } else {
             m_program.namesInBrokenLines.insert(toLower(constant.name));
         }
+    }
+}
+
+void Checker::declareEnum(EnumStatement& statement, const Position position) {
+    if (!statement.name.empty() && !m_names.declareEnum(statement.name, statement.isExplicit)) {
+        error(ErrorCode::DuplicateName, position, "The name " + quote(statement.name) + " is already used");
+        for (const auto& member : statement.members) {
+            m_program.namesInBrokenLines.insert(toLower(member.name));
+        }
+        return;
+    }
+    const Names::OpenNamespace open { m_names, statement.name };
+    std::int64_t number = 0;
+    for (auto& member : statement.members) {
+        if (member.value != nullptr) {
+            const auto where = "The value of " + quote(member.name);
+            checkAs(member.value, kInteger, where);
+            if (const auto value = constantOf(member.value, where); value && value->is<std::int64_t>()) {
+                number = value->as<std::int64_t>();
+            }
+        }
+        declare(member.name, Value { number }, member.position);
+        number = apply(BinaryOperator::Add, number, 1).value_or(0);
     }
 }
 
@@ -228,7 +280,7 @@ void Checker::declareType(TypeStatement& statement, const Position position) {
         error(ErrorCode::NestedTooDeeply, position, "Too many types in each other");
         type.depth = 1;
     }
-    if (!m_names.declareType(statement.name, &type)) {
+    if (!m_names.declareType(statement.name, { .base = BaseType::Record, .isArray = false, .record = &type })) {
         error(ErrorCode::DuplicateName, position, "The name " + quote(statement.name) + " is already used");
     }
 }
@@ -267,6 +319,7 @@ void Checker::declareProcedure(Procedure& procedure) {
 void Checker::checkProcedure(Procedure& procedure) {
     const ValueRestorer restore { m_procedure };
     m_procedure = &procedure;
+    auto outer = std::exchange(m_gotos, {});
     const Names::OpenScope scope { m_names, true };
     for (std::size_t index = 0; index < procedure.parameters.size(); index++) {
         const auto& declaration = procedure.parameters[index];
@@ -276,6 +329,8 @@ void Checker::checkProcedure(Procedure& procedure) {
         std::ignore = addSlot(procedure.signature.result);
     }
     checkStatements(procedure.body);
+    checkGotos();
+    m_gotos = std::move(outer);
 }
 
 // ---------------------------------------------------------------------------
@@ -291,6 +346,9 @@ void Checker::declare(const std::string& name, Names::Symbol symbol, const Posit
 auto Checker::declareVariable(const std::string& name, const Type& type, const Position position, const bool isShared) -> std::size_t {
     const auto slot = addSlot(type);
     declare(name, Names::Variable { .type = type, .slot = slot, .isShared = isShared }, position);
+    if (!isShared) {
+        addBarrier(name, type);
+    }
     return slot;
 }
 
@@ -304,8 +362,8 @@ auto Checker::resolve(const TypeName& name) -> Type {
         return { .base = name.base };
     }
     const auto meaning = m_names.findType(name.record);
-    if (const auto* type = std::get_if<const RecordType*>(&meaning)) {
-        return { .base = BaseType::Record, .isArray = false, .record = *type };
+    if (const auto* type = std::get_if<Type>(&meaning)) {
+        return *type;
     }
     std::ignore = isFound(meaning, name.record, name.position, "Unknown type " + quote(name.record));
     return {};
@@ -325,6 +383,7 @@ void Checker::checkStatements(Block& block) {
 
 void Checker::checkBlock(Block& block) {
     const Names::OpenScope scope { m_names };
+    const ValueRestorer restore { m_gotos.barrier };
     checkStatements(block);
 }
 
@@ -400,6 +459,8 @@ void Checker::check(ConstStatement& statement) {
 
 void Checker::check(TypeStatement& /* statement */) {}
 
+void Checker::check(EnumStatement& /* statement */) {}
+
 void Checker::check(AssignStatement& statement) {
     if (const auto path = pathOf(*statement.target)) {
         const auto meaning = m_names.find(*path);
@@ -456,13 +517,6 @@ void Checker::check(AssignStatement& statement) {
 }
 
 void Checker::check(CallStatement& statement) {
-    if (statement.isLabelLike) {
-        const auto& name = statement.call->as<NameExpression>()->name;
-        if (std::holds_alternative<std::monostate>(m_names.find(name))) {
-            unknownName(name, statement.call->position, "Unknown name " + quote(name) + ". Scripts have no labels");
-            return;
-        }
-    }
     const auto text = nameOf(*statement.call);
     if (!check(statement.call).isValid()) {
         return;
@@ -485,6 +539,16 @@ void Checker::check(SelectStatement& statement) {
     if (type.isValid() && !type.isSimple()) {
         error(ErrorCode::TypeMismatch, statement.value->position, "'Select Case' can't compare " + type.name());
         type = {};
+    }
+    if (statement.isConst) {
+        if (type.base == BaseType::Double || type.base == BaseType::String) {
+            error(ErrorCode::TypeMismatch, statement.value->position, "'Select Case As Const' needs an Integer, not " + type.name());
+            type = {};
+        } else if (type.isValid()) {
+            convertTo(statement.value, BaseType::Integer);
+            type = kInteger;
+        }
+        checkConstantCases(statement);
     }
     statement.slot = addSlot(type);
 
@@ -516,9 +580,45 @@ void Checker::check(SelectStatement& statement) {
     m_targets.pop_back();
 }
 
+void Checker::checkConstantCases(SelectStatement& statement) {
+    // First and last values of the cases so far. They never overlap.
+    std::map<std::int64_t, std::int64_t> ranges;
+    // Nullopt after an error. The value is then left out.
+    const auto read = [&](ExpressionPtr& value) -> std::optional<std::int64_t> {
+        constexpr std::string_view kWhere = "A value of 'Select Case As Const'";
+        checkAs(value, kInteger, kWhere);
+        const auto constant = constantOf(value, kWhere);
+        return constant && constant->is<std::int64_t>() ? std::optional { constant->as<std::int64_t>() } : std::nullopt;
+    };
+    for (auto& branch : statement.cases) {
+        for (auto& test : branch.tests) {
+            if (test.value == nullptr) {
+                continue;
+            }
+            const auto position = test.value->position;
+            const auto first = read(test.value);
+            const auto last = test.upper == nullptr ? first : read(test.upper);
+            if (!first || !last) {
+                test.value = nullptr;
+                continue;
+            }
+            const auto text = std::to_string(*first) + (test.upper == nullptr ? "" : " To " + std::to_string(*last));
+            const auto next = ranges.upper_bound(*last);
+            if (*first > *last) {
+                error(ErrorCode::WrongUse, position, "There are no values in " + quote(text));
+            } else if (next != ranges.begin() && std::prev(next)->second >= *first) {
+                error(ErrorCode::DuplicateName, position, quote(text) + " is already in another 'Case'");
+            } else {
+                ranges.emplace(*first, *last);
+            }
+        }
+    }
+}
+
 void Checker::check(ForStatement& statement) {
     Type type;
     const Names::OpenScope scope { m_names };
+    const ValueRestorer restore { m_gotos.barrier };
     std::optional<VariableExpression> variable;
     if (statement.typeName) {
         type = resolve(*statement.typeName);
@@ -553,6 +653,7 @@ void Checker::check(ForStatement& statement) {
     if (variable) {
         statement.variable = std::make_unique<Expression>(statement.position, *variable, type);
     }
+    addBarrier({}, {});
     checkLoopBody(statement.body, JumpTarget::For);
 }
 
@@ -579,6 +680,67 @@ void Checker::check(JumpStatement& statement) {
     constexpr std::array<std::string_view, 4> kTargets { "For", "While", "Do", "Select" };
     const std::string target { kTargets[static_cast<std::size_t>(statement.target)] };
     error(ErrorCode::MisplacedStatement, m_position, quote((statement.isContinue ? "Continue " : "Exit ") + target) + " is outside of a " + quote(target));
+}
+
+void Checker::check(LabelStatement& statement) {
+    auto key = toLower(statement.name);
+    statement.isLabel = m_procedure->targets.contains(key) || !isCallable(m_names.find(statement.name));
+    if (!statement.isLabel) {
+        check(statement.call);
+    } else if (!m_gotos.labels.try_emplace(std::move(key), m_gotos.barrier).second) {
+        error(ErrorCode::DuplicateName, m_position, "There is another label " + quote(statement.name) + " in this procedure");
+    }
+}
+
+void Checker::check(GotoStatement& statement) {
+    m_gotos.gotos.push_back({ .position = statement.position, .label = statement.label, .barrier = m_gotos.barrier, .isHandler = false });
+}
+
+void Checker::check(OnErrorStatement& statement) {
+    if (statement.isLocal && m_procedure == &m_program.main) {
+        error(ErrorCode::MisplacedStatement, m_position, "'On Local Error' is outside of a procedure, leave out 'Local'");
+    }
+    if (!statement.label.empty()) {
+        m_gotos.gotos.push_back({ .position = statement.position, .label = statement.label, .barrier = m_gotos.barrier, .isHandler = true });
+    }
+}
+
+void Checker::addBarrier(const std::string& name, const Type& type) {
+    if (!m_procedure->targets.empty()) {
+        m_gotos.barriers.push_back({ .outer = m_gotos.barrier, .name = name, .type = type });
+        m_gotos.barrier = m_gotos.barriers.size() - 1;
+    }
+}
+
+void Checker::checkGotos() {
+    for (const auto& jump : m_gotos.gotos) {
+        const auto key = toLower(jump.label);
+        const auto it = m_gotos.labels.find(key);
+        if (it == m_gotos.labels.end()) {
+            unknownName(jump.label, jump.position, m_program.labels.contains(key) ? "The label " + quote(jump.label) + " is in another procedure. A jump has to stay in its own" : "Unknown label " + quote(jump.label));
+            continue;
+        }
+        // What is around or before the label, but not the jump. An outer barrier
+        // has a smaller number, so this ends where both have the same.
+        auto from = jump.barrier;
+        auto to = it->second;
+        while (to != from) {
+            if (from > to) {
+                from = m_gotos.barriers[from].outer;
+                continue;
+            }
+            const auto& barrier = m_gotos.barriers[to];
+            to = barrier.outer;
+            if (barrier.name.empty()) {
+                error(ErrorCode::WrongUse, jump.position, "The label " + quote(jump.label) + " is in a 'For', where only a jump from inside of it can go");
+                break;
+            }
+            if (!jump.isHandler && needsDeclaration(barrier.type)) {
+                error(ErrorCode::WrongUse, jump.position, "The jump to " + quote(jump.label) + " skips the declaration of " + quote(barrier.name) + ". Move it above the 'Goto'");
+                break;
+            }
+        }
+    }
 }
 
 void Checker::check(ReturnStatement& statement) {
@@ -686,6 +848,9 @@ void Checker::check(UsingStatement& statement) {
     for (const auto& item : statement.items) {
         const auto meaning = m_names.find(item.path);
         if (const auto* used = std::get_if<Names::Namespace>(&meaning)) {
+            if (m_names.isEnum(*used)) {
+                error(ErrorCode::WrongUse, item.position, quote(item.path) + " is an Enum, not a namespace");
+            }
             m_names.use(*used);
         } else if (isFound(meaning, item.path, item.position, "Unknown namespace " + quote(item.path))) {
             error(ErrorCode::WrongUse, item.position, quote(item.path) + " isn't a namespace");
@@ -942,7 +1107,9 @@ auto Checker::checkName(Expression& expression, const std::string& name, const N
     checkAll(arguments);
     const auto unknown = m_names.isHidden(name) ? quote(name) + " belongs to the main program. Declare it with 'Dim Shared' to use it in a procedure" : "Unknown name " + quote(name);
     if (isFound(meaning, name, expression.position, unknown)) {
-        error(ErrorCode::WrongUse, expression.position, quote(name) + " is a namespace. Write a name in it, as in " + quote(name + ".Name"));
+        const auto* space = std::get_if<Names::Namespace>(&meaning);
+        const std::string_view kind = space != nullptr && m_names.isEnum(*space) ? "an Enum" : "a namespace";
+        error(ErrorCode::WrongUse, expression.position, quote(name) + " is " + std::string { kind } + ". Write a name in it, as in " + quote(name + ".Name"));
     }
     return {};
 }

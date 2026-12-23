@@ -32,6 +32,28 @@ The core part SHALL provide `Len`, `Left`, `Right`, `Mid`, `InStr`, `InStrRev`, 
 - **WHEN** a script runs `Print Val("12abc"); Val("abc"); Val("&HFF")`
 - **THEN** it prints ` 12 0 255`
 
+### Requirement: Date and time as a number
+The core part SHALL provide `Now` and `Format`, and the file part `FileDateTime`, with FreeBASIC's date serials: a `Double` that counts days from 1899-12-30, with the time as a fraction, in local time. `FileDateTime(path)` is the time of the last change of a file, or 0 when there is none.
+
+#### Scenario: Name with the date
+- **WHEN** a script runs `Print Format(46379.75, "yyyy-mm-dd hh:nn:ss")`
+- **THEN** it prints `2026-12-23 18:00:00`
+
+#### Scenario: Newer file
+- **WHEN** a script runs `If FileDateTime("a.txt") > FileDateTime("b.txt") Then Print "newer"` and `a.txt` was changed a minute after `b.txt`
+- **THEN** it prints `newer`
+
+### Requirement: Format
+`Format(number, mask)` SHALL give a number or a date serial as text, with the masks of FreeBASIC: `0`, `#`, `.`, `,`, `%`, `E+`, `E-`, `+` and `-` for numbers, `d`, `m`, `y`, `h`, `n`, `s`, `t` and `AM/PM` in their different lengths for dates, and `\` or quotes for text. Without a mask it gives all digits. The result doesn't depend on the settings of the system. A mask that can't be read is an error. A half is rounded towards zero, as in FreeBASIC.
+
+#### Scenario: Numbers
+- **WHEN** a script runs `Print Format(1234567.891, "#,##0.00"); "|"; Format(5, "000"); "|"; Format(0.256, "0.0%")`
+- **THEN** it prints `1,234,567.89|005|25.6%`
+
+#### Scenario: Wrong mask
+- **WHEN** a script runs `Print Format(5, "0 bytes")`, where the `e` isn't part of an exponent
+- **THEN** it stops with an error that suggests quotes around the text
+
 ### Requirement: Environment variables and waiting
 The core part SHALL provide `Environ`, `SetEnviron` and `Sleep`. `SetEnviron` changes the variables of this run and of the programs it starts, and never those of the application. `Sleep` needs a time in milliseconds, and ends early when the host cancels the script.
 
@@ -57,8 +79,26 @@ The core part SHALL provide `Replace(text, find, with)`, `Split(text, separator,
 - **WHEN** a script runs `If OsName = "windows" Then Print "exe"` on Windows
 - **THEN** it prints `exe`
 
+### Requirement: Errors in numbers and words
+The core part SHALL provide `Err`, the number of the last error, with FreeBASIC's numbers, such as 2 for a file that doesn't exist, 6 for an index outside the bounds, and 11 for a division by zero. What sets it in FreeBASIC sets it here too, to 0 after a success. So a handler has to read it before it prints. `Err = n` changes it. `Erl` is the line of the last error that went to a handler, and `ErrorMessage` the reason of the last failure or error as text.
+
+#### Scenario: In a handler
+- **WHEN** an error handler runs `Var number = Err`, and then `Print number; Erl; " "; ErrorMessage()` after `Open "missing.txt" For Input As #1` failed in line 3
+- **THEN** it prints ` 2 3` and a text that names the file
+
+#### Scenario: Reset by a success
+- **WHEN** a script runs `Err = 5 : Print Err; Err`
+- **THEN** it prints ` 5 0`, because `Print` sets it after each value
+
+### Requirement: Causing an error
+`Error n` SHALL cause the error with that number, which goes to the handler, or stops the script when there is none.
+
+#### Scenario: Own error
+- **WHEN** a script runs `Error 5` without a handler
+- **THEN** it stops with a message that has the number 5 and `illegal resume`
+
 ### Requirement: Stopping with a message
-`Fail(message)` SHALL stop the script as an error with that message and the position of the call.
+`Fail(message)` SHALL stop the script as an error with that message and the position of the call. An error handler of the script doesn't get it.
 
 #### Scenario: Own check
 - **WHEN** a script runs `Fail "no assets found"` in line 4

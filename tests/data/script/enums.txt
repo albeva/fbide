@@ -1,0 +1,87 @@
+' Enumerations and Select Case, as in FreeBASIC
+Enum Color
+    Red
+    Green
+    Blue = 10
+    White
+    Dark = Blue * 2 + 1, Darker
+End Enum
+
+Enum Level Explicit
+    Low = -1
+    None
+    High
+End Enum
+
+Enum
+    kSmall = 3
+    kLarge
+End Enum
+
+Print Red; Green; Blue; White; Dark; Darker
+Print Color.Green; Level.Low; Level.None; Level.High; kSmall; kLarge
+
+Namespace Build
+    Enum Mode
+        Debug
+        Release
+    End Enum
+    Function Name_(value As Mode) As String
+        Select Case value
+        Case Debug
+            Return "debug"
+        Case Mode.Release
+            Return "release"
+        Case Else
+            Return "mode " & value
+        End Select
+    End Function
+End Namespace
+
+Dim mode As Build.Mode = Build.Release
+Print Build.Name_(mode); " "; Build.Name_(Build.Mode.Debug); " "; Build.Name_(7)
+
+Type Item
+    title As String
+    color As Color
+End Type
+Dim items(2) As Item
+items(0).title = "sky" : items(0).color = Blue
+items(1).title = "grass" : items(1).color = Green
+items(2).title = "night" : items(2).color = Darker
+
+For i As Integer = 0 To 2
+    Print items(i).title; ":";
+    Select Case As Const items(i).color
+    Case Red, Green
+        Print " simple"
+    Case Blue To White
+        Print " bluish"
+    Case Else
+        Print items(i).color
+    End Select
+Next
+
+' Texts, constants and expressions
+Const kFirst = "alpha"
+Dim word As String
+For i As Integer = 1 To 5
+    word = Mid("alphabeta gammadeltaomega", i * 5 - 4, 5)
+    Select Case Trim(word)
+    Case kFirst
+        Print "first";
+    Case "beta", "gam" & "ma"
+        Print " second or third";
+    Case Is > "n"
+        Print " late";
+    Case "c" To "e"
+        Print " c to e";
+    End Select
+Next
+Print
+
+Dim flags As Integer = 1 Shl Level.High Or kLarge
+Print flags; flags And kLarge; (Color.Blue > Red)
+Var guess = Blue
+guess += 1
+Print guess = White; guess

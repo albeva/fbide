@@ -78,4 +78,5 @@ void fbide::script::addProcessLibrary(Environment& environment) {
     environment.function("Exec", { "program", "arguments" }, &execute);
     environment.function("Chain", { "program" }, [](Call& call, const std::string& program) { return execute(call, program, ""); });
     environment.statement("Open Pipe", { "command", "mode", "number" }, &openPipe);
+    environment.setErrAfter({ "Open Pipe" });
 }

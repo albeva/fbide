@@ -117,6 +117,7 @@ The types come from the C++ function, so they can't differ from it:
 | `void` | `Sub` |
 | `Status` | `Integer`, the code. A failure stops the script when it ignores the result |
 | `std::expected<T, std::string>` | `T`. An error stops the script with that message |
+| `std::expected<T, Raised>` | the same with a number for `Err`, or with `isFinal`, which no error handler gets |
 
 Take texts that don't change as `const std::string&`, which doesn't copy
 them. Arrays are always copied.
@@ -125,6 +126,14 @@ A function can take a `Call&` before the other parameters, to resolve paths
 against the folder of the script, print, or see that the script was
 cancelled. Several functions can have the same name when their parameters
 differ. A wrong registration throws `std::invalid_argument`.
+
+`Err` in a script is the number of the last failure. Functions that return a
+`Status` set it, also to 0. Name others that should do so in
+`Environment::setErrAfter`, or set `Call::lastError` in the function.
+
+A script can have an error handler (`On Error Goto`), so a function that fails
+doesn't always end the run. Leave everything in a state in which the script
+can go on.
 
 `Call::state<T>()` gives an object that belongs to the run, for what
 functions have to remember. It is made when it is first used, and
@@ -200,6 +209,13 @@ A procedure is a list of fixed-size instructions for a stack of values and
 a stack of references. A reference is a variable and the steps to a part of
 it, not a pointer, so it stays valid when an array changes its size. Calls
 of a script don't use the stack of the thread.
+
+`Goto` is a jump like those of loops, as it can't leave its procedure or pass
+the declaration of a variable. `SetHandler` and `ClearHandler` are the
+statements for errors. The machine keeps one active handler and, for each
+call, the one to go back to. After an error it drops all calls down to the
+procedure of the handler and what they had on the stacks, and goes on at the
+label.
 
 Copies of a `Value` share texts, arrays and records until one of them
 changes. Read with `as`, and use `change` only to write: it makes a copy when

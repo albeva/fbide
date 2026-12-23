@@ -70,7 +70,9 @@ enum class Opcode : std::uint8_t {
     ForStep,     ///< b: as above. counter -> Boolean, whether there is another round, next counter
     Call,        ///< a: procedure. Takes values and references of the arguments. arguments -> result of a function
     Return,
-    End, ///< Integer -> ()
+    End,          ///< Integer -> ()
+    SetHandler,   ///< a: where errors go, b: 1 for `Local`
+    ClearHandler, ///< b: 1 for `Local`
 
     // Host
     CallHost,  ///< a: function, b: 1 to ignore the result. arguments -> result, if not ignored

@@ -72,10 +72,6 @@ TEST(ScriptCheckerTests, ScriptNamesWinOverHostNames) {
     EXPECT_EQ(check("Dim len As Integer\nPrint len(\"x\")"), "2,7: 'len' isn't an array or a function\n");
 }
 
-TEST(ScriptCheckerTests, NoLabels) {
-    EXPECT_EQ(check("again:\nPrint 1"), "1,1: Unknown name 'again'. Scripts have no labels\n");
-}
-
 // ---------------------------------------------------------------------------
 // Types of statements and operators
 // ---------------------------------------------------------------------------

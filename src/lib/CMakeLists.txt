@@ -94,6 +94,7 @@ target_sources(fbide_lib
     script/library/FileStatements.cpp
     script/library/Files.cpp
     script/library/FolderGuard.cpp
+    script/library/Format.cpp
     script/library/Glob.cpp
     script/library/Numbers.cpp
     script/library/Process.cpp
@@ -229,6 +230,7 @@ target_sources(fbide_lib
     script/library/FileStatements.hpp
     script/library/Files.hpp
     script/library/FolderGuard.hpp
+    script/library/Format.hpp
     script/library/Glob.hpp
     script/library/Library.hpp
     script/library/Numbers.hpp

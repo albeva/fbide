@@ -51,7 +51,8 @@ Names::OpenNamespace::OpenNamespace(Names& names, const std::string_view path)
 // ---------------------------------------------------------------------------
 
 auto Names::declare(const std::string& name, Symbol symbol) -> bool {
-    if (isNamespace(name)) {
+    const auto isMember = !isInScope() && isEnum({ .path = m_namespace });
+    if (!isMember && isNamespace(name)) {
         return false;
     }
     if (isInScope()) {
@@ -60,8 +61,26 @@ auto Names::declare(const std::string& name, Symbol symbol) -> bool {
     return m_symbols.try_emplace(toLower(fullName(name)), std::move(symbol)).second;
 }
 
-auto Names::declareType(const std::string& name, const RecordType* type) -> bool {
+auto Names::declareType(const std::string& name, const Type& type) -> bool {
     return !isNamespace(name) && m_types.try_emplace(toLower(fullName(name)), type).second;
+}
+
+auto Names::declareEnum(const std::string& name, const bool isExplicit) -> bool {
+    const auto path = fullName(name);
+    const auto key = toLower(path);
+    if (m_symbols.contains(key) || !declareType(name, { .base = BaseType::Integer })) {
+        return false;
+    }
+    m_namespaces.insert(key);
+    m_enums.insert(key);
+    if (!isExplicit) {
+        m_openEnums[toLower(m_namespace)].push_back(path);
+    }
+    return true;
+}
+
+auto Names::isEnum(const Namespace& space) const -> bool {
+    return m_enums.contains(toLower(space.path));
 }
 
 void Names::use(const Namespace& used) {
@@ -82,7 +101,10 @@ auto Names::isNamespace(const std::string& name) const -> bool {
     }
     const auto meaning = find(name);
     const auto* space = std::get_if<Namespace>(&meaning);
-    return space != nullptr && m_namespaces.contains(toLower(space->path));
+    if (space == nullptr || !m_namespaces.contains(toLower(space->path))) {
+        return false;
+    }
+    return !isEnum(*space) || (!isInScope() && toLower(space->path) == toLower(fullName(name)));
 }
 
 // ---------------------------------------------------------------------------
@@ -113,8 +135,9 @@ auto Names::findIn(const std::string& space, const std::string& name, const Kind
     if (auto meaning = findInHost(path, kind); isFound(meaning)) {
         return meaning;
     }
-    const auto used = usedIn(space);
-    return findUsed({ used.begin(), used.end() }, name, kind);
+    std::vector<std::string> used;
+    addUsed(space, used);
+    return findUsed(std::move(used), name, kind);
 }
 
 auto Names::findVisible(const std::string& name, const Kind kind) const -> Meaning {
@@ -148,7 +171,7 @@ auto Names::findVisible(const std::string& name, const Kind kind) const -> Meani
         std::ranges::copy(scope.used, std::back_inserter(used));
     }
     for (const auto& space : spaces) {
-        std::ranges::copy(usedIn(space), std::back_inserter(used));
+        addUsed(space, used);
     }
     return findUsed(std::move(used), name, kind);
 }
@@ -163,7 +186,7 @@ auto Names::findUsed(std::vector<std::string> spaces, const std::string& name, c
     for (std::size_t index = 0; index < spaces.size(); index++) {
         auto space = std::move(spaces[index]);
         if (known.insert(toLower(space)).second) {
-            std::ranges::copy(usedIn(space), std::back_inserter(spaces));
+            addUsed(space, spaces);
             all.push_back(std::move(space));
         }
     }
@@ -216,7 +239,11 @@ auto Names::findInHost(const std::string& fullName, const Kind kind) const -> Me
     return m_environment.hasNamespace(fullName) ? Meaning { Namespace { .path = fullName } } : Meaning {};
 }
 
-auto Names::usedIn(const std::string& space) const -> std::span<const std::string> {
-    const auto it = m_used.find(toLower(space));
-    return it == m_used.end() ? std::span<const std::string> {} : std::span<const std::string> { it->second };
+void Names::addUsed(const std::string& space, std::vector<std::string>& list) const {
+    const auto key = toLower(space);
+    for (const auto* spaces : { &m_openEnums, &m_used }) {
+        if (const auto it = spaces->find(key); it != spaces->end()) {
+            std::ranges::copy(it->second, std::back_inserter(list));
+        }
+    }
 }

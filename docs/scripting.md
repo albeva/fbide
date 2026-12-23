@@ -17,7 +17,7 @@ A script is checked completely before it runs. An error in the last line is repo
 
 Scripts have no syntax of their own. What they share with FreeBASIC means the same in both (64-bit FreeBASIC, `-lang fb`).
 
-**Not in scripts:** classes, methods, inheritance, operators for types, `Enum`, `Union`, pointers, the preprocessor (`#include`, `#define`, ...), `Goto`, `Gosub` and labels, `Static`, `With`, `Asm`, input from the keyboard, `Random` files, `Lock`, and all number and string types except the four below. A script that uses one of these is refused with a message that names it.
+**Not in scripts:** classes, methods, inheritance, operators for types, `Union`, pointers, the preprocessor (`#include`, `#define`, ...), `Gosub`, `Resume`, `Static`, `With`, `Asm`, input from the keyboard, `Random` files, `Lock`, and all number and string types except the four below. A script that uses one of these is refused with a message that names it.
 
 **Different:**
 
@@ -28,6 +28,9 @@ Scripts have no syntax of their own. What they share with FreeBASIC means the sa
 - When a statement such as `Open` or a function such as `FileCopy` fails and the script ignores it, the script stops. See [When something fails](#when-something-fails).
 - `Print #` and `Input #` stop the script when the file isn't open for them.
 - What other programs write goes to the output of the script. `Open Pipe` runs the command when the pipe is opened for reading, or closed after writing. See [Programs](#programs).
+- An error handler also gets the errors of the procedures that are called, and one that was set in a procedure ends with it. See [Error handlers](#error-handlers).
+- An `Enum` is declared outside of procedures.
+- `Format` refuses a mask that makes no sense, and writes `ddddd` as `mm/dd/yyyy` in every country.
 - `Dir` returns names in sorted order.
 - Procedures need no `Declare`, and those of a namespace are written inside of it. A script can use names of functions such as `Name` for its own variables.
 
@@ -131,6 +134,38 @@ Print pack.files(1).source; " "; copy.files(1).source; " "; copy.files(1).tags(0
 a.png b.png image
 ```
 
+### Enumerations
+
+`Enum` gives names to numbers. The first is 0 and each of the others one more than that before it, unless a value is given.
+
+```freebasic
+Enum Level
+    Info
+    Warning
+    Failure = 10
+End Enum
+
+Enum Target Explicit
+    Debug, Release
+End Enum
+
+Dim current As Level = Warning
+Print current; Level.Failure; Target.Release
+
+Select Case current
+Case Info
+    Print "fine"
+Case Warning, Failure
+    Print "look at it"
+End Select
+```
+```text
+ 1 10 1
+look at it
+```
+
+A variable of an enumeration is an `Integer`, and can have any value. The names can be used with the name of the enumeration in front or without it. After `Explicit` they always need it.
+
 ### Conditions and loops
 
 ```freebasic
@@ -176,6 +211,33 @@ five to nine
 ```
 
 `Exit` and `Continue` name the loop that they mean, as in `Exit For`.
+
+`Select Case` compares numbers and text, and a `Case` can have any expression. `Select Case As Const` is for whole numbers and constant cases only. It reports a value that is there twice.
+
+```freebasic
+Select Case LCase("Release")
+Case "debug", "test"
+    Print "with checks"
+Case "release"
+    Print "fast"
+End Select
+```
+```text
+fast
+```
+
+`Goto` continues at a label, a name with `:` at the start of a line. The label has to be in the same procedure, or in the main program for a `Goto` there. A jump can leave blocks and loops, but it can't pass the `Dim` of a variable that is known at the label.
+
+```freebasic
+Dim tries As Integer
+Again:
+tries += 1
+If tries < 3 Then Goto Again
+Print tries
+```
+```text
+ 3
+```
 
 ### Procedures
 
@@ -309,6 +371,60 @@ a 1-1         bc
 "a b",5
 ```
 
+### Error handlers
+
+`On Error Goto` names a label where the script continues after an error, instead of stopping. There, `Err` is the number of the error, `Erl` its line, and `ErrorMessage` the reason in words.
+
+```freebasic
+On Error Goto Failed
+Open "missing.txt" For Input As #1
+Print "open"
+End
+
+Failed:
+Var number = Err                      ' before Print, which sets it to 0
+Print "Error"; number; " in line"; Erl
+Print ErrorMessage()
+End 1
+```
+```text
+Error 2 in line 2
+Can't open 'missing.txt': no such file or folder
+```
+
+- The handler gets all errors that would stop the script: of statements, of functions such as `ReadText`, a division by zero, an index out of bounds, and those in procedures that are called. Only `Fail` and `End` always stop the script.
+- `On Error Goto 0` ends the handler. Without that it stays, also for errors in the handler itself.
+- In a procedure, the label has to be in the same procedure, and the handler ends with it. Then the one from before is there again. `On Local Error Goto` means the same.
+- `Error n` causes an error with a number.
+
+```freebasic
+Function SizeOf_(path As String) As Integer
+    On Error Goto Missing
+    Return Len(ReadText(path))
+Missing:
+    Return -1
+End Function
+
+Print SizeOf_("missing.txt")
+```
+```text
+-1
+```
+
+`Err` also has the result of the last statement or function that could fail, 0 for success. So a script can use it after a function that has no result of its own, such as `FileLen`. As in FreeBASIC, a `Print` that works sets it to 0 as well, so keep it in a variable first.
+
+The numbers are those of FreeBASIC:
+
+| Number | Error |
+|---|---|
+| 1 | illegal function call, and everything without another number |
+| 2 | a file can't be opened or deleted |
+| 3 | a file can't be read or written |
+| 4 | out of memory, or too many calls inside of each other |
+| 6 | index out of bounds |
+| 11 | integer division by zero, which FreeBASIC can't handle |
+| -1 | a file can't be renamed, a folder can't be created, or a program can't be started |
+
 ## Functions
 
 A **+** marks what FreeBASIC doesn't have.
@@ -345,6 +461,7 @@ Positions count from 1. Searching compares exactly, also the case.
 | `CInt(value)`, `CDbl(value)`, `CBool(value)` | the value in another type. `CInt` rounds halves to the even number |
 | `Hex(number)`, `Oct(number)`, `Bin(number)` | digits in base 16, 8 and 2 |
 | `Hex(number, digits)`, ... | exactly that many digits |
+| `Format(number, mask)` | a number or date as the mask shows it. See [Format](#format) |
 
 ### Numbers
 
@@ -354,6 +471,46 @@ Positions count from 1. Searching compares exactly, also the case.
 | `Int(number)`, `Fix(number)` | rounded down, and rounded towards 0 |
 | `Sqr(number)` | square root |
 
+### Format
+
+`Format` writes a number in the form of a mask.
+
+| Mask | |
+|---|---|
+| `0`, `#` | a digit. `0` also shows zeros at the start and the end |
+| `.` | the decimal point |
+| `,` | between digits: separates thousands. After the last digit before the point: leaves out three digits |
+| `%` | the number times 100, and the character |
+| `E+0`, `E-0` | with an exponent. `E+` also shows a `+` |
+| `-`, `+` | the place of the sign. `+` also shows it for positive numbers |
+| `"text"`, `\x` | text as it is. Other characters mostly need no quotes |
+
+A date is a number too: the days since 1899-12-30, with the time as its fraction. `Now` and `FileDateTime` return it. So `Now - 7` is a week ago.
+
+| Mask | |
+|---|---|
+| `d`, `dd`, `ddd`, `dddd` | day as `5`, `05`, `Tue`, `Tuesday` |
+| `m`, `mm`, `mmm`, `mmmm` | month as `1`, `01`, `Jan`, `January` |
+| `y`, `yy`, `yyyy` | year with one, two or four digits |
+| `h`, `hh` | hour |
+| `n`, `nn` | minute. `m` and `mm` mean it as well right after an hour |
+| `s`, `ss` | second |
+| `AM/PM`, `a/p`, `tt` | half of the day, in the same letters. `h` counts to 12 then, `H` doesn't |
+| `ddddd`, `ttttt` | the date as `mm/dd/yyyy`, the time as `hh:mm:ss` |
+
+```freebasic
+Print Format(1234567.891, "#,##0.00")
+Print Format(7, "000"); " "; Format(0.256, "0.0%"); " "; Format(3, "0 \f\i\l\es")
+Print Format(46379.75, "yyyy-mm-dd hh:nn"); " "; Format(46379.75, "dddd, h AM/PM")
+```
+```text
+1,234,567.89
+007 25.6% 3 files
+2026-12-23 18:00 Wednesday, 6 PM
+```
+
+Halves are rounded towards zero, so `Format(2.5, "0")` is `2`. Names of days and months are English on every system.
+
 ### System
 
 | Function | Result |
@@ -362,9 +519,13 @@ Positions count from 1. Searching compares exactly, also the case.
 | `Environ(name)` | an environment variable, or an empty text |
 | `SetEnviron("NAME=value")` | sets a variable for this script and the programs it starts. Returns 0, or -1 for a wrong text |
 | `Date()`, `Time()` | now, as `mm-dd-yyyy` and `hh:mm:ss` |
+| `Now()` | the date and time as a number for `Format` |
 | `Timer()` | seconds from some moment on, to measure time |
 | `Sleep(milliseconds)` | waits |
-| **+** `Fail(message)` | stops the script with an error |
+| **+** `Fail(message)` | stops the script with an error. No handler gets it |
+| `Error(number)` | causes an error for the handler |
+| `Err()`, `Erl()` | number of the last error and its line, or 0. `Err = 0` forgets the error |
+| **+** `ErrorMessage()` | the last error in words, or an empty text |
 
 ### When something fails
 
@@ -375,6 +536,8 @@ FileCopy "readme.txt", "dist/readme.txt"            ' stops the script when it f
 If FileCopy("notes.txt", "dist/notes.txt") <> 0 Then Print "no notes"
 If Open("notes.txt" For Input As #1) <> 0 Then Print "still no notes"
 ```
+
+`On Error Goto` handles failures in one place. See [Error handlers](#error-handlers).
 
 ### Reading and writing files
 
@@ -435,6 +598,7 @@ Whole files are simpler:
 | Function | |
 |---|---|
 | `FileExists(path)`, `FileLen(path)` | -1 when there is a file, otherwise 0, and its size |
+| `FileDateTime(path)` | when a file or folder was changed, as a number for `Format`, or 0 |
 | `FileCopy(source, target)` | **S** Copies, also over an existing file |
 | **+** `CopyIfChanged(source, target)` | **S** Copies only when the target is missing, older or has another size |
 | `Name(path, newPath)` | **S** Renames or moves a file or folder. Fails when `newPath` exists |
