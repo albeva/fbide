@@ -461,7 +461,7 @@ void CommandManager::onCmdPrompt(wxCommandEvent&) {
     // default when the resolved terminal field is empty.
     const auto* docProject = (doc != nullptr) ? doc->getProject() : nullptr;
     const auto& cfg = docProject != nullptr
-                        ? docProject->getCompilerConfig()
+                        ? docProject->getCompilerConfig(*doc)
                         : m_ctx.getCompilerManager().catalog().resolveByPinnedSlug(std::nullopt);
     const auto terminal = cfg.terminal.IsEmpty() ? ConfigManager::getTerminal() : cfg.terminal;
     SystemShell::openTerminal(dir, terminal);

@@ -133,3 +133,12 @@ TEST_F(DocumentPathTests, ToFsPathAndBackRoundTrips) {
     const auto wx = toWxString(file);
     EXPECT_EQ(toFsPath(wx), file);
 }
+
+TEST(PathConversionTests, ToUtf8KeepsCharactersOutsideTheCodePage) {
+    // Japanese + Czech + Cyrillic: no ANSI code page covers all three, so
+    // path::string() would throw on Windows.
+    const std::string text = "\xE6\x97\xA5/\xC5\xA5/\xD0\xBA.bas";
+    const auto path = toFsPath(wxString::FromUTF8(text));
+    EXPECT_EQ(toUtf8(path), text);
+    EXPECT_EQ(toUtf8(fs::path {}), "");
+}

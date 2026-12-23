@@ -33,4 +33,15 @@ namespace fbide {
 #endif
 }
 
+/// `path` as UTF-8 text with '/' separators — for lookup keys and storage. Use
+/// this rather than `path.string()` / `path.generic_string()`: on Windows those
+/// convert to the system code page and throw when a character isn't in it.
+[[nodiscard]] inline auto toUtf8(const std::filesystem::path& path) -> std::string {
+#ifdef __WXMSW__
+    return wxString { path.generic_wstring() }.utf8_string();
+#else
+    return path.generic_string();
+#endif
+}
+
 } // namespace fbide

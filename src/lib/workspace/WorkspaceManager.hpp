@@ -85,6 +85,14 @@ public:
     /// pointer for the caller's continued use.
     auto adoptStandalone(std::unique_ptr<Document> doc) -> Document*;
 
+    /// Move every open standalone document whose file belongs to the open
+    /// persistent project into that project, keeping its tab. Without this the
+    /// same file could be open twice — once standalone, once as a project
+    /// member — with two buffers overwriting each other on save. Call after
+    /// files join the project (load, add existing) and after a Save As. No-op
+    /// when no project is open.
+    void claimOpenDocuments();
+
     /// Destroy a standalone document owned by the shared ephemeral project —
     /// called when its tab closes.
     void closeStandalone(Document* doc);

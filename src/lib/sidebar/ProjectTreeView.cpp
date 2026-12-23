@@ -12,6 +12,7 @@
 #include "ui/ArtiProvider.hpp"
 #include "ui/UIManager.hpp"
 #include "workspace/ProjectSession.hpp"
+#include "workspace/WorkspaceManager.hpp"
 #include "workspace/settings/ProjectSettingsDialog.hpp"
 
 using namespace fbide;
@@ -291,13 +292,13 @@ void ProjectTreeView::addFolder(Project::Node* parent) {
         return;
     }
 
-    auto result = m_project.addFolder(parent, name.utf8_string());
+    auto result = m_project.addFolder(parent, name);
     if (!result) {
         if (result.error() == Project::Error::Clash) {
             if (!confirmAddExisting("project.exists.folder", name)) {
                 return;
             }
-            result = m_project.addExisting(parent->path / name.utf8_string());
+            result = m_project.addExisting(parent->path / toFsPath(name));
         }
         if (!result) {
             wxMessageBox(m_ctx.tr("project.error.addFailed"), m_ctx.tr("project.error.title"), wxICON_ERROR | wxOK, mainFrame());
@@ -322,13 +323,14 @@ void ProjectTreeView::addFile(Project::Node* parent, const wxString& extension) 
         name += extension;
     }
 
-    auto result = m_project.addFile(parent, name.utf8_string());
+    auto result = m_project.addFile(parent, name);
     if (!result) {
         if (result.error() == Project::Error::Clash) {
             if (!confirmAddExisting("project.exists.file", name)) {
                 return;
             }
-            result = m_project.addExisting(parent->path / name.utf8_string());
+            result = m_project.addExisting(parent->path / toFsPath(name));
+            m_ctx.getWorkspaceManager().claimOpenDocuments(); // the file may be open already
         }
         if (!result) {
             wxMessageBox(m_ctx.tr("project.error.addFailed"), m_ctx.tr("project.error.title"), wxICON_ERROR | wxOK, mainFrame());
@@ -362,6 +364,7 @@ void ProjectTreeView::addExisting() {
     // Intermediary folders may have been created at arbitrary depths — a full
     // rebuild is the simplest way to reflect a multi-item add correctly.
     rebuild();
+    m_ctx.getWorkspaceManager().claimOpenDocuments(); // some may be open already
 
     if (skipped) {
         wxMessageBox(m_ctx.tr("project.error.outOfTree"), m_ctx.tr("project.error.title"), wxICON_WARNING | wxOK, mainFrame());

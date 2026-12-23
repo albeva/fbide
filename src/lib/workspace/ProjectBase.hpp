@@ -23,9 +23,9 @@ struct ResolvedCompilerConfig;
  * - `Project` — persistent, user-created, on-disk; owns a file/folder
  *   tree and (eventually) its own build targets.
  *
- * `ProjectBase` carries only what every project shares: identity, the
- * build artefact, a reference to the single shared compiler-configuration
- * catalog, and the polymorphic build/query interface. Each concrete kind
+ * `ProjectBase` carries only what every project shares: identity, a
+ * reference to the single shared compiler-configuration catalog, and the
+ * polymorphic build/query interface. Each concrete kind
  * owns its documents (the persistent `Project` via its file nodes, the
  * `EphemeralProject` via a flat list) and outlives them, so a document's
  * `getProject()` back-link is valid for the document's whole lifetime.
@@ -83,24 +83,31 @@ public:
     [[nodiscard]] virtual auto isUnderRoot(const std::filesystem::path& candidate) const -> bool = 0;
 
     // --- Build / run state ------------------------------------------------
+    //
+    // Always asked for a specific document: standalone files share one
+    // project, yet each is its own build target with its own state.
 
-    /// Path of the most recently produced build artefact (executable,
-    /// library, …). Empty until the first successful build.
-    [[nodiscard]] auto getArtefact() const -> const std::filesystem::path& { return m_artefact; }
+    /// Path of the artefact (executable, library, …) most recently built
+    /// from `doc`. Empty until its first successful build.
+    [[nodiscard]] virtual auto getArtefact(const Document& doc) const -> std::filesystem::path = 0;
 
-    /// Selected compiler-configuration slug — empty means "follow the
-    /// active configuration". Drives the toolbar/status-bar dropdown and
-    /// the build. `EphemeralProject` carries it directly.
-    [[nodiscard]] virtual auto getConfigurationSlug() const -> std::optional<wxString> = 0;
+    /// Record the artefact freshly built from `doc` — called only by the
+    /// build flow (`BuildTask`).
+    virtual void setArtefact(const Document& doc, const std::filesystem::path& path) = 0;
 
-    /// Set (or clear) the selected configuration slug. The caller owns
-    /// the "matches active → empty" normalisation.
-    virtual void setConfigurationSlug(std::optional<wxString> slug) = 0;
+    /// Compiler-configuration slug selected for `doc` — empty means "follow
+    /// the active configuration". Drives the toolbar/status-bar dropdown and
+    /// the build.
+    [[nodiscard]] virtual auto getConfigurationSlug(const Document& doc) const -> std::optional<wxString> = 0;
 
-    /// Resolve this project's compiler configuration against the injected
-    /// catalog (empty slug → the active configuration). The returned
+    /// Set (or clear) the configuration slug selected for `doc`. The caller
+    /// owns the "matches active → empty" normalisation.
+    virtual void setConfigurationSlug(const Document& doc, std::optional<wxString> slug) = 0;
+
+    /// Resolve the compiler configuration that builds `doc` against the
+    /// injected catalog (empty slug → the active configuration). The returned
     /// reference is owned by the catalog and stays valid until it reloads.
-    [[nodiscard]] auto getCompilerConfig() const -> const ResolvedCompilerConfig&;
+    [[nodiscard]] auto getCompilerConfig(const Document& doc) const -> const ResolvedCompilerConfig&;
 
     /// Entries to populate the build-configuration dropdown with — driven
     /// entirely by the project. `EphemeralProject` passes the catalog's
@@ -122,17 +129,9 @@ protected:
     /// The shared compiler-configuration catalog.
     [[nodiscard]] auto catalog() const -> const CompilerConfigCatalog& { return m_catalog; }
 
-    /// Record the path of the freshly produced build artefact — set only
-    /// by the build flow (`BuildTask`).
-    void setArtefact(const std::filesystem::path& path) { m_artefact = path; }
-
-    friend class BuildTask;
-
 private:
     /// Project identity (assigned at construction).
     Id m_id;
-    /// Path of the most recently produced build artefact (exe / lib / …).
-    std::filesystem::path m_artefact;
     /// Single shared compiler-configuration catalog (lifetime: owned by
     /// `CompilerManager`, which outlives all project *usage*).
     CompilerConfigCatalog& m_catalog;

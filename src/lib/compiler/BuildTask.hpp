@@ -13,6 +13,7 @@ namespace fbide {
 class Context;
 class ProjectBase;
 class CompilerLog;
+class Document;
 enum class CompilerLogSection : std::size_t;
 
 /// Handles the compile-and-run lifecycle for a single project.
@@ -26,13 +27,12 @@ public:
     /// Canonical filename for the QuickRun temp source.
     static constexpr auto TEMPNAME = "FBIDETEMP.BAS";
 
-    /// Create a compile process bound to `project`. The raw pointer is
-    /// stored, but every post-construction access goes through
-    /// `getProject` which validates liveness via
-    /// `WorkspaceManager::contains` (a safe pointer-set scan, never
-    /// dereferenced) so a teardown mid-flight returns null instead of
-    /// landing on a freed instance.
-    BuildTask(Context& ctx, ProjectBase& project);
+    /// Create a build process for `source`, a document of `project`. The raw
+    /// pointers are stored, but every post-construction access goes through
+    /// `getProject` / `getDocument`, which validate liveness (a safe
+    /// pointer-set scan, never dereferenced) so a teardown mid-flight returns
+    /// null instead of landing on a freed instance.
+    BuildTask(Context& ctx, ProjectBase& project, Document& source);
 
     /// Sever any in-flight process's callback before teardown — the callback
     /// captures `this`, so a late OnTerminate after destruction would be a
@@ -63,6 +63,10 @@ public:
     /// `WorkspaceManager::contains` so callers can use the returned
     /// pointer without a separate validity check.
     [[nodiscard]] auto getProject() const -> ProjectBase*;
+
+    /// The document this task was started for — not necessarily the active one
+    /// any more — or `nullptr` if it has been closed since.
+    [[nodiscard]] auto getDocument() const -> Document*;
 
     /// Kill this task
     void kill();
@@ -102,7 +106,8 @@ private:
     void clearStatus() const;
 
     Context& m_ctx;                    ///< Application context.
-    ProjectBase* m_project;                ///< ProjectBase this task is bound to (validated via WorkspaceManager).
+    ProjectBase* m_project;            ///< ProjectBase this task is bound to (validated via WorkspaceManager).
+    Document* m_document;              ///< Document being built (validated via DocumentManager).
     ResolvedCompilerConfig m_config;   ///< Snapshot captured at construction — stable across compile + run.
     bool m_running = false;            ///< True while a process is in flight.
     bool m_shouldRun = false;          ///< True when a successful compile should chain into run.

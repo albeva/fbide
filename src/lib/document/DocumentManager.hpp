@@ -67,6 +67,10 @@ public:
     /// path for double-clicking a project file and reopening a project member.
     void openEditorFor(Document& doc);
 
+    /// Hand the open standalone document `doc` over to `project` as the document
+    /// of its file `node`. The tab stays as it is, unsaved edits included.
+    void moveToProject(Document& doc, Project& project, Project::Node& node);
+
     /// Tear down `doc`'s editor + tab *without* destroying the document or
     /// running the close dispatch — used when closing a persistent project,
     /// whose nodes still own the documents (`WorkspaceManager::closeProject`).

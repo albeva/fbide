@@ -61,14 +61,15 @@ void CompilerManager::compile() {
         return;
     }
     assert(sources.size() == 1 && "currently only one file can be compiled");
+    auto* doc = sources.front();
 
-    const auto& cfg = project->getCompilerConfig();
+    const auto& cfg = project->getCompilerConfig(*doc);
     if (!ensureCompilable(cfg)) {
         return;
     }
 
-    m_task = std::make_unique<BuildTask>(m_ctx, *project);
-    m_task->compile(toWxString(sources.front()->getFilePath()));
+    m_task = std::make_unique<BuildTask>(m_ctx, *project, *doc);
+    m_task->compile(toWxString(doc->getFilePath()));
 }
 
 void CompilerManager::compileAndRun() {
@@ -82,14 +83,15 @@ void CompilerManager::compileAndRun() {
         return;
     }
     assert(sources.size() == 1 && "currently only one file can be compiled");
+    auto* doc = sources.front();
 
-    const auto& cfg = project->getCompilerConfig();
+    const auto& cfg = project->getCompilerConfig(*doc);
     if (!ensureCompilable(cfg) || !ensureRunnable(cfg)) {
         return;
     }
 
-    m_task = std::make_unique<BuildTask>(m_ctx, *project);
-    m_task->compileAndRun(toWxString(sources.front()->getFilePath()), false);
+    m_task = std::make_unique<BuildTask>(m_ctx, *project, *doc);
+    m_task->compileAndRun(toWxString(doc->getFilePath()), false);
 }
 
 void CompilerManager::run() {
@@ -97,8 +99,14 @@ void CompilerManager::run() {
     if (project == nullptr) {
         return;
     }
+    const auto sources = project->getSources();
+    if (sources.empty()) {
+        return;
+    }
+    assert(sources.size() == 1 && "currently only one file can be run");
+    auto* doc = sources.front();
 
-    const auto& artefact = project->getArtefact();
+    const auto artefact = project->getArtefact(*doc);
     std::error_code ec;
     if (artefact.empty() || !std::filesystem::exists(artefact, ec)) {
         const auto res = wxMessageBox(
@@ -112,12 +120,12 @@ void CompilerManager::run() {
         return;
     }
 
-    const auto& cfg = project->getCompilerConfig();
+    const auto& cfg = project->getCompilerConfig(*doc);
     if (!ensureRunnable(cfg)) {
         return;
     }
 
-    m_task = std::make_unique<BuildTask>(m_ctx, *project);
+    m_task = std::make_unique<BuildTask>(m_ctx, *project, *doc);
     m_task->run(toWxString(artefact), false);
 }
 
@@ -133,7 +141,7 @@ void CompilerManager::quickRun() {
     assert(sources.size() == 1 && "Currently only 1 source supported");
     auto* doc = sources.front();
 
-    const auto& cfg = project->getCompilerConfig();
+    const auto& cfg = project->getCompilerConfig(*doc);
     if (!ensureCompilable(cfg) || !ensureRunnable(cfg)) {
         return;
     }
@@ -155,7 +163,7 @@ void CompilerManager::quickRun() {
         return;
     }
 
-    m_task = std::make_unique<BuildTask>(m_ctx, *project);
+    m_task = std::make_unique<BuildTask>(m_ctx, *project, *doc);
     m_task->compileAndRun(toWxString(tempFile), true);
 }
 
@@ -431,20 +439,9 @@ void CompilerManager::goToError(const int line, const wxString& fileName) const 
     auto* doc = [&] -> Document* {
         if (wxFileNameFromPath(fileName) == BuildTask::TEMPNAME) {
             // FBIDETEMP only makes sense while a quick-run is in flight —
-            // map it back to the project's primary source so the user
+            // map it back to the document it was made from so the user
             // navigates into the buffer they typed, not a temp file.
-            if (m_task != nullptr && m_task->isQuickRun()) {
-                // TODO: project should have this info set properly, with run target.
-                if (const auto* project = m_task->getProject()) {
-                    const auto sources = project->getSources();
-                    if (sources.empty()) {
-                        return nullptr;
-                    }
-                    assert(sources.size() == 1 && "Multi file not supported");
-                    return sources.front();
-                }
-            }
-            return nullptr;
+            return m_task != nullptr && m_task->isQuickRun() ? m_task->getDocument() : nullptr;
         }
         return workspace.openFile(toFsPath(fileName));
     }();
@@ -493,8 +490,8 @@ auto CompilerManager::ensureSaved(ProjectBase& project) -> bool {
     });
 }
 
-void CompilerManager::setProjectConfiguration(ProjectBase& project, const wxString& pickedSlug) const {
-    project.setConfigurationSlug(m_catalog->normalizeForStorage(pickedSlug));
+void CompilerManager::setDocumentConfiguration(Document& doc, const wxString& pickedSlug) const {
+    doc.getProject()->setConfigurationSlug(doc, m_catalog->normalizeForStorage(pickedSlug));
     // Both the toolbar combobox and the status-bar field need to
     // reflect the new selection. The combobox already shows the picked
     // entry (it's the source of the event when picked from there); for
@@ -589,7 +586,7 @@ void CompilerManager::onActiveDocumentChanged(Document* doc) {
             // reads the active project to decide which slug to force-include.
             populateConfigurationCombo();
             m_configCombo->Enable();
-            const auto& resolved = m_catalog->resolveByPinnedSlug(project->getConfigurationSlug());
+            const auto& resolved = m_catalog->resolveByPinnedSlug(project->getConfigurationSlug(*m_lastActiveDoc));
             if (const auto index = comboIndexForSlug(resolved.slug); index >= 0) {
                 m_configCombo->SetSelection(index);
             }
@@ -615,7 +612,7 @@ void CompilerManager::populateConfigurationCombo() const {
     if (project == nullptr) {
         return;
     }
-    const auto keepSlug = m_catalog->resolveByPinnedSlug(project->getConfigurationSlug()).slug;
+    const auto keepSlug = m_catalog->resolveByPinnedSlug(project->getConfigurationSlug(*m_lastActiveDoc)).slug;
     for (const auto* cfg : project->getMenuConfigurations(keepSlug)) {
         m_configCombo->Append(cfg->displayName, new wxStringClientData(cfg->slug));
     }
@@ -644,7 +641,7 @@ void CompilerManager::onConfigurationComboSelected() const {
         return;
     }
     if (const auto* data = dynamic_cast<wxStringClientData*>(m_configCombo->GetClientObject(static_cast<unsigned>(sel)))) {
-        setProjectConfiguration(*project, data->GetData());
+        setDocumentConfiguration(*m_lastActiveDoc, data->GetData());
     }
 }
 
@@ -653,7 +650,7 @@ auto CompilerManager::configurationStatusLabel() const -> wxString {
     if (project == nullptr) {
         return wxString {};
     }
-    return m_catalog->resolveByPinnedSlug(project->getConfigurationSlug()).displayName;
+    return m_catalog->resolveByPinnedSlug(project->getConfigurationSlug(*m_lastActiveDoc)).displayName;
 }
 
 auto CompilerManager::buildConfigurationMenu() const -> std::unique_ptr<wxMenu> {
@@ -662,7 +659,7 @@ auto CompilerManager::buildConfigurationMenu() const -> std::unique_ptr<wxMenu> 
     if (project == nullptr) {
         return menu;
     }
-    const auto currentSlug = m_catalog->resolveByPinnedSlug(project->getConfigurationSlug()).slug;
+    const auto currentSlug = m_catalog->resolveByPinnedSlug(project->getConfigurationSlug(*m_lastActiveDoc)).slug;
     // Menu item ID = base + the slug's index within `catalog().all()`,
     // not within the filtered subset — that way the ID still maps back
     // through `catalog().at()` in `applyConfigurationMenuSelection` even
@@ -681,6 +678,6 @@ void CompilerManager::applyConfigurationMenuSelection(const int menuId) const {
         return;
     }
     if (const auto* cfg = m_catalog->at(menuId - kStatusMenuIdBase)) {
-        setProjectConfiguration(*project, cfg->slug);
+        setDocumentConfiguration(*m_lastActiveDoc, cfg->slug);
     }
 }

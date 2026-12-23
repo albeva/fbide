@@ -152,12 +152,12 @@ public:
     /// Create a new subfolder `name` under `parent` (null → root): makes the
     /// real directory and adds the node. `Error::Clash` if the directory
     /// already exists (the caller may `addExisting` it instead).
-    auto addFolder(Node* parent, const std::string& name) -> std::expected<Node*, Error>;
+    auto addFolder(Node* parent, const wxString& name) -> std::expected<Node*, Error>;
 
     /// Create a new empty file `name` under `parent` (null → root): writes an
     /// empty file to disk and adds the node. `name` carries the extension
     /// (the view appends `.bas` / `.bi`). `Error::Clash` if it already exists.
-    auto addFile(Node* parent, const std::string& name) -> std::expected<Node*, Error>;
+    auto addFile(Node* parent, const wxString& name) -> std::expected<Node*, Error>;
 
     /// Add an existing on-disk file or folder. `path` must live under the
     /// project root (else `Error::OutOfTree`); missing intermediate folder
@@ -179,7 +179,7 @@ public:
 
     /// Rename `node` in place (file or folder) on disk and in the tree.
     /// `newName` is the new basename — non-empty, no path separator.
-    auto renameNode(Node* node, const std::string& newName) -> std::expected<void, Error>;
+    auto renameNode(Node* node, const wxString& newName) -> std::expected<void, Error>;
 
     /// Resolve an ID back to a live node, or null.
     [[nodiscard]] auto findNode(Node::Id id) -> Node*;
@@ -194,6 +194,12 @@ public:
     /// a Save As / first save). `Error::OutOfTree` when `newPath` is not under
     /// the project root.
     auto setFilePath(Node* file, const std::filesystem::path& newPath) -> std::expected<void, Error>;
+
+    /// Make `doc` the document of `file`, replacing the editor-less one the
+    /// project created for it. Used when a file that joins the project is
+    /// already open: its tab, unsaved edits and undo history carry over. The
+    /// project's explicit type override, if any, is applied to `doc`.
+    void adoptDocument(Node* file, std::unique_ptr<Document> doc);
 
     /// Root folder of the project tree (the on-disk anchor directory).
     [[nodiscard]] auto getRoot() -> Node* { return m_root; }
@@ -239,9 +245,13 @@ public:
     [[nodiscard]] auto getSources() const -> std::vector<Document*> override;
 
     // Build configuration — stub (TBD).
-    [[nodiscard]] auto getConfigurationSlug() const -> std::optional<wxString> override { return std::nullopt; }
+    [[nodiscard]] auto getArtefact(const Document& /*doc*/) const -> std::filesystem::path override { return {}; }
 
-    void setConfigurationSlug(std::optional<wxString> /*slug*/) override {}
+    void setArtefact(const Document& /*doc*/, const std::filesystem::path& /*path*/) override {}
+
+    [[nodiscard]] auto getConfigurationSlug(const Document& /*doc*/) const -> std::optional<wxString> override { return std::nullopt; }
+
+    void setConfigurationSlug(const Document& /*doc*/, std::optional<wxString> /*slug*/) override {}
 
     [[nodiscard]] auto getMenuConfigurations(const wxString& /*alwaysInclude*/) const
         -> std::vector<const ResolvedCompilerConfig*> override {

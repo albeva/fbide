@@ -22,7 +22,8 @@ class Document;
  * capabilities, compiler-configuration dropdown) reflects the **currently
  * active** standalone document (`m_active`), so compile / run always target
  * the focused file. A non-FreeBASIC active document advertises no
- * capabilities and no build configurations.
+ * capabilities and no build configurations. The build state itself (selected
+ * configuration, last built artefact) is kept per document.
  */
 class EphemeralProject final : public ProjectBase {
 public:
@@ -45,6 +46,11 @@ public:
     /// Destroy a document this project owns — called when its tab closes.
     void remove(Document* doc);
 
+    /// Give up ownership of `doc` without destroying it, so another project can
+    /// take it over with its editor intact. Its build state is dropped. Returns
+    /// null when `doc` isn't owned by this project.
+    [[nodiscard]] auto release(const Document* doc) -> std::unique_ptr<Document>;
+
     /// Point the build context at the focused standalone document (or
     /// `nullptr` when the active document belongs elsewhere). Drives
     /// `getSources` / `getCapabilities` / `getMenuConfigurations`.
@@ -59,10 +65,14 @@ public:
     /// No tree, no root constraint — standalone files move freely.
     [[nodiscard]] auto isUnderRoot(const std::filesystem::path& /*candidate*/) const -> bool override { return true; }
 
-    /// Selected compiler-configuration slug — shared across all standalone
-    /// files (empty = follow the active configuration).
-    [[nodiscard]] auto getConfigurationSlug() const -> std::optional<wxString> override { return m_configuration; }
-    void setConfigurationSlug(std::optional<wxString> slug) override { m_configuration = std::move(slug); }
+    /// Artefact last built from `doc` — each standalone file has its own.
+    [[nodiscard]] auto getArtefact(const Document& doc) const -> std::filesystem::path override;
+    void setArtefact(const Document& doc, const std::filesystem::path& path) override;
+
+    /// Compiler-configuration slug pinned to `doc` — each standalone file has
+    /// its own (empty = follow the active configuration).
+    [[nodiscard]] auto getConfigurationSlug(const Document& doc) const -> std::optional<wxString> override;
+    void setConfigurationSlug(const Document& doc, std::optional<wxString> slug) override;
 
     /// The catalog's menu-visible configurations when the active document is
     /// FreeBASIC; empty otherwise (no dropdown for a non-FB file).
@@ -73,10 +83,20 @@ public:
     [[nodiscard]] auto getCapabilities() const -> std::uint8_t override;
 
 private:
+    /// A standalone document together with the build state that is its alone.
+    struct Entry final {
+        std::unique_ptr<Document> doc;         ///< The owned document.
+        std::optional<wxString> configuration; ///< Pinned compiler-config slug; empty = follow active.
+        std::filesystem::path artefact;        ///< Last artefact built from `doc`; empty = none yet.
+    };
+
+    /// The entry owning `doc`, or `m_entries.end()`. Compares pointers only.
+    [[nodiscard]] auto find(const Document* doc) const -> std::vector<Entry>::const_iterator;
+    [[nodiscard]] auto find(const Document* doc) -> std::vector<Entry>::iterator;
+
     inline static wxString emptyString = {};
-    std::vector<std::unique_ptr<Document>> m_documents; ///< Owned standalone documents.
-    Document* m_active = nullptr;                       ///< Focused standalone doc (build context); may be null.
-    std::optional<wxString> m_configuration;            ///< Shared pinned compiler-config slug; empty = follow active.
+    std::vector<Entry> m_entries; ///< Owned standalone documents, in the order they were adopted.
+    Document* m_active = nullptr; ///< Focused standalone doc (build context); may be null.
 };
 
 } // namespace fbide

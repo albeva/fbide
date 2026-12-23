@@ -13,8 +13,8 @@ ProjectBase::ProjectBase(CompilerConfigCatalog& catalog)
 : m_id(Id::generate())
 , m_catalog(catalog) {}
 
-auto ProjectBase::getCompilerConfig() const -> const ResolvedCompilerConfig& {
+auto ProjectBase::getCompilerConfig(const Document& doc) const -> const ResolvedCompilerConfig& {
     // Shared: resolve whatever slug the concrete project reports against
     // the injected catalog.
-    return m_catalog.resolveByPinnedSlug(getConfigurationSlug());
+    return m_catalog.resolveByPinnedSlug(getConfigurationSlug(doc));
 }

@@ -293,7 +293,7 @@ void Document::setSessionAttributes(wxConfigBase& cfg, const SessionScope scope)
     // project files don't persist a per-document configuration. Empty optional
     // = "follow active", which needs no on-disk representation.
     if (scope == SessionScope::Ephemeral && m_project != nullptr) {
-        if (const auto slug = m_project->getConfigurationSlug(); slug.has_value()) {
+        if (const auto slug = m_project->getConfigurationSlug(*this); slug.has_value()) {
             cfg.Write("configuration", *slug);
         }
     }
@@ -352,7 +352,7 @@ void Document::loadSessionAttributes(const wxConfigBase& cfg, const SessionScope
         wxString configSlug;
         if (cfg.Read("configuration", &configSlug) && !configSlug.empty()) {
             if (m_project != nullptr) {
-                m_project->setConfigurationSlug(configSlug);
+                m_project->setConfigurationSlug(*this, configSlug);
             }
         }
     }

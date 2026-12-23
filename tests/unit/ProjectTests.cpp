@@ -6,8 +6,10 @@
 //
 #include <algorithm>
 #include <fstream>
+#include <wx/confbase.h>
 #include <wx/dir.h>
 #include <wx/ffile.h>
+#include <wx/fileconf.h>
 #include <wx/filefn.h>
 #include <wx/filename.h>
 #include <gtest/gtest.h>
@@ -229,6 +231,63 @@ TEST_F(ProjectTest, EphemeralDocumentOwnsItsPath) {
     doc->setFilePath(fs::path { "/over/there/b.bas" });
     EXPECT_EQ(doc->getFilePath(), fs::path { "/over/there/b.bas" });
     EXPECT_TRUE(project.isUnderRoot(fs::path { "/anywhere/x.bas" }));
+}
+
+TEST_F(ProjectTest, EphemeralArtefactIsPerDocument) {
+    // Run must never launch what another file was compiled to.
+    auto project = makeEphemeral();
+    const auto* first = project.adopt(makeDoc());
+    const auto* second = project.adopt(makeDoc());
+    project.setArtefact(*first, "/out/first.exe");
+    EXPECT_EQ(project.getArtefact(*first), fs::path { "/out/first.exe" });
+    EXPECT_TRUE(project.getArtefact(*second).empty());
+}
+
+TEST_F(ProjectTest, EphemeralConfigurationIsPerDocument) {
+    auto project = makeEphemeral();
+    const auto* first = project.adopt(makeDoc());
+    const auto* second = project.adopt(makeDoc());
+    project.setConfigurationSlug(*first, "cfg-1");
+    EXPECT_EQ(project.getConfigurationSlug(*first), std::optional<wxString> { "cfg-1" });
+    EXPECT_FALSE(project.getConfigurationSlug(*second).has_value());
+}
+
+TEST_F(ProjectTest, EphemeralSessionRestoresConfigurationPerDocument) {
+    auto project = makeEphemeral();
+    auto* first = project.adopt(makeDoc());
+    auto* second = project.adopt(makeDoc());
+    project.setConfigurationSlug(*first, "cfg-1");
+    project.setConfigurationSlug(*second, "cfg-2");
+
+    wxFileConfig cfg(wxEmptyString, wxEmptyString, wxEmptyString, wxEmptyString, 0);
+    cfg.SetPath("/first");
+    first->setSessionAttributes(cfg, SessionScope::Ephemeral);
+    cfg.SetPath("/second");
+    second->setSessionAttributes(cfg, SessionScope::Ephemeral);
+
+    auto restored = makeEphemeral();
+    auto* restoredFirst = restored.adopt(makeDoc());
+    auto* restoredSecond = restored.adopt(makeDoc());
+    cfg.SetPath("/first");
+    restoredFirst->loadSessionAttributes(cfg, SessionScope::Ephemeral);
+    cfg.SetPath("/second");
+    restoredSecond->loadSessionAttributes(cfg, SessionScope::Ephemeral);
+    EXPECT_EQ(restored.getConfigurationSlug(*restoredFirst), std::optional<wxString> { "cfg-1" });
+    EXPECT_EQ(restored.getConfigurationSlug(*restoredSecond), std::optional<wxString> { "cfg-2" });
+}
+
+TEST_F(ProjectTest, EphemeralReleaseHandsDocumentOver) {
+    auto project = makeEphemeral();
+    auto* doc = project.adopt(makeDoc());
+    project.setActive(doc);
+    project.setArtefact(*doc, "/out/a.exe");
+
+    const auto released = project.release(doc);
+    EXPECT_EQ(released.get(), doc);
+    EXPECT_TRUE(project.getDocuments().empty());
+    EXPECT_TRUE(project.getSources().empty());
+    EXPECT_TRUE(project.getArtefact(*doc).empty());
+    EXPECT_EQ(project.release(doc), nullptr); // no longer owned
 }
 
 // --- persistent root -------------------------------------------------------
@@ -563,6 +622,33 @@ TEST_F(ProjectTest, GetSourcesFiltersByExtension) {
     EXPECT_EQ(sources.front()->getFilePath().filename(), "a.bas");
 }
 
+TEST_F(ProjectTest, AdoptDocumentReplacesTheNodesDocument) {
+    auto ephemeral = makeEphemeral();
+    auto project = makePersistent();
+    auto* node = project.addFile(nullptr, "main.bas").value();
+    auto* open = ephemeral.adopt(makeDoc());
+    open->setFilePath(node->path);
+
+    project.adoptDocument(node, ephemeral.release(open));
+    EXPECT_EQ(node->document(), open);
+    EXPECT_EQ(open->getProject(), &project);
+    EXPECT_EQ(open->getNode(), node);
+    EXPECT_EQ(open->getFilePath(), node->path);
+    EXPECT_EQ(project.getDocuments(), std::vector<Document*> { open });
+}
+
+TEST_F(ProjectTest, AdoptDocumentAppliesTheProjectsTypeOverride) {
+    auto ephemeral = makeEphemeral();
+    auto project = makePersistent();
+    auto* node = project.addFile(nullptr, "notes.bas").value();
+    node->document()->setType(DocumentType::Text);
+    auto* open = ephemeral.adopt(makeDoc(DocumentType::FreeBASIC));
+
+    project.adoptDocument(node, ephemeral.release(open));
+    EXPECT_EQ(open->getType(), DocumentType::Text);
+    EXPECT_TRUE(open->isTypeOverridden());
+}
+
 TEST_F(ProjectTest, GetDocumentsEmptyOnFreshProject) {
     const auto project = makePersistent();
     EXPECT_TRUE(project.getDocuments().empty());
@@ -654,6 +740,40 @@ TEST_F(ProjectTest, SaveAndReloadPreservesNameTreeAndIds) {
     ASSERT_NE(readme, nullptr);
     EXPECT_EQ(readme->parent, project.getRoot());
     EXPECT_EQ(project.findByPath(rootDir() / "src" / "main.bas"), main);
+}
+
+TEST_F(ProjectTest, NonAsciiNamesSurviveSaveAndReload) {
+    // Not all representable in any one ANSI code page, so a detour through a
+    // narrow string corrupts at least one of them on Windows.
+    const auto folderName = wxString::FromUTF8("\xE6\x97\xA5\xE6\x9C\xAC");      // Japanese
+    const auto fileName = wxString::FromUTF8("\xC5\xBElu\xC5\xA5\xC3\xA1k.bas"); // Czech
+    const auto renamed = wxString::FromUTF8("\xD0\xBA\xD0\xBE\xD0\xB4.bas");     // Cyrillic
+    const auto fbp = rootDir() / "proj.fbp";
+    {
+        auto project = makePersistent();
+        auto* folder = project.addFolder(nullptr, folderName).value();
+        ASSERT_TRUE(project.addFile(folder, fileName).has_value());
+        auto* other = project.addFile(nullptr, "code.bas").value();
+        ASSERT_TRUE(project.renameNode(other, renamed).has_value());
+        EXPECT_TRUE(wxFileExists(toWxString(rootDir()) + "/" + folderName + "/" + fileName));
+        EXPECT_TRUE(wxFileExists(toWxString(rootDir()) + "/" + renamed));
+        ASSERT_TRUE(project.saveTo(fbp).has_value());
+    }
+
+    // Damage used to accumulate with every open + save.
+    for (int cycle = 0; cycle < 2; cycle++) {
+        const auto loaded = Project::loadFrom(fbp, *m_catalog, *m_config);
+        ASSERT_TRUE(loaded.has_value());
+        auto& project = **loaded;
+        const auto* folder = project.findByPath(rootDir() / toFsPath(folderName));
+        ASSERT_NE(folder, nullptr);
+        ASSERT_EQ(folder->getFolder()->children.size(), 1U);
+        const auto* file = folder->getFolder()->children.front();
+        EXPECT_EQ(file->name(), fileName);
+        EXPECT_TRUE(fs::exists(file->path));
+        EXPECT_NE(project.findByPath(rootDir() / toFsPath(renamed)), nullptr);
+        ASSERT_TRUE(project.saveTo(fbp).has_value());
+    }
 }
 
 TEST_F(ProjectTest, LoadFromMissingFileIsIoError) {

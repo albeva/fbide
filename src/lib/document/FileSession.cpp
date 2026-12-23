@@ -12,6 +12,7 @@
 #include "TextEncoding.hpp"
 #include "app/Context.hpp"
 #include "command/CommandManager.hpp"
+#include "compiler/CompilerManager.hpp"
 #include "config/ConfigManager.hpp"
 #include "editor/Editor.hpp"
 #include "sidebar/SideBarManager.hpp"
@@ -112,10 +113,10 @@ auto FileSession::relative(const std::filesystem::path& path) const -> wxString 
         const auto rel = std::filesystem::relative(canonical, dir, relEc);
         if (!relEc && !rel.empty() && !rel.native().starts_with(std::filesystem::path { ".." }.native())) {
             // A bare "." here means the path IS the session folder — kept verbatim.
-            return wxString::FromUTF8(rel.generic_string());
+            return wxString::FromUTF8(toUtf8(rel));
         }
     }
-    return wxString::FromUTF8(canonical.generic_string());
+    return wxString::FromUTF8(toUtf8(canonical));
 }
 
 auto FileSession::relative(const wxString& path) const -> wxString {
@@ -220,6 +221,9 @@ void FileSession::loadV3() {
     if (selectedTab >= 0 && static_cast<size_t>(selectedTab) < notebook.GetPageCount()) {
         notebook.SetSelection(static_cast<size_t>(selectedTab));
     }
+    // Configurations were restored after the tabs opened. When the selected tab
+    // was already the active one no page change fires, so refresh the dropdown.
+    m_ctx.getCompilerManager().onActiveDocumentChanged(m_ctx.getDocumentManager().getActive());
 
     // Restore the file browser + sidebar state (the sidebar owns the format).
     m_ctx.getSideBarManager().load(*this);

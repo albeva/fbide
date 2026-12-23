@@ -22,6 +22,24 @@
 
 using namespace fbide;
 
+namespace {
+/// The project's node for the file at `path`, or null when it isn't a member.
+/// Identity is on-disk sameness (see `DocumentManager::findByPath`); the exact
+/// path lookup only spares the scan in the common case.
+auto findMember(Project& project, const std::filesystem::path& path) -> Project::Node* {
+    if (auto* node = project.findByPath(path)) {
+        return node;
+    }
+    std::error_code ec;
+    for (const auto* doc : project.getDocuments()) {
+        if (std::filesystem::equivalent(doc->getFilePath(), path, ec)) {
+            return doc->getNode();
+        }
+    }
+    return nullptr;
+}
+} // namespace
+
 WorkspaceManager::WorkspaceManager(Context& ctx)
 : m_ctx(ctx)
 , m_intellisense(std::make_unique<IntellisenseService>(ctx, &ctx.getDocumentManager())) {}
@@ -139,6 +157,7 @@ auto WorkspaceManager::loadProject(const std::filesystem::path& path) -> Project
     m_ctx.getFileHistory().addFile(path);
     m_ctx.getSideBarManager().showProjectTree(*m_project);
     m_ctx.getUIManager().syncProjectCommands();
+    claimOpenDocuments(); // before the session reopens the same files
     restoreProjectSession();
     return m_project;
 }
@@ -207,6 +226,37 @@ auto WorkspaceManager::ephemeral() -> EphemeralProject& {
 
 auto WorkspaceManager::adoptStandalone(std::unique_ptr<Document> doc) -> Document* {
     return ephemeral().adopt(std::move(doc));
+}
+
+void WorkspaceManager::claimOpenDocuments() {
+    if (m_project == nullptr || m_ephemeral == nullptr) {
+        return;
+    }
+    auto& docManager = m_ctx.getDocumentManager();
+    bool claimed = false;
+    for (auto* doc : m_ephemeral->getDocuments()) { // snapshot — moving a document removes it
+        if (doc->isNew()) {
+            continue;
+        }
+        auto* node = findMember(*m_project, doc->getFilePath());
+        if (node == nullptr || !node->isFile() || node->document()->hasView()) {
+            continue;
+        }
+        docManager.moveToProject(*doc, *m_project, *node);
+        claimed = true;
+    }
+    if (!claimed) {
+        return;
+    }
+
+    // No tab changed, but the active document may now have another project —
+    // refresh everything that is derived from it.
+    auto* active = docManager.getActive();
+    onActiveDocumentChanged(active);
+    m_ctx.getUIManager().syncBuildCommands();
+    m_ctx.getCompilerManager().onActiveDocumentChanged(active);
+    docManager.updateActiveTabTitle();
+    docManager.refreshIntellisenseConfig();
 }
 
 void WorkspaceManager::closeStandalone(Document* doc) {

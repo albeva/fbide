@@ -19,27 +19,17 @@ namespace fs = std::filesystem;
 namespace {
 
 // A leaf name must be a single path component — non-empty, no separators.
-auto isValidLeafName(const std::string& name) -> bool {
-    return !name.empty()
-        && name.find('/') == std::string::npos
-        && name.find('\\') == std::string::npos;
+auto isValidLeafName(const wxString& name) -> bool {
+    return !name.empty() && !name.Contains("/") && !name.Contains("\\");
 }
 
 // Ordering for a folder's children: folders before files, then
-// case-insensitive (ASCII) by filename.
+// case-insensitive by filename.
 auto nameLess(const Project::Node* lhs, const Project::Node* rhs) -> bool {
     if (lhs->isFolder() != rhs->isFolder()) {
         return lhs->isFolder(); // folders before files
     }
-    const auto fold = [](std::string str) {
-        for (auto& chr : str) {
-            if (chr >= 'A' && chr <= 'Z') {
-                chr = static_cast<char>(chr - 'A' + 'a');
-            }
-        }
-        return str;
-    };
-    return fold(lhs->path.filename().string()) < fold(rhs->path.filename().string());
+    return lhs->name().CmpNoCase(rhs->name()) < 0;
 }
 
 // Validate that no file in the subtree still has an open editor/tab — its
@@ -138,7 +128,7 @@ void Project::sortChildren(Node* folder) {
     }
 }
 
-auto Project::addFolder(Node* parent, const std::string& name) -> std::expected<Node*, Error> {
+auto Project::addFolder(Node* parent, const wxString& name) -> std::expected<Node*, Error> {
     if (parent == nullptr) {
         parent = m_root;
     }
@@ -147,7 +137,7 @@ auto Project::addFolder(Node* parent, const std::string& name) -> std::expected<
         return std::unexpected(Error::InvalidName);
     }
 
-    const auto path = parent->path / name;
+    const auto path = parent->path / toFsPath(name);
     std::error_code ec;
     if (fs::exists(path, ec)) {
         return std::unexpected(Error::Clash);
@@ -163,7 +153,7 @@ auto Project::addFolder(Node* parent, const std::string& name) -> std::expected<
     return node;
 }
 
-auto Project::addFile(Node* parent, const std::string& name) -> std::expected<Node*, Error> {
+auto Project::addFile(Node* parent, const wxString& name) -> std::expected<Node*, Error> {
     if (parent == nullptr) {
         parent = m_root;
     }
@@ -172,7 +162,7 @@ auto Project::addFile(Node* parent, const std::string& name) -> std::expected<No
         return std::unexpected(Error::InvalidName);
     }
 
-    const auto path = parent->path / name;
+    const auto path = parent->path / toFsPath(name);
     std::error_code ec;
     if (fs::exists(path, ec)) {
         return std::unexpected(Error::Clash);
@@ -293,14 +283,14 @@ auto Project::moveNode(Node* node, Node* newParent) -> std::expected<void, Error
     return {};
 }
 
-auto Project::renameNode(Node* node, const std::string& newName) -> std::expected<void, Error> {
+auto Project::renameNode(Node* node, const wxString& newName) -> std::expected<void, Error> {
     assert(node != nullptr);
     assert(node != m_root && "cannot rename the project root");
     if (!isValidLeafName(newName)) {
         return std::unexpected(Error::InvalidName);
     }
 
-    const auto newPath = node->path.parent_path() / newName;
+    const auto newPath = node->path.parent_path() / toFsPath(newName);
     std::error_code ec;
     if (fs::exists(newPath, ec)) {
         return std::unexpected(Error::Clash);
@@ -342,6 +332,22 @@ auto Project::setFilePath(Node* file, const fs::path& newPath) -> std::expected<
     }
     setNodePath(file, newPath);
     return {};
+}
+
+void Project::adoptDocument(Node* file, std::unique_ptr<Document> doc) {
+    assert(file != nullptr && file->isFile());
+    assert(doc != nullptr);
+    auto& slot = file->getFile()->doc;
+    assert((slot == nullptr || !slot->hasView()) && "adoptDocument: file is already open in the project");
+
+    const auto previous = std::exchange(slot, std::move(doc));
+    slot->bindToProject(this, file);
+    // Encoding and EOL were detected when the file was opened, exactly as they
+    // would be on opening it from the project. Only the type can be a choice
+    // stored in the project.
+    if (previous != nullptr && previous->isTypeOverridden() && !slot->isTypeOverridden()) {
+        slot->setType(previous->getType());
+    }
 }
 
 void Project::setNodePath(Node* node, const fs::path& newPath) {
@@ -531,7 +537,7 @@ auto Project::buildFromConfig(wxFileConfig& cfg) -> std::expected<void, Error> {
 
     // Parse folders into id → {basename, optional<parentId>}.
     struct ParsedFolder {
-        std::string basename;
+        fs::path basename;
         std::optional<Node::Id> parent;
     };
     std::unordered_map<Node::Id, ParsedFolder> parsedFolders;
@@ -540,7 +546,7 @@ auto Project::buildFromConfig(wxFileConfig& cfg) -> std::expected<void, Error> {
         if (!id) {
             return std::unexpected(Error::FormatError);
         }
-        ParsedFolder parsed { cfg.Read("/folders/" + uuidWx, wxEmptyString).utf8_string(), std::nullopt };
+        ParsedFolder parsed { toFsPath(cfg.Read("/folders/" + uuidWx, wxEmptyString)), std::nullopt };
         if (const wxString parentWx = cfg.Read("/folders/" + uuidWx + "/parent", wxEmptyString); !parentWx.empty()) {
             const auto parentId = parseNodeId(parentWx);
             if (!parentId) {
@@ -585,7 +591,7 @@ auto Project::buildFromConfig(wxFileConfig& cfg) -> std::expected<void, Error> {
         if (!id) {
             return std::unexpected(Error::FormatError);
         }
-        const auto basename = cfg.Read("/files/" + uuidWx, wxEmptyString).utf8_string();
+        const auto basename = toFsPath(cfg.Read("/files/" + uuidWx, wxEmptyString));
         Node* parent = m_root;
         if (const wxString parentWx = cfg.Read("/files/" + uuidWx + "/parent", wxEmptyString); !parentWx.empty()) {
             const auto parentId = parseNodeId(parentWx);

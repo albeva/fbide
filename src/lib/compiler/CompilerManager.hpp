@@ -142,10 +142,9 @@ public:
     [[nodiscard]] auto catalog() const -> const CompilerConfigCatalog& { return *m_catalog; }
 
     /// Apply the "matches active → empty" normalisation and store the
-    /// resulting selection on `project` (ephemeral → its source
-    /// document). The configuration dropdown handlers are the only
-    /// callers.
-    void setProjectConfiguration(ProjectBase& project, const wxString& pickedSlug) const;
+    /// resulting selection for `doc` with its project. The configuration
+    /// dropdown handlers are the only callers.
+    void setDocumentConfiguration(Document& doc, const wxString& pickedSlug) const;
 
     /// Create the toolbar configuration combobox and sync it to the
     /// active document. Called by `UIManager::configureToolBar` when it

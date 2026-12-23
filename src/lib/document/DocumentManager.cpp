@@ -27,6 +27,7 @@
 #include "editor/EditorPanel.hpp"
 #include "sidebar/SideBarManager.hpp"
 #include "ui/UIManager.hpp"
+#include "workspace/EphemeralProject.hpp"
 #include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
 
@@ -154,7 +155,7 @@ auto DocumentManager::openInclude(const Document& origin, const wxString& includ
     // (its fbc binary) — the same compiler a build of this document uses.
     const auto* originProject = origin.getProject();
     const auto& cfg = originProject != nullptr
-                        ? originProject->getCompilerConfig()
+                        ? originProject->getCompilerConfig(origin)
                         : m_ctx.getCompilerManager().catalog().resolveByPinnedSlug(std::nullopt);
 
     // Search order mirrors fbc's own resolution of `#include "..."`:
@@ -278,6 +279,14 @@ void DocumentManager::openEditorFor(Document& doc) {
     if (doc.getType() == DocumentType::FreeBASIC) {
         submitIntellisense(&doc, content.utf8_string());
     }
+}
+
+void DocumentManager::moveToProject(Document& doc, Project& project, Project::Node& node) {
+    // The project may spell the path differently (case, symlink), and watches
+    // are keyed by path: drop the old one before the document switches over.
+    m_watcher->removeDocument(doc);
+    project.adoptDocument(&node, m_ctx.getWorkspaceManager().ephemeral().release(&doc));
+    m_watcher->addDocument(doc);
 }
 
 void DocumentManager::closeEditor(Document& doc) {
@@ -443,6 +452,9 @@ auto DocumentManager::saveFileAs(Document& doc) -> bool {
     // Guard against overwriting a file that is already loaded in another
     // tab — the on-disk content would diverge from the open buffer.
     auto* clash = findByPath(newPath);
+    if (clash != nullptr && !clash->hasView()) {
+        clash = nullptr; // a project file without a tab — no buffer to diverge
+    }
     if (clash != nullptr && clash != &doc) {
         const auto answer = wxMessageBox(
             m_ctx.tr("messages.saveOverwriteOpenMessage"),
@@ -482,6 +494,8 @@ auto DocumentManager::saveFileAs(Document& doc) -> bool {
     doc.dismissExternalNotification(); // a save resolves any external-change bar
     doc.dismissSaveError();            // and clears a prior failed-save bar
     m_watcher->addDocument(doc);
+    // A standalone document may just have been saved over a project file.
+    m_ctx.getWorkspaceManager().claimOpenDocuments();
     refreshTitleFor(doc);
     promptRestartIfConfig(newPath);
     return true;
@@ -760,15 +774,15 @@ void DocumentManager::refreshIntellisenseConfig() {
         if (doc->getType() != DocumentType::FreeBASIC) {
             continue;
         }
-        const auto& cfg = doc->getProject()->getCompilerConfig();
-        signature += doc->isNew() ? std::string {} : doc->getFilePath().generic_string();
+        const auto& cfg = doc->getProject()->getCompilerConfig(*doc);
+        signature += doc->isNew() ? std::string {} : toUtf8(doc->getFilePath());
         signature += '\n';
         signature += cfg.compileCommand.utf8_string();
         signature += '\n';
-        signature += cfg.path.generic_string();
+        signature += toUtf8(cfg.path);
         signature += '\n';
     }
-    signature += ec ? std::string {} : cwd.generic_string();
+    signature += ec ? std::string {} : toUtf8(cwd);
     if (m_intellisenseConfigSig == signature) {
         return;
     }
@@ -793,7 +807,7 @@ void DocumentManager::refreshIntellisenseConfig() {
         if (doc->getType() != DocumentType::FreeBASIC) {
             continue;
         }
-        const auto& cfg = doc->getProject()->getCompilerConfig();
+        const auto& cfg = doc->getProject()->getCompilerConfig(*doc);
         const auto base = doc->isNew() ? std::filesystem::path {} : doc->getFilePath().parent_path();
         const auto args = CompileCommand::extractIncludesAndDefines(cfg.compileCommand);
         // -i dirs: a relative one anchors to the document's folder (fbc's working

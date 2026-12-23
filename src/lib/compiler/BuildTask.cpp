@@ -27,10 +27,11 @@ auto BuildTask::compilerLog() const -> CompilerLog& {
     return m_ctx.getUIManager().getCompilerLog();
 }
 
-BuildTask::BuildTask(Context& ctx, ProjectBase& project)
+BuildTask::BuildTask(Context& ctx, ProjectBase& project, Document& source)
 : m_ctx(ctx)
 , m_project(&project)
-, m_config(project.getCompilerConfig()) {}
+, m_document(&source)
+, m_config(project.getCompilerConfig(source)) {}
 
 BuildTask::~BuildTask() {
     if (m_process != nullptr) {
@@ -170,10 +171,11 @@ void BuildTask::onCompileFinished(const ProcessResult& result) {
 
     appendSystemInfo();
 
-    // Record the produced executable on the project so subsequent
-    // run() invocations (without a fresh compile) can find it.
-    if (auto* project = getProject()) {
-        project->setArtefact(toFsPath(m_compiledFile));
+    // Record the produced executable against the document it was built from, so
+    // subsequent run() invocations (without a fresh compile) can find it. The
+    // user may have switched to another document while the compiler ran.
+    if (const auto* doc = getDocument()) {
+        doc->getProject()->setArtefact(*doc, toFsPath(m_compiledFile));
     }
 
     if (!m_shouldRun) {
@@ -371,6 +373,10 @@ void BuildTask::cleanupTempFiles() {
 
 auto BuildTask::getProject() const -> ProjectBase* {
     return m_ctx.getWorkspaceManager().contains(m_project) ? m_project : nullptr;
+}
+
+auto BuildTask::getDocument() const -> Document* {
+    return m_ctx.getDocumentManager().contains(m_document) ? m_document : nullptr;
 }
 
 void BuildTask::kill() {
