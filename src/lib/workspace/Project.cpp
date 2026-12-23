@@ -78,16 +78,9 @@ auto Project::makeDocument(const fs::path& path) const -> std::unique_ptr<Docume
 
 auto Project::makeNodeId() const -> Node::Id {
     // Random ids practically never collide, but guarantee uniqueness within the
-    // project by re-rolling on the rare clash with an existing node. Ids that
-    // differ only by case clash too: they are INI keys, which ignore case.
-    const auto clashes = [this](const Node::Id id) {
-        const auto text = id.string();
-        return std::ranges::any_of(m_nodes | std::views::keys, [&text](const Node::Id other) {
-            return text.IsSameAs(other.string(), false);
-        });
-    };
+    // project by re-rolling on the rare clash with an existing node.
     auto id = Node::Id::generate();
-    while (clashes(id)) {
+    while (m_nodes.contains(id)) {
         id = Node::Id::generate();
     }
     return id;
@@ -135,15 +128,15 @@ auto Project::attachNode(Node* parent, const Node::Id id, fs::path path, Node::E
         file->doc = makeDocument(ptr->path);
         file->doc->bindToProject(this, ptr);
     }
-    parent->getFolder()->children.push_back(ptr);
+    insertChild(parent, ptr);
     return ptr;
 }
 
-void Project::sortChildren(Node* folder) {
-    auto* data = folder->getFolder();
-    switch (data->sort) {
+void Project::insertChild(Node* folder, Node* child) {
+    auto& [sort, children] = *folder->getFolder();
+    switch (sort) {
     case Node::SortOrder::Name:
-        std::ranges::sort(data->children, nameLess);
+        children.insert(std::ranges::upper_bound(children, child, nameLess), child);
         break;
     }
 }
@@ -168,7 +161,6 @@ auto Project::addFolder(Node* parent, const wxString& name) -> std::expected<Nod
     }
 
     auto* node = attachNode(parent, path, Node::Folder {});
-    sortChildren(parent);
     changed();
     return node;
 }
@@ -194,7 +186,6 @@ auto Project::addFile(Node* parent, const wxString& name) -> std::expected<Node*
     }
 
     auto* node = attachNode(parent, path, Node::File {});
-    sortChildren(parent);
     changed();
     return node;
 }
@@ -217,9 +208,7 @@ auto Project::ensureFolderChain(const fs::path& dir) -> std::expected<Node*, Err
     if (!parent) {
         return std::unexpected(parent.error());
     }
-    auto* node = attachNode(*parent, (*parent)->path / dir.filename(), Node::Folder {});
-    sortChildren(*parent);
-    return node;
+    return attachNode(*parent, (*parent)->path / dir.filename(), Node::Folder {});
 }
 
 auto Project::addExisting(const fs::path& path) -> std::expected<Node*, Error> {
@@ -267,12 +256,10 @@ auto Project::attachExisting(const fs::path& existing) -> std::expected<Node*, E
     if (!parent) {
         return std::unexpected(parent.error());
     }
-    auto* node = attachNode(
+    return attachNode(
         *parent, (*parent)->path / path.filename(),
         isDir ? Node::Entry { Node::Folder {} } : Node::Entry { Node::File {} }
     );
-    sortChildren(*parent);
-    return node;
 }
 
 void Project::removeNode(Node* node) {
@@ -450,13 +437,10 @@ auto Project::isTaken(const fs::path& path, const Node* self) const -> bool {
 }
 
 void Project::relocate(Node* node, Node* newParent, const fs::path& newPath) {
+    std::erase(node->parent->getFolder()->children, node);
     setNodePath(node, newPath);
-    if (node->parent != newParent) {
-        std::erase(node->parent->getFolder()->children, node);
-        node->parent = newParent;
-        newParent->getFolder()->children.push_back(node);
-    }
-    sortChildren(newParent);
+    node->parent = newParent;
+    insertChild(newParent, node); // the name may have changed
 }
 
 void Project::detachNode(Node* node) {
@@ -535,15 +519,6 @@ auto Project::getSources() const -> std::vector<Document*> {
 
 // --- Persistence -----------------------------------------------------------
 
-void Project::sortTree(Node* folder) {
-    sortChildren(folder);
-    for (auto* child : folder->getFolder()->children) {
-        if (child->isFolder()) {
-            sortTree(child);
-        }
-    }
-}
-
 auto Project::saveTo(const fs::path& projectFile) const -> std::expected<void, Error> {
     if (!ProjectFile::write(projectFile, ProjectFile::format(*this))) {
         return std::unexpected(Error::IoError);
@@ -558,7 +533,6 @@ auto Project::loadFrom(const fs::path& projectFile, CompilerConfigCatalog& catal
     if (!text) {
         return std::unexpected(std::move(text).error());
     }
-    project->sortTree(project->m_root);
     project->m_projectFile = projectFile;
     project->m_fileText = std::move(*text);
     project->m_savedText = ProjectFile::format(*project);

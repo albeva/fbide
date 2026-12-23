@@ -38,6 +38,8 @@ namespace detail {
         /// Parse a base-62 string. Throws `std::runtime_error` on an invalid
         /// character or 64-bit overflow. Round-trips `toString`.
         [[nodiscard]] static auto fromString(const wxString& text) -> std::uint64_t;
+        /// The value of the same string in upper case.
+        [[nodiscard]] static auto toUpper(std::uint64_t value) -> std::uint64_t;
     };
 } // namespace detail
 
@@ -107,6 +109,9 @@ public:
     /// `wxString` constructor.
     [[nodiscard]] auto string() const -> wxString { return detail::IdValue::toString(m_value); }
 
+    /// The id whose string form is this one's in upper case.
+    [[nodiscard]] auto toUpper() const -> IdentifierBase { return IdentifierBase { detail::IdValue::toUpper(m_value) }; }
+
     /// Comparable to itself; ordering follows the underlying value.
     constexpr auto operator<=>(const IdentifierBase&) const = default;
 
@@ -115,6 +120,23 @@ public:
 
 private:
     std::uint64_t m_value {};
+};
+
+/// Hash for containers of ids that are written as INI keys, where case doesn't
+/// count. Use together with `EqualIgnoringCase`.
+struct HashIgnoringCase final {
+    template<typename Tag, IdKind Kind>
+    auto operator()(const IdentifierBase<Tag, Kind>& id) const -> std::size_t {
+        return std::hash<std::uint64_t> {}(id.toUpper().value());
+    }
+};
+
+/// Whether the string forms of two ids differ in case at most.
+struct EqualIgnoringCase final {
+    template<typename Tag, IdKind Kind>
+    auto operator()(const IdentifierBase<Tag, Kind>& lhs, const IdentifierBase<Tag, Kind>& rhs) const -> bool {
+        return lhs == rhs || lhs.toUpper() == rhs.toUpper();
+    }
 };
 
 } // namespace fbide

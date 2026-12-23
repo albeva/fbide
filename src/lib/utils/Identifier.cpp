@@ -14,6 +14,8 @@ namespace {
 /// Digit set for base-62 encoding. Order fixes the value of each character.
 constexpr std::string_view kBase62Alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 constexpr std::uint64_t kBase = 62;
+constexpr std::uint64_t kFirstLower = kBase62Alphabet.find('a');
+constexpr std::uint64_t kLetters = 26;
 } // namespace
 
 auto detail::IdValue::random() -> std::uint64_t {
@@ -75,4 +77,13 @@ auto detail::IdValue::fromString(const wxString& text) -> std::uint64_t {
         value = value * kBase + digit;
     }
     return value;
+}
+
+auto detail::IdValue::toUpper(std::uint64_t value) -> std::uint64_t {
+    std::uint64_t upper = 0;
+    for (std::uint64_t place = 1; value > 0; value /= kBase, place *= kBase) {
+        const auto digit = value % kBase;
+        upper += (digit < kFirstLower ? digit : digit - kLetters) * place;
+    }
+    return upper;
 }

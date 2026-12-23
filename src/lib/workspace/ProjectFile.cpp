@@ -170,8 +170,8 @@ private:
 
     wxFileConfig& m_cfg;
     Project& m_project;
-    std::unordered_set<Node::Id> m_ids;       ///< Every id seen so far.
-    std::unordered_set<Node::Id> m_folderIds; ///< Ids that may own sections.
+    std::unordered_set<Node::Id, HashIgnoringCase, EqualIgnoringCase> m_ids; ///< Every id seen so far.
+    std::unordered_set<Node::Id> m_folderIds;                                ///< Ids that may own sections.
 };
 } // namespace fbide
 

@@ -311,12 +311,12 @@ private:
     /// no event sink yet — `DocumentManager` sets the sink when it opens it).
     [[nodiscard]] auto makeDocument(const std::filesystem::path& path) const -> std::unique_ptr<Document>;
 
-    /// Mint a node id that is unique within this project, ignoring case: a random
-    /// id, re-rolled on the (astronomically rare) clash with an existing node.
+    /// Mint a node id that is unique within this project: a random id, re-rolled
+    /// on the (astronomically rare) clash with an existing node.
     [[nodiscard]] auto makeNodeId() const -> Node::Id;
 
     /// Allocate a node under `parent`, register it in the arena + path index,
-    /// and append it to the parent's children (caller re-sorts).
+    /// and add it to the parent's children.
     auto attachNode(Node* parent, std::filesystem::path path, Node::Entry entry) -> Node*;
     /// Overload that adopts an explicit `id` — used when loading a `.fbp` so
     /// node ids round-trip. No filesystem side-effects.
@@ -338,8 +338,9 @@ private:
     /// Add `path` to the tree without reporting the change.
     auto attachExisting(const std::filesystem::path& existing) -> std::expected<Node*, Error>;
 
-    /// Sort a folder's children per its `SortOrder`.
-    void sortChildren(Node* folder);
+    /// Put `child` among the children of `folder`, where the folder's `SortOrder`
+    /// wants it. The children are always in order, so this is cheap.
+    static void insertChild(Node* folder, Node* child);
 
     /// Take `node` out of its parent folder and tear it down with its subtree.
     void detachNode(Node* node);
@@ -348,24 +349,22 @@ private:
     /// the arena). Caller first unlinks `node` from its parent.
     void destroySubtree(Node* node);
 
-    /// Recursively sort `folder` and every descendant folder per its `SortOrder`.
-    void sortTree(Node* folder);
-
     /// Save, and tell the listener. Called after every successful mutation, so
     /// the `.fbp` always mirrors the model.
     void changed();
 
-    ConfigManager& m_config;                                     ///< Source of document encoding/EOL/type defaults.
-    wxString m_name;                                             ///< Project display name (title bar + tree root label).
-    std::filesystem::path m_projectFile;                         ///< `.fbp` path for auto-save (empty = not persisted).
-    wxString m_savedText;                                        ///< What `m_projectFile` holds, in the form we write.
-    wxString m_fileText;                                         ///< What `m_projectFile` holds, as it was read or written last.
-    wxString m_sessionFile = ".fbide/session.ini";               ///< Session file, relative to the root.
-    std::unique_ptr<ProjectSession> m_session;                   ///< Session sidecar (null until loaded from disk).
-    std::function<void()> m_listener;                            ///< Told about changes, see `onChange`.
-    std::unordered_map<Node::Id, std::unique_ptr<Node>> m_nodes; ///< Owning node arena.
-    std::unordered_map<wxString, Node*> m_pathMap;               ///< `spellingKey` of the path → node index (all nodes).
-    Node* m_root = nullptr;                                      ///< Tree root (real anchor directory).
+    ConfigManager& m_config;                       ///< Source of document encoding/EOL/type defaults.
+    wxString m_name;                               ///< Project display name (title bar + tree root label).
+    std::filesystem::path m_projectFile;           ///< `.fbp` path for auto-save (empty = not persisted).
+    wxString m_savedText;                          ///< What `m_projectFile` holds, in the form we write.
+    wxString m_fileText;                           ///< What `m_projectFile` holds, as it was read or written last.
+    wxString m_sessionFile = ".fbide/session.ini"; ///< Session file, relative to the root.
+    std::unique_ptr<ProjectSession> m_session;     ///< Session sidecar (null until loaded from disk).
+    std::function<void()> m_listener;              ///< Told about changes, see `onChange`.
+    /// Owning node arena. The ids are keys in the `.fbp`, which ignores their case.
+    std::unordered_map<Node::Id, std::unique_ptr<Node>, HashIgnoringCase, EqualIgnoringCase> m_nodes;
+    std::unordered_map<wxString, Node*> m_pathMap; ///< `spellingKey` of the path → node index (all nodes).
+    Node* m_root = nullptr;                        ///< Tree root (real anchor directory).
 };
 
 } // namespace fbide

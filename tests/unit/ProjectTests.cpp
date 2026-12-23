@@ -130,6 +130,16 @@ TEST(ProjectNodeIdTest, StringRoundTrip) {
     EXPECT_EQ((Project::Node::Id { id.string() }), id);
 }
 
+TEST(ProjectNodeIdTest, CaseCanBeIgnored) {
+    using Id = Project::Node::Id;
+    EXPECT_EQ(Id { "aZ3kP9q" }.toUpper().string(), "AZ3KP9Q");
+    EXPECT_EQ(Id { "zzzzzzzzzz" }.toUpper().string(), "ZZZZZZZZZZ");
+    EXPECT_EQ(Id {}.toUpper(), Id {});
+    std::unordered_set<Id, HashIgnoringCase, EqualIgnoringCase> ids { Id { "aZ3kP9q" } };
+    EXPECT_TRUE(ids.contains(Id { "Az3Kp9Q" }));
+    EXPECT_FALSE(ids.contains(Id { "aZ3kP9r" }));
+}
+
 TEST(ProjectNodeIdTest, FromStringThrowsOnMalformed) {
     const auto make = [] { return Project::Node::Id { "not-a-uuid" }; };
     EXPECT_THROW(make(), std::exception);
@@ -631,6 +641,33 @@ TEST_F(ProjectTest, RenameRejectsInvalidName) {
 }
 
 // --- sorting ---------------------------------------------------------------
+
+TEST_F(ProjectTest, ChildrenStaySortedAfterEveryChange) {
+    auto project = makePersistent();
+    fs::create_directories(rootDir() / "lib");
+    std::vector<fs::path> paths { rootDir() / "lib" };
+    for (const char* name : { "m.bas", "Z.bas", "a.bas", "src/x.bas", "B.bas", "src/C.bas" }) {
+        paths.push_back(rootDir() / name);
+    }
+    ASSERT_FALSE(project.addExisting(paths).refused);
+    const auto names = [](const Project::Node* folder) {
+        wxString text;
+        for (const auto* child : folder->getFolder()->children) {
+            text += child->name() + " ";
+        }
+        return text;
+    };
+    auto* root = project.getRoot();
+    auto* src = project.findByPath(rootDir() / "src");
+    EXPECT_EQ(names(root), "lib src a.bas B.bas m.bas Z.bas ");
+    EXPECT_EQ(names(src), "C.bas x.bas ");
+
+    ASSERT_TRUE(project.setFilePath(project.findByPath(rootDir() / "a.bas"), rootDir() / "n.bas").has_value());
+    EXPECT_EQ(names(root), "lib src B.bas m.bas n.bas Z.bas ");
+    ASSERT_TRUE(project.setFilePath(project.findByPath(rootDir() / "m.bas"), rootDir() / "src" / "m.bas").has_value());
+    EXPECT_EQ(names(root), "lib src B.bas n.bas Z.bas ");
+    EXPECT_EQ(names(src), "C.bas m.bas x.bas ");
+}
 
 TEST_F(ProjectTest, ChildrenSortedFoldersFirstThenByName) {
     auto project = makePersistent();
@@ -1156,6 +1193,13 @@ TEST_F(ProjectFileTest, SessionFileMustBeInsideTheProject) {
         expectError("format=1\nname=demo\nsession=" + path + "\n", Kind::InvalidEntry, "session=" + path);
     }
 #endif
+}
+
+TEST_F(ProjectFileTest, IdsMustDifferInMoreThanCase) {
+    expectError(
+        header() + "[folders]\naZ3kP9q=src\n[files]\nd4Rb9nW=a.bas\n[files/aZ3kP9q]\nD4RB9NW=b.bas\n",
+        Kind::InvalidEntry, "[files/aZ3kP9q] D4RB9NW=b.bas"
+    );
 }
 
 TEST_F(ProjectFileTest, NamesThatDifferInCaseAreOneFileWhereCaseIsIgnored) {
