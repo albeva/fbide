@@ -331,6 +331,8 @@ void Document::setSessionAttributes(wxConfigBase& cfg, const SessionScope scope)
             }
             if (!folds.empty()) {
                 cfg.Write("folds", folds);
+            } else {
+                cfg.DeleteEntry("folds", false); // from when something was folded
             }
         }
     }

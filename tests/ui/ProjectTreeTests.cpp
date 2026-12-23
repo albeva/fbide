@@ -939,6 +939,21 @@ TEST_F(ProjectTreeTests, NewProjectReplacesTheOpenOneOnceItIsWritten) {
     EXPECT_EQ(documents().getCount(), 0U);
 }
 
+TEST_F(ProjectTreeTests, UnfoldedCodeStaysUnfolded) {
+    auto& workspace = m_ctx->getWorkspaceManager();
+    m_ctx->getConfigManager().config()["editor"]["folderMargin"] = true;
+    write("main.bas", "Sub first()\n    print 1\nEnd Sub\n");
+    auto* editor = workspace.openFile(m_root / "main.bas")->getEditor();
+    editor->Colourise(0, -1);
+    editor->FoldLine(0, wxSTC_FOLDACTION_CONTRACT);
+    workspace.saveProjectSession();
+    EXPECT_NE(read(".fbide/session.ini").find("folds=0"), std::string::npos) << read(".fbide/session.ini");
+
+    editor->FoldLine(0, wxSTC_FOLDACTION_EXPAND);
+    workspace.saveProjectSession();
+    EXPECT_EQ(read(".fbide/session.ini").find("folds="), std::string::npos);
+}
+
 TEST_F(ProjectTreeTests, ChangedIncludeWithoutTabIsReadAgain) {
     write("util.bi", "Sub first()\nEnd Sub\n");
     write("main.bas", "#include \"util.bi\"\n");
