@@ -52,6 +52,7 @@ add_executable(tests
     unit/ValueMergeTests.cpp
     unit/VersionTests.cpp
     unit/script/ScriptBytecodeTests.cpp
+    unit/script/ScriptBytecodeText.cpp
     unit/script/ScriptCheckerTests.cpp
     unit/script/ScriptCommandTests.cpp
     unit/script/ScriptEnvironmentTests.cpp

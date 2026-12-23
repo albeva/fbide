@@ -127,7 +127,7 @@ The file part SHALL provide `FolderExists`, `MkDir`, `RmDir`, `CurDir`, `ChDir`,
 - **THEN** the link is gone, and the other folder is unchanged
 
 ### Requirement: Listing a folder with Dir
-`Dir(pattern, attributes, found)` SHALL return the name of the first file in a folder that matches, and `Dir()` the next one, until it returns an empty string. The pattern can have `*` and `?` in its last part. The attributes are FreeBASIC's `fbReadOnly`, `fbHidden`, `fbSystem`, `fbDirectory`, `fbArchive` and `fbNormal`, which are provided as constants. Names are returned in sorted order on every platform.
+`Dir(pattern, attributes, found)` SHALL return the name of the first file in a folder that matches, and `Dir()` the next one, until it returns an empty string. The pattern can have `*` and `?` in its last part. The attributes are FreeBASIC's `fbReadOnly`, `fbHidden`, `fbSystem`, `fbDirectory`, `fbArchive` and `fbNormal`, which are provided as constants. Names are returned in sorted order on every platform. Names that aren't valid Unicode are left out.
 
 #### Scenario: Files of a folder
 - **WHEN** a script calls `Dir("src/*.bas")` and then `Dir()` until the result is empty, and `src` has `b.bas`, `a.bas`, `c.txt` and a folder `d.bas`

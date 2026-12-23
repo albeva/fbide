@@ -33,12 +33,14 @@ See proposal.md for the motivation. What shapes the approach:
 | `Diagnostic.hpp` | `Position`, `ErrorCode`, `Diagnostic` |
 | `Lexer`, `Token.hpp` | source to a `std::vector<Token>` |
 | `Ast.hpp`, `Parser` | tokens to a tree |
-| `Value` | `Type`, `Value`, `Array`, `Record`, numbers to text and back |
+| `Value`, `Shared.hpp` | `Type`, `Value`, `Array`, `Record`, numbers to text and back, and how copies share memory |
+| `Signature.hpp` | parameters and result of a procedure or function |
 | `Operators` | what operators do with types and values, conversions |
 | `Environment`, `HostTypes.hpp` | what the host provides, and how C++ functions become functions of a script |
+| `Columns.hpp` | the columns that `,` in `Print` and `Print #` goes to |
 | `Names` | what a script has declared, and the rules for finding a name |
 | `Checker` | names, types and conversions, written into the tree |
-| `Bytecode`, `Generator` | instructions, and the translation of the checked tree to them |
+| `Bytecode.hpp`, `Generator` | instructions, and the translation of the checked tree to them |
 | `Machine` | executes bytecode |
 | `BytecodeFile`, `Bytes.hpp` | bytecode to bytes and back |
 | `Script` | the interface for hosts: compile, run, save and load |
@@ -151,15 +153,15 @@ Two passes: the first collects the namespaces, constants, types and procedures o
 
 A checked tree is translated to bytecode, which a stack machine executes. The tree is then discarded.
 
-- `Generator` turns each procedure into a list of instructions of fixed size: an opcode and two numbers. Constants, types and functions of the host are in tables that the numbers refer to. The position of each instruction is in a second list, which only errors need.
+- `Generator` turns each procedure into a list of instructions of fixed size: an opcode and two numbers. Constants, types and functions of the host are in tables that the numbers refer to, each of them once. The position of each instruction is in a second list, which only errors need.
 - `Machine` has a stack of values, with the variables of the active procedures and intermediate results, and a list of frames. Calls of a script only add a frame, so they don't use the stack of the thread.
 - A reference (`ByRef`, or the target of an assignment) is a variable plus the steps to a part of it, such as "field 2, index 5", not a C++ pointer to that part. So `Foo a(1).name` stays valid when `Foo` changes the size of `a`: the steps are followed again at each use. References are on a stack of their own. Which parameters are references is known when the code is generated, so ordinary variables pay nothing for it.
 - The checker has inserted all conversions, so `Binary` and `Convert` are the only instructions that calculate, with the functions in `Operators` that the checker also uses for constants. Both can't differ.
-- `Value` wraps a `std::variant` of the four types, a record and an array. Integer arithmetic wraps like FreeBASIC's, computed unsigned to avoid undefined behaviour. The smallest `Integer` divided by -1 is handled as well.
+- `Value` wraps a `std::variant` of the four types, a record and an array. Strings, records and arrays are shared by all copies of a value until one of them changes, so a `Value` has 16 bytes and copying one is always cheap. `as` looks at a value, and `change` makes a copy first when others have it too. The machine follows a reference with `look` or `change` for the same reason. Integer arithmetic wraps like FreeBASIC's, computed unsigned to avoid undefined behaviour. The smallest `Integer` divided by -1 is handled as well.
 - `For` compares after each step and also notices when the step went past the largest `Integer`.
 - Errors while running and cancelling are C++ exceptions inside the machine, caught in one place, where the frames still show the active procedures. `run` also catches `std::exception` from host functions, and never throws.
 - The machine doesn't check bytecode again. It comes from the generator, or from a file that the generator's result was saved to, see D17.
-- `toText` lists the instructions, for tests and debugging. Debug builds assert that each procedure leaves the stacks as it found them.
+- The tests list the instructions with `toText`, which is part of them. Debug builds assert that each procedure leaves the stacks as it found them.
 
 *Alternative:* walking the tree needs one class less, and was the first version. It uses the stack of the thread for calls of the script, so recursion needed a measured limit and a thread with a large stack. It also can't stop in the middle of a script and go on later. Bytecode has neither problem, and it gives a base for addons: a machine can stay alive between calls from the host, be paused, and be stepped by a debugger. None of that is part of this change.
 
@@ -168,7 +170,8 @@ A checked tree is translated to bytecode, which a stack machine executes. The tr
 - The engine starts no threads. `run` returns when the script has ended, and can be called on any thread. The host's callbacks are called on that thread.
 - Cancelling is a `const std::atomic<bool>*`, tested at each jump back, each call, and after each function of the host. Code without these ends by itself. Host functions see it through `Call`.
 - At most 10,000 nested calls. They take only memory. The limit makes an endless recursion end soon.
-- The parser, checker and generator, and copies of values, are recursive. Expressions and blocks can have 200 levels, and records 50, which fits the stack of any thread.
+- Values of a `Script` are shared by all its runs, also on different threads. So the number of owners is atomic.
+- The parser, checker and generator, and making and freeing values, are recursive. Expressions and blocks can have 200 levels, and records 50, which fits the stack of any thread.
 - `fbide script` runs the script on the main thread, as it has nothing else to do. The IDE will run scripts on a thread of its own.
 
 ### D9: Diagnostics
@@ -187,7 +190,7 @@ A checked tree is translated to bytecode, which a stack machine executes. The tr
 - Built on `std::filesystem` with `std::error_code`. Paths are converted from UTF-8 with `char8_t` strings, never with `path(std::string)`, which uses the system code page on Windows.
 - Relative paths are resolved with `Call`, never with the current folder of the process. `ChDir` changes the folder of the run.
 - Statuses have the codes of FreeBASIC 1.10.1 where it has the function: 2 for a missing file, 1 for a wrong file number, -1 for folders and `Name`.
-- `Dir` reads the whole folder at the first call and sorts it. The attributes come from the system on Windows; elsewhere they follow from the name and the permissions, as in FreeBASIC.
+- `Dir` reads the whole folder at the first call and sorts it. Like `Glob`, it leaves out names that aren't valid Unicode, which Windows allows, as a script can't have them. The attributes come from the system on Windows; elsewhere they follow from the name and the permissions, as in FreeBASIC.
 - `Name` checks for the target first, as `rename` replaces it on Linux and macOS but not on Windows. Another program can create the file between the two steps; that is accepted.
 - `CopyIfChanged` compares size and time. On Windows a copy keeps the time of the source, elsewhere it gets the current time. "Older than the source" is right for both.
 - `Glob` splits the pattern into names, lists one folder per name, and sorts the final list by bytes. It never enters a link to a folder for `**`.
@@ -207,7 +210,7 @@ A checked tree is translated to bytecode, which a stack machine executes. The tr
 
 - `RecordType` has a name and a list of fields, each with a type and, for an array, its bounds. The program owns these; `Type` and `Record` refer to them. A `Record` is a list of values in the order of the fields.
 - A field can only use types declared above it. So a type can't contain itself, and its default value is finite. FreeBASIC has the same rule.
-- Arrays and records are plain C++ values, so assigning copies deeply and nothing needs to be freed. Passing them to procedures doesn't copy. Functions of the host get a copy, and what they change is copied back.
+- Arrays and records behave like plain C++ values: after assigning, both are independent at every level. The copy is only made when one of them changes, and only of the parts on the way to the change (D7). They can't contain themselves, so counting owners is enough to free them. Functions of the host get an array as a `std::vector`, and what they change is copied back. Strings that they only look at (`const std::string&`) aren't copied.
 - All arrays are dynamic. FreeBASIC distinguishes fixed arrays, which `ReDim` refuses and `Erase` only resets. Scripts have one kind, so `Erase` always empties. This is the one place where shared syntax differs on purpose.
 - An array can have 16 million values, counting those inside its records. This turns a mistake in a bound into an error instead of using up the memory.
 - Values for a whole record (`Type<Asset>("a", 1)`) and default values of fields are left out. They can be added without changing anything here.

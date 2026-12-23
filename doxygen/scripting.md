@@ -78,6 +78,9 @@ The types come from the C++ function, so they can't differ from it:
 | `Status` | `Integer`, the code. A failure stops the script when it ignores the result |
 | `std::expected<T, std::string>` | `T`. An error stops the script with that message |
 
+Take texts that don't change as `const std::string&`, which doesn't copy
+them. Arrays are always copied.
+
 A function can take a `Call&` before the other parameters, to resolve paths
 against the folder of the script, print, or see that the script was
 cancelled. Several functions can have the same name when their parameters
@@ -158,12 +161,16 @@ a stack of references. A reference is a variable and the steps to a part of
 it, not a pointer, so it stays valid when an array changes its size. Calls
 of a script don't use the stack of the thread.
 
-`toText` in `Bytecode.hpp` lists the instructions of a procedure.
-`ScriptBytecodeTests` show what the generator makes of each construct.
+Copies of a `Value` share texts, arrays and records until one of them
+changes. Read with `as`, and use `change` only to write: it makes a copy when
+others have the same.
+
+`ScriptBytecodeTests` show what the generator makes of each construct, with
+`toText` from `ScriptBytecodeText.hpp` in the tests.
 
 To add an instruction: add it to `Opcode` with its operands and effect on
-the stack, to `describeOpcode`, to `Machine::execute`, and emit it in
-`Generator`. Raise `kBytecodeVersion` in `BytecodeFile.cpp`, also when the
+the stack, to `Machine::execute`, to `describeOpcode` in the tests, and emit it
+in `Generator`. Raise `kBytecodeVersion` in `BytecodeFile.cpp`, also when the
 generator makes something else of a script, so that saved scripts from
 before are refused. Debug builds assert that statements leave nothing on the
 stacks.

@@ -170,6 +170,12 @@ TEST(ScriptParserTests, Dim) {
     EXPECT_EQ(variables[5].bounds->upper, nullptr);
 }
 
+/// Only the word means a dynamic array, and not a text with the same letters.
+TEST(ScriptParserTests, BoundsFromATextAreNotAny) {
+    const auto parsed = parse("Dim a(\"any\") As Integer");
+    EXPECT_EQ(show(first<DimStatement>(parsed).variables[0].bounds->upper), "\"any\"");
+}
+
 TEST(ScriptParserTests, DimWithTheTypeFirst) {
     const auto parsed = parse("Dim As Integer a, b(2) = {1, 2, 3}, c = 5");
     const auto& variables = first<DimStatement>(parsed).variables;

@@ -39,7 +39,7 @@ auto Files::find(const std::int64_t number) -> Entry* {
 auto Files::close(const std::int64_t number) -> Status {
     const auto it = m_entries.find(number);
     if (it == m_entries.end()) {
-        return failure("close a file", "no file has the number " + std::to_string(number));
+        return failure("close a file", notOpen(number));
     }
     auto entry = std::move(it->second);
     m_entries.erase(it);

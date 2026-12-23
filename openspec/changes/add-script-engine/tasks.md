@@ -100,3 +100,13 @@ Tests use a temporary folder of their own and delete only that.
 - [x] 14.4 Set the variables of namespaces before the program starts. Verify with a procedure that is called above its namespace.
 - [x] 14.5 Compare the tests that both accept with FreeBASIC 1.10.1, and add a sample script with namespaces.
 - [x] 14.6 Describe namespaces in `docs/scripting.md` and `doxygen/scripting.md`. Verify that all examples in the guide compile with both.
+
+## 15. Memory and cleanup (design D7)
+
+- [x] 15.1 Share strings, arrays and records between copies of a `Value` until one changes. Verify with `ScriptValueTests` and `ScriptRunTests` that copies stay independent at every level, also in procedures and on several threads.
+- [x] 15.2 Pass strings to functions of the host without copying, and append with `&` in place. Verify that a function sees the text of the script itself.
+- [x] 15.3 Refuse a text as the bound of an array, also `"any"`. Verify with `ScriptParserTests` and `ScriptCheckerTests`.
+- [x] 15.4 Leave out names that aren't valid Unicode in `Dir`. Verify with `ScriptFileLibraryTests` on Windows.
+- [x] 15.5 Store each constant once, and free the memory of an array with `Erase`. Verify with `ScriptBytecodeTests` that 0 and -0 stay different.
+- [x] 15.6 Use what the listing of a folder tells in `Glob`, instead of asking for each file.
+- [x] 15.7 Move `Signature` out of `Ast.hpp`, so that hosts and the library don't include the tree, and `toText` for bytecode to the tests.

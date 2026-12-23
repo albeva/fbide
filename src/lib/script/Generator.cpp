@@ -5,6 +5,7 @@
 // https://github.com/albeva/fbide
 //
 #include "script/Generator.hpp"
+#include "script/Bytes.hpp"
 using namespace fbide::script;
 
 Generator::Generator(Program& program)
@@ -71,8 +72,13 @@ auto Generator::emit(const Opcode opcode, const Position position, const std::si
 }
 
 void Generator::emitConstant(Value value, const Position position) {
-    m_bytecode.constants.push_back(std::move(value));
-    emit(Opcode::PushConstant, position, m_bytecode.constants.size() - 1);
+    ByteWriter writer;
+    writer.value(value);
+    const auto [it, isNew] = m_constants.try_emplace(writer.bytes(), m_bytecode.constants.size());
+    if (isNew) {
+        m_bytecode.constants.push_back(std::move(value));
+    }
+    emit(Opcode::PushConstant, position, it->second);
 }
 
 void Generator::emitConvert(const BaseType from, const BaseType to, const Position position) {
@@ -103,6 +109,15 @@ auto Generator::addType(const Type& type) -> std::size_t {
     }
     types.push_back(type);
     return types.size() - 1;
+}
+
+template<typename T>
+auto Generator::addHostName(std::vector<const T*>& list, const T* item) -> std::size_t {
+    const auto [it, isNew] = m_hostNames.try_emplace(item, list.size());
+    if (isNew) {
+        list.push_back(item);
+    }
+    return it->second;
 }
 
 // ---------------------------------------------------------------------------
@@ -524,19 +539,11 @@ void Generator::generateHostCall(const Expression& expression, const HostCallExp
             generate(argument);
         }
     }
-    const auto [it, isNew] = m_hostNames.try_emplace(node.function, m_bytecode.functions.size());
-    if (isNew) {
-        m_bytecode.functions.push_back(node.function);
-    }
-    emit(Opcode::CallHost, expression.position, it->second, ignoresResult ? 1 : 0);
+    emit(Opcode::CallHost, expression.position, addHostName(m_bytecode.functions, node.function), ignoresResult ? 1 : 0);
 }
 
 void Generator::generate(const Expression& expression, const HostVariableExpression& node) {
-    const auto [it, isNew] = m_hostNames.try_emplace(node.variable, m_bytecode.variables.size());
-    if (isNew) {
-        m_bytecode.variables.push_back(node.variable);
-    }
-    emit(Opcode::LoadHost, expression.position, it->second);
+    emit(Opcode::LoadHost, expression.position, addHostName(m_bytecode.variables, node.variable));
 }
 
 // ---------------------------------------------------------------------------
@@ -589,11 +596,7 @@ void Generator::referArgument(const Expression& argument) {
 
 void Generator::store(const Expression& target) {
     if (const auto* host = target.as<HostVariableExpression>()) {
-        const auto [it, isNew] = m_hostNames.try_emplace(host->variable, m_bytecode.variables.size());
-        if (isNew) {
-            m_bytecode.variables.push_back(host->variable);
-        }
-        emit(Opcode::StoreHost, target.position, it->second);
+        emit(Opcode::StoreHost, target.position, addHostName(m_bytecode.variables, host->variable));
     } else if (const auto* variable = asSlot(target)) {
         emit(variable->isShared ? Opcode::StoreShared : Opcode::StoreLocal, target.position, locate(*variable).index);
     } else {

@@ -15,7 +15,7 @@ constexpr std::string_view kMark = "FBSC";
 
 /// Raise this when the format, the instructions or what the generator makes of
 /// a script changes. Releases of FBIde differ in any case.
-constexpr std::string_view kBytecodeVersion = "1";
+constexpr std::string_view kBytecodeVersion = "2";
 
 auto version() -> std::string {
     return std::string { fbide::cmake::project.version } + "/" + std::string { kBytecodeVersion };

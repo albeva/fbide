@@ -60,28 +60,57 @@ TEST(ScriptValueTests, RecordsStartWithTheirFields) {
         },
     };
     auto value = Value::defaultOf({ .base = BaseType::Record, .isArray = false, .record = &outer });
-    auto& list = value.as<Record>().fields[1].as<Array>();
+    const auto& list = value.as<Record>().fields[1].as<Array>();
     EXPECT_EQ(list.lower, 1);
     EXPECT_EQ(list.upper(), 3);
     EXPECT_EQ(list.element.arrayOf().name(), "Inner()");
 
     // Copies are independent at every level.
     auto copy = value;
-    copy.as<Record>().fields[1].as<Array>().find(2)->as<Record>().fields[0] = 5;
-    EXPECT_EQ(list.find(2)->as<Record>().fields[0].as<std::int64_t>(), 0);
+    copy.change<Record>().fields[1].change<Array>().items[1].change<Record>().fields[0] = 5;
+    EXPECT_EQ(copy.as<Record>().fields[1].as<Array>().items[1].as<Record>().fields[0].as<std::int64_t>(), 5);
+    EXPECT_EQ(value.as<Record>().fields[1].as<Array>().items[1].as<Record>().fields[0].as<std::int64_t>(), 0);
+}
+
+TEST(ScriptValueTests, CopiesShareUntilOneChanges) {
+    Value value { "a text that is too long to be stored in the string itself" };
+    const auto* text = &value.as<std::string>();
+    value.change<std::string>() += "!";
+    EXPECT_EQ(&value.as<std::string>(), text); // Nobody else has it.
+
+    auto copy = value;
+    EXPECT_EQ(&copy.as<std::string>(), text);
+    copy.change<std::string>() += "?";
+    EXPECT_EQ(&value.as<std::string>(), text);
+    EXPECT_NE(&copy.as<std::string>(), text);
+    EXPECT_TRUE(value.as<std::string>().ends_with("itself!"));
+    EXPECT_TRUE(copy.as<std::string>().ends_with("itself!?"));
+
+    copy = value;
+    value = 1;
+    EXPECT_EQ(&copy.as<std::string>(), text);
+    copy.change<std::string>().clear();
+    EXPECT_EQ(&copy.as<std::string>(), text); // The only owner again.
+
+    auto empty = Value::defaultOf(kString);
+    empty.change<std::string>() = "x";
+    EXPECT_EQ(empty.as<std::string>(), "x");
+    EXPECT_EQ(Value::defaultOf(kString).as<std::string>(), "");
 }
 
 TEST(ScriptValueTests, ArraysChangeTheirSize) {
     Array array { .element = kInteger, .lower = 0, .items = {} };
     ASSERT_TRUE(array.resize(0, 2, false));
-    *array.find(2) = 7;
+    array.items[2] = 7;
     ASSERT_TRUE(array.resize(0, 4, true));
-    EXPECT_EQ(array.find(2)->as<std::int64_t>(), 7);
-    EXPECT_EQ(array.find(4)->as<std::int64_t>(), 0);
+    EXPECT_EQ(array.items[2].as<std::int64_t>(), 7);
+    EXPECT_EQ(array.items[4].as<std::int64_t>(), 0);
+    EXPECT_EQ(array.find(4), 4);
     ASSERT_TRUE(array.resize(5, 6, false));
-    EXPECT_EQ(array.find(4), nullptr);
-    EXPECT_EQ(array.find(7), nullptr);
-    EXPECT_EQ(array.find(5)->as<std::int64_t>(), 0);
+    EXPECT_EQ(array.find(4), std::nullopt);
+    EXPECT_EQ(array.find(7), std::nullopt);
+    EXPECT_EQ(array.find(5), 0);
+    EXPECT_EQ(array.items[0].as<std::int64_t>(), 0);
     ASSERT_TRUE(array.resize(0, -1, false));
     EXPECT_TRUE(array.items.empty());
 }

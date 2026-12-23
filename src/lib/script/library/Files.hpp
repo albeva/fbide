@@ -26,6 +26,8 @@ public:
 
     /// Why a file can't be opened with this number. Nullopt when it can.
     [[nodiscard]] auto whyNotFree(std::int64_t number) const -> std::optional<std::string>;
+    /// Reason of a failure when no file has this number.
+    [[nodiscard]] static auto notOpen(std::int64_t number) -> std::string { return "no file has the number " + std::to_string(number); }
     /// Lowest number that isn't used, or 0.
     [[nodiscard]] auto freeNumber() const -> std::int64_t;
     void add(std::int64_t number, Entry entry);

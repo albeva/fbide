@@ -8,6 +8,7 @@
 #include "pch.hpp"
 #include <expected>
 #include "script/Diagnostic.hpp"
+#include "script/Shared.hpp"
 
 namespace fbide::script {
 
@@ -65,8 +66,8 @@ struct Array {
 
     /// Last index. One less than `lower` when the array is empty.
     [[nodiscard]] auto upper() const -> std::int64_t;
-    /// Element at `index`, or nullptr when it is outside the bounds.
-    [[nodiscard]] auto find(std::int64_t index) -> Value*;
+    /// Place of an element in `items`, or nullopt when `index` is outside the bounds.
+    [[nodiscard]] auto find(std::int64_t index) const -> std::optional<std::size_t>;
     /// Change the bounds. The elements start over, or keep their value and
     /// place when `preserve` is set.
     [[nodiscard]] auto resize(std::int64_t newLower, std::int64_t newUpper, bool preserve) -> std::expected<void, std::string>;
@@ -82,17 +83,16 @@ concept ValueType = std::same_as<T, bool> || std::same_as<T, std::int64_t> || st
                  || std::same_as<T, std::string> || std::same_as<T, Array> || std::same_as<T, Record>;
 
 /// A value while a script runs. Copies are independent, also of what is inside
-/// arrays and records.
+/// arrays and records. They are cheap, as texts, arrays and records are shared
+/// until one of the copies changes.
 class Value final {
 public:
-    using Data = std::variant<bool, std::int64_t, double, std::string, Array, Record>;
-
     Value() = default;
     template<ValueType T>
     Value(T value) // NOLINT(*-explicit-constructor, *-explicit-conversions)
-    : m_data(std::move(value)) {}
+    : m_data(std::in_place_type<Held<T>>, std::move(value)) {}
     Value(const char* text) // NOLINT(*-explicit-constructor, *-explicit-conversions)
-    : m_data(std::string { text }) {}
+    : m_data(std::in_place_type<Held<std::string>>, text) {}
     Value(const int number) // NOLINT(*-explicit-constructor, *-explicit-conversions)
     : m_data(std::int64_t { number }) {}
 
@@ -101,11 +101,25 @@ public:
     [[nodiscard]] static auto defaultOf(const Type& type) -> Value;
 
     template<ValueType T>
-    [[nodiscard]] auto is() const -> bool { return std::holds_alternative<T>(m_data); }
+    [[nodiscard]] auto is() const -> bool { return std::holds_alternative<Held<T>>(m_data); }
+    /// The value, to look at.
     template<ValueType T>
-    [[nodiscard]] auto as() const -> const T& { return std::get<T>(m_data); }
+    [[nodiscard]] auto as() const -> const T& {
+        if constexpr (std::is_arithmetic_v<T>) {
+            return std::get<T>(m_data);
+        } else {
+            return std::get<Shared<T>>(m_data).get();
+        }
+    }
+    /// The value, to change it. Other copies stay as they are.
     template<ValueType T>
-    [[nodiscard]] auto as() -> T& { return std::get<T>(m_data); }
+    [[nodiscard]] auto change() -> T& {
+        if constexpr (std::is_arithmetic_v<T>) {
+            return std::get<T>(m_data);
+        } else {
+            return std::get<Shared<T>>(m_data).change();
+        }
+    }
 
     [[nodiscard]] auto type() const -> Type;
     /// Text of a simple value, as `Str` and `&` make it.
@@ -116,15 +130,15 @@ public:
     [[nodiscard]] auto toWriteText() const -> std::string;
 
 private:
-    Data m_data;
+    template<typename T>
+    using Held = std::conditional_t<std::is_arithmetic_v<T>, T, Shared<T>>;
+
+    std::variant<bool, std::int64_t, double, Shared<std::string>, Shared<Array>, Shared<Record>> m_data;
 };
 
 /// Most values that an array can have, including those in its records. Finds
 /// wrong bounds before they use up the memory.
 inline constexpr std::int64_t kMaxArrayValues = 16'000'000;
-
-/// Width of the columns that `,` in `Print` goes to.
-inline constexpr std::size_t kPrintColumn = 14;
 
 /// Most levels of records in each other. Values are copied recursively.
 inline constexpr int kMaxRecordDepth = 50;

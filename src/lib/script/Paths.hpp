@@ -20,4 +20,14 @@ namespace fbide::script {
     return { text.begin(), text.end() };
 }
 
+/// Name of a file or folder in a listing. Nullopt when scripts can't have it:
+/// Windows allows names that aren't valid Unicode.
+[[nodiscard]] inline auto listedName(const std::filesystem::directory_entry& entry) -> std::optional<std::string> {
+    try {
+        return fromPath(entry.path().filename());
+    } catch (const std::system_error&) {
+        return std::nullopt;
+    }
+}
+
 } // namespace fbide::script

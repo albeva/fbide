@@ -8,7 +8,7 @@
 #include "pch.hpp"
 #include <expected>
 #include <typeindex>
-#include "script/Ast.hpp"
+#include "script/Signature.hpp"
 
 /**
  * How C++ functions become functions of a script. `Environment` uses this; a
@@ -221,12 +221,13 @@ namespace detail {
         , m_value(fromValue<std::remove_cvref_t<T>>(source)) {}
         ~Argument() = default;
 
-        [[nodiscard]] auto get() -> std::remove_reference_t<T>& { return m_value; }
+        /// The argument. Can be moved out when the function takes it by value.
+        [[nodiscard]] auto get() -> T&& { return std::forward<T>(m_value); }
         void writeBack() {
             if constexpr (isByRef<T>) {
                 auto value = toValue<std::remove_cvref_t<T>>(std::move(m_value));
                 if (m_source.is<Array>()) {
-                    value.template as<Array>().lower = m_source.as<Array>().lower;
+                    value.template change<Array>().lower = m_source.as<Array>().lower;
                 }
                 m_source = std::move(value);
             }
@@ -235,6 +236,22 @@ namespace detail {
     private:
         Value& m_source;
         std::remove_cvref_t<T> m_value;
+    };
+
+    /// A text that the function only looks at stays where it is.
+    template<>
+    class Argument<const std::string&> final {
+    public:
+        NO_COPY_AND_MOVE(Argument)
+        explicit Argument(const Value& source)
+        : m_value(source.as<std::string>()) {}
+        ~Argument() = default;
+
+        [[nodiscard]] auto get() const -> const std::string& { return m_value; }
+        void writeBack() const {}
+
+    private:
+        const std::string& m_value;
     };
 
     /// Makes the script's view of a C++ signature.

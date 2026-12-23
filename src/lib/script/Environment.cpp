@@ -7,6 +7,8 @@
 #include "script/Environment.hpp"
 #include <stdexcept>
 #include "script/Bytes.hpp"
+#include "script/Columns.hpp"
+#include "script/Operators.hpp"
 #include "script/Paths.hpp"
 #include "script/Token.hpp"
 using namespace fbide::script;
@@ -79,8 +81,7 @@ auto Call::resolve(const std::string_view path) const -> std::filesystem::path {
 }
 
 void Call::print(const std::string_view text) {
-    const auto lineEnd = text.rfind('\n');
-    m_column = lineEnd == std::string_view::npos ? m_column + text.size() : text.size() - lineEnd - 1;
+    m_column = columnAfter(text, m_column);
     if (m_print) {
         m_print(text);
     }

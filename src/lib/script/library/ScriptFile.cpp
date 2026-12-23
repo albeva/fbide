@@ -7,6 +7,7 @@
 #include "script/library/ScriptFile.hpp"
 #include <cerrno>
 #include <sstream>
+#include "script/Columns.hpp"
 #include "script/library/System.hpp"
 using namespace fbide::script;
 
@@ -164,8 +165,7 @@ auto ScriptFile::write(const std::string_view text) -> bool {
     }
     m_position += count;
     m_size = std::max(m_size, m_position);
-    const auto lineEnd = text.rfind('\n');
-    m_column = lineEnd == std::string_view::npos ? m_column + text.size() : text.size() - lineEnd - 1;
+    m_column = columnAfter(text, m_column);
     return true;
 }
 

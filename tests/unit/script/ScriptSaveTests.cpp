@@ -5,6 +5,7 @@
 // https://github.com/albeva/fbide
 //
 #include <fstream>
+#include "ScriptBytecodeText.hpp"
 #include "ScriptTestSupport.hpp"
 #include "script/Bytecode.hpp"
 #include "script/BytecodeFile.hpp"

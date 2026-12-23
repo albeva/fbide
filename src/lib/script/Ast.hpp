@@ -7,7 +7,7 @@
 #pragma once
 #include "pch.hpp"
 #include "script/Operators.hpp"
-#include "script/Value.hpp"
+#include "script/Signature.hpp"
 
 /**
  * The tree of a script.
@@ -351,19 +351,6 @@ struct Statement {
 // ---------------------------------------------------------------------------
 // Procedures and the whole script
 // ---------------------------------------------------------------------------
-
-struct Parameter {
-    std::string name;
-    Type type = {};
-    bool isByRef = false;
-    std::optional<Value> defaultValue {};
-};
-
-/// What a call needs to know, for procedures of a script and of the host.
-struct Signature {
-    std::vector<Parameter> parameters {};
-    Type result { .base = BaseType::None };
-};
 
 struct ParameterDeclaration {
     Position position;

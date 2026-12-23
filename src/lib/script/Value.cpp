@@ -42,11 +42,11 @@ auto Array::upper() const -> std::int64_t {
     return lower + static_cast<std::int64_t>(items.size()) - 1;
 }
 
-auto Array::find(const std::int64_t index) -> Value* {
+auto Array::find(const std::int64_t index) const -> std::optional<std::size_t> {
     if (index < lower || index > upper()) {
-        return nullptr;
+        return std::nullopt;
     }
-    return &items[static_cast<std::size_t>(index - lower)];
+    return static_cast<std::size_t>(index - lower);
 }
 
 auto Array::resize(const std::int64_t newLower, const std::int64_t newUpper, const bool preserve) -> std::expected<void, std::string> {
@@ -70,8 +70,11 @@ auto Value::defaultOf(const Type& type) -> Value {
         return false;
     case BaseType::Double:
         return 0.0;
-    case BaseType::String:
-        return std::string {};
+    case BaseType::String: {
+        Value text;
+        text.m_data = Shared<std::string> {};
+        return text;
+    }
     case BaseType::Record: {
         Record record { .type = type.record, .fields = {} };
         record.fields.reserve(type.record->fields.size());
@@ -79,7 +82,7 @@ auto Value::defaultOf(const Type& type) -> Value {
             auto value = defaultOf(field.type);
             if (field.type.isArray) {
                 // The checker has tested the bounds.
-                std::ignore = value.as<Array>().resize(field.lower, field.upper, false);
+                std::ignore = value.change<Array>().resize(field.lower, field.upper, false);
             }
             record.fields.push_back(std::move(value));
         }
@@ -99,9 +102,9 @@ auto Value::type() const -> Type {
             [](const bool) { return Type { .base = BaseType::Boolean }; },
             [](const std::int64_t) { return Type { .base = BaseType::Integer }; },
             [](const double) { return Type { .base = BaseType::Double }; },
-            [](const std::string&) { return Type { .base = BaseType::String }; },
-            [](const Array& array) { return array.element.arrayOf(); },
-            [](const Record& record) { return Type { .base = BaseType::Record, .isArray = false, .record = record.type }; },
+            [](const Shared<std::string>&) { return Type { .base = BaseType::String }; },
+            [](const Shared<Array>& array) { return array.get().element.arrayOf(); },
+            [](const Shared<Record>& record) { return Type { .base = BaseType::Record, .isArray = false, .record = record.get().type }; },
         },
         m_data
     );
@@ -113,9 +116,9 @@ auto Value::toText() const -> std::string {
             [](const bool value) -> std::string { return value ? "true" : "false"; },
             [](const std::int64_t value) { return std::to_string(value); },
             [](const double value) { return doubleToText(value); },
-            [](const std::string& value) { return value; },
-            [](const Array&) { return std::string {}; },
-            [](const Record&) { return std::string {}; },
+            [](const Shared<std::string>& value) { return value.get(); },
+            [](const Shared<Array>&) { return std::string {}; },
+            [](const Shared<Record>&) { return std::string {}; },
         },
         m_data
     );

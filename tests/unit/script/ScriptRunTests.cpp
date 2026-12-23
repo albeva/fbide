@@ -4,8 +4,10 @@
 // Licensed under the MIT License. See LICENSE file for details.
 // https://github.com/albeva/fbide
 //
+#include <array>
 #include <chrono>
 #include <clocale>
+#include <future>
 #include <thread>
 #include "ScriptTestSupport.hpp"
 
@@ -276,6 +278,40 @@ TEST(ScriptRunTests, RunsAreIndependent) {
     EXPECT_EQ(script->run(options).exitCode, 0);
     EXPECT_EQ(script->run(options).exitCode, 0);
     EXPECT_EQ(output, " 1\n 1\n");
+}
+
+TEST(ScriptRunTests, CopiesAreIndependent) {
+    EXPECT_EQ(run("Dim a As String = \"x\", b As String = a\na &= a : b &= \"y\" : Print a; b"), "xxxy\n");
+    EXPECT_EQ(run("Type T\ns As String\nlist(1) As Integer\nEnd Type\nDim a As T, b As T = a\n"
+                  "a.list(0) = 1 : b.list(0) = 2 : b.s = \"b\"\nDim c(1) As T\nc(0) = a : c(1) = a : c(1).list(1) = 5\n"
+                  "Print a.list(0); b.list(0); c(0).list(1); c(1).list(1); a.s; b.s"),
+        " 1 2 0 5b\n");
+    // By value, by reference, and as a result.
+    EXPECT_EQ(run("Dim Shared text As String = \"a\"\nFunction F(ByVal s As String, ByRef r As String) As String\ns &= \"s\" : r &= \"r\" : text &= \"t\"\nReturn s\nEnd Function\n"
+                  "Dim result As String = F(text, text)\nPrint text; \" \"; result"),
+        "art as\n");
+    // Functions of the host that change a variable.
+    EXPECT_EQ(run("Dim a() As String, n As Integer = Split(\"1,2\", \",\", a())\nDim s As String = Join(a(), \"+\")\nn = Split(\"3\", \",\", a())\nPrint s; a(0); n"), "1+23 1\n");
+    // Emptying one leaves the other.
+    EXPECT_EQ(run("Type T\nlist(Any) As Integer\nEnd Type\nDim a As T\nReDim a.list(1 To 3)\na.list(3) = 7\nDim b As T = a, c As T = a\nErase a.list\nReDim b.list(1)\n"
+                  "Print UBound(a.list); LBound(a.list); UBound(b.list); b.list(1); c.list(3)"),
+        "-1 0 1 0 7\n");
+}
+
+/// Both use the texts of the bytecode.
+TEST(ScriptRunTests, RunsAtTheSameTime) {
+    const auto script = Script::compile("Dim s As String\nFor i As Integer = 1 To 3000\nDim t As String = \"constant\"\nt &= \"!\"\ns = t & \"constant\"\nNext\nPrint s", makeEnvironment());
+    ASSERT_TRUE(script.has_value());
+    std::array<std::string, 4> outputs;
+    {
+        std::vector<std::future<RunResult>> runs;
+        for (auto& output : outputs) {
+            runs.push_back(std::async(std::launch::async, [&script, &output] { return script->run({ .print = [&output](const std::string_view text) { output += text; } }); }));
+        }
+    }
+    for (const auto& output : outputs) {
+        EXPECT_EQ(output, "constant!constant\n");
+    }
 }
 
 TEST(ScriptRunTests, LongTexts) {

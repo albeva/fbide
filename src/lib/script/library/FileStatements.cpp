@@ -6,7 +6,9 @@
 //
 #include "script/library/FileStatements.hpp"
 #include <bit>
+#include "script/Columns.hpp"
 #include "script/Environment.hpp"
+#include "script/Operators.hpp"
 #include "script/Token.hpp"
 #include "script/library/Files.hpp"
 #include "script/library/Numbers.hpp"
@@ -34,10 +36,6 @@ constexpr std::string_view kLineEnd = "\r\n";
 #else
 constexpr std::string_view kLineEnd = "\n";
 #endif
-
-auto notOpen(const std::int64_t number) -> std::string {
-    return "no file has the number " + std::to_string(number);
-}
 
 // ---------------------------------------------------------------------------
 // Open and Close
@@ -92,7 +90,7 @@ auto writeItem(Call& call, const std::string_view statement, const std::int64_t 
     const auto fail = [&](const std::string& reason) { return std::unexpected("Can't use " + quote(statement) + ": " + reason); };
     auto* entry = call.state<Files>().find(number);
     if (entry == nullptr) {
-        return fail(notOpen(number));
+        return fail(Files::notOpen(number));
     }
     auto& file = entry->file;
     if (!file.canWrite()) {
@@ -106,7 +104,7 @@ auto writeItem(Call& call, const std::string_view statement, const std::int64_t 
     errno = 0;
     auto isWritten = file.write(text);
     if (after == "," && statement == "Print #") {
-        isWritten = isWritten && file.write(std::string(kPrintColumn - (file.column() % kPrintColumn), ' '));
+        isWritten = isWritten && file.write(spacesAt(file.column()));
     }
     return isWritten ? OrError<void> {} : fail(streamError());
 }
@@ -130,7 +128,7 @@ auto findReadable(Call& call, const std::string_view statement, const std::int64
     const auto fail = [&](const std::string& reason) { return std::unexpected("Can't use " + quote(statement) + ": " + reason); };
     auto* entry = call.state<Files>().find(number);
     if (entry == nullptr) {
-        return fail(notOpen(number));
+        return fail(Files::notOpen(number));
     }
     return entry->file.canRead() ? OrError<ScriptFile*> { &entry->file } : fail(quote(entry->name) + " is open for writing");
 }
@@ -242,7 +240,7 @@ template<typename T>
 auto getValue(Call& call, const std::int64_t number, const std::int64_t position, T& value, std::int64_t& bytesRead) -> Status {
     auto* entry = call.state<Files>().find(number);
     if (entry == nullptr) {
-        return failure("read bytes", notOpen(number), kIllegalCall);
+        return failure("read bytes", Files::notOpen(number), kIllegalCall);
     }
     const auto action = "read bytes from " + quote(entry->name);
     if (!entry->file.canRead()) {
@@ -266,7 +264,7 @@ template<typename T>
 auto putValue(Call& call, const std::int64_t number, const std::int64_t position, const T& value) -> Status {
     auto* entry = call.state<Files>().find(number);
     if (entry == nullptr) {
-        return failure("write bytes", notOpen(number), kIllegalCall);
+        return failure("write bytes", Files::notOpen(number), kIllegalCall);
     }
     const auto action = "write bytes to " + quote(entry->name);
     if (!entry->file.canWrite()) {
@@ -295,7 +293,7 @@ void addTransfer(Environment& env) {
 auto seekFile(Call& call, const std::int64_t number, const std::int64_t position) -> Status {
     auto* entry = call.state<Files>().find(number);
     if (entry == nullptr) {
-        return failure("change the position", notOpen(number), kIllegalCall);
+        return failure("change the position", Files::notOpen(number), kIllegalCall);
     }
     const auto action = "change the position in " + quote(entry->name);
     return moveTo(entry->file, position == 0 ? -1 : position, action);

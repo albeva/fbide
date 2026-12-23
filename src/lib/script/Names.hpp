@@ -6,10 +6,10 @@
 //
 #pragma once
 #include "pch.hpp"
-#include "script/Ast.hpp"
 #include "script/Environment.hpp"
 
 namespace fbide::script {
+struct Procedure;
 
 /**
  * The names that a script declares and that the host provides, and the rules

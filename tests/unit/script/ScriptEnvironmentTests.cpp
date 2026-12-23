@@ -58,6 +58,17 @@ TEST(ScriptEnvironmentTests, CallsFunctions) {
     EXPECT_EQ(values[1].as<Array>().items.at(0).as<std::int64_t>(), 7);
 }
 
+TEST(ScriptEnvironmentTests, TextsAreNotCopiedToLookAtThem) {
+    const std::string* seen = nullptr;
+    Environment env;
+    env.function("Look", { "text" }, [&](const std::string& text) { seen = &text; });
+    Call call { {}, {}, nullptr };
+    const Value original { "text" };
+    std::vector values { original };
+    std::ignore = std::get<std::vector<HostFunction>>(*env.find("look")).front().invoke(call, values);
+    EXPECT_EQ(seen, &original.as<std::string>());
+}
+
 TEST(ScriptEnvironmentTests, RefusesWrongUse) {
     Environment env;
     env.constant("Taken", 1);

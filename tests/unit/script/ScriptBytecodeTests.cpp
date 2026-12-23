@@ -4,6 +4,7 @@
 // Licensed under the MIT License. See LICENSE file for details.
 // https://github.com/albeva/fbide
 //
+#include "ScriptBytecodeText.hpp"
 #include "ScriptTestSupport.hpp"
 #include "script/Checker.hpp"
 #include "script/Generator.hpp"
@@ -15,15 +16,19 @@ using namespace fbide::script::test;
 
 namespace {
 
-/// Instructions of the main program, and of each procedure after its name.
-auto listing(const std::string_view source, const std::shared_ptr<const Environment>& environment = makeEnvironment()) -> std::string {
+/// Bytecode of a script without errors.
+auto generate(const std::string_view source, const Environment& environment) -> Bytecode {
     std::vector<Diagnostic> diagnostics;
     auto program = Parser { Lexer { source, diagnostics }.tokenize(), diagnostics }.parse();
-    Checker { program, *environment, diagnostics }.check();
-    if (!diagnostics.empty()) {
-        return describeErrors(diagnostics);
-    }
-    const auto bytecode = Generator { program }.generate();
+    Checker { program, environment, diagnostics }.check();
+    EXPECT_EQ(describeErrors(diagnostics), "");
+    return diagnostics.empty() ? Generator { program }.generate() : Bytecode {};
+}
+
+/// Instructions of the main program, and of each procedure after its name.
+auto listing(const std::string_view source) -> std::string {
+    const auto environment = makeEnvironment();
+    const auto bytecode = generate(source, *environment);
     std::string text;
     for (const auto& procedure : bytecode.procedures) {
         text += (procedure.name.empty() ? "" : procedure.name + ":\n") + toText(bytecode, procedure);
@@ -63,6 +68,17 @@ TEST(ScriptBytecodeTests, HostNamesAreListedOnce) {
     EXPECT_TRUE(text.contains("CallHost Len 0")) << text;
     EXPECT_TRUE(text.contains("CallHost Kill 1")) << text;
     EXPECT_TRUE(text.contains("CallHost Kill 0")) << text;
+}
+
+TEST(ScriptBytecodeTests, ConstantsAreListedOnce) {
+    const auto environment = makeEnvironment();
+    const auto bytecode = generate("Dim d As Double\nPrint 1; 1; 2; \"1\"; \"1\"; 1.0; 1.0; True; 1\nd = 0.0\nd = -0.0\nd = 0.0", *environment);
+    std::string text;
+    for (const auto& constant : bytecode.constants) {
+        text += constant.type().name() + " " + constant.toText() + "\n";
+    }
+    // The last one is the exit code.
+    EXPECT_EQ(text, "Integer 1\nInteger 2\nString 1\nDouble 1\nBoolean true\nDouble 0\nDouble -0\nInteger 0\n");
 }
 
 /// Statements leave nothing on the stacks. `Machine` asserts it, so this needs

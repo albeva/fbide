@@ -73,7 +73,6 @@ target_sources(fbide_lib
     markdown/MarkdownRenderer.cpp
     markdown/MarkdownView.cpp
     script/Ast.cpp
-    script/Bytecode.cpp
     script/BytecodeFile.cpp
     script/Checker.cpp
     script/Environment.cpp
@@ -208,6 +207,7 @@ target_sources(fbide_lib
     script/BytecodeFile.hpp
     script/Bytes.hpp
     script/Checker.hpp
+    script/Columns.hpp
     script/Diagnostic.hpp
     script/Environment.hpp
     script/Generator.hpp
@@ -220,6 +220,8 @@ target_sources(fbide_lib
     script/Paths.hpp
     script/Script.hpp
     script/ScriptCommand.hpp
+    script/Shared.hpp
+    script/Signature.hpp
     script/Token.hpp
     script/Value.hpp
     script/library/DirSearch.hpp

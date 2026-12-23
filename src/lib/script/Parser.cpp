@@ -1087,7 +1087,7 @@ auto Parser::parseBounds() -> std::optional<Bounds> {
     }
     if (accept(TokenKind::Ellipsis)) {
         bounds.fromList = true;
-    } else if (toLower(peek().text) == "any" && peek(1).kind == TokenKind::ParenClose) {
+    } else if (atWord("any") && peek(1).kind == TokenKind::ParenClose) {
         advance();
     } else {
         bounds.upper = parseExpression();

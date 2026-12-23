@@ -90,7 +90,7 @@ private:
     void store(Value& target) {
         auto& value = m_values.back();
         if (value.is<std::int64_t>() && target.is<std::int64_t>()) {
-            target.as<std::int64_t>() = value.as<std::int64_t>();
+            target.change<std::int64_t>() = value.as<std::int64_t>();
         } else {
             target = std::move(value);
         }
@@ -103,12 +103,18 @@ private:
     /// Another reference to what a parameter refers to.
     void referParameter(std::size_t parameter);
     void addStep(Step step);
-    /// The value that a reference stands for now.
-    [[nodiscard]] auto access(const Reference& reference) -> Value&;
-    /// The same for the last reference, which is removed.
-    [[nodiscard]] auto takeReference() -> Value&;
+    /// The value that a reference stands for now, to look at.
+    [[nodiscard]] auto look(const Reference& reference) const -> const Value&;
+    /// The same to change it.
+    [[nodiscard]] auto change(const Reference& reference) -> Value&;
+    /// Remove the last reference, and look at its value.
+    [[nodiscard]] auto takeSource() -> const Value&;
+    /// Remove the last reference, and change its value.
+    [[nodiscard]] auto takeTarget() -> Value&;
     void removeReferences(std::size_t count);
-    [[nodiscard]] static auto itemOf(Value& array, std::int64_t index) -> Value&;
+    [[nodiscard]] auto stepsOf(const Reference& reference) const -> std::span<const Step> { return std::span { m_steps }.subspan(reference.firstStep, reference.stepCount); }
+    /// Place of an element in the items of an array.
+    [[nodiscard]] static auto placeOf(const Array& array, std::int64_t index) -> std::size_t;
 
     // Loops
     [[nodiscard]] auto hasRound(const Value& counter, std::size_t limit) -> bool;

@@ -42,7 +42,6 @@ public:
             return;
         }
         const auto& name = m_names[index];
-        const auto isLast = index + 1 == m_names.size();
         if (name == kAnyFolders) {
             find(folder, index + 1);
             forEachEntry(folder, [&](const fs::directory_entry& entry, const std::string& entryName) {
@@ -55,11 +54,14 @@ public:
         } else if (hasWildcard(name)) {
             forEachEntry(folder, [&](const fs::directory_entry& entry, const std::string& entryName) {
                 if ((!entryName.starts_with('.') || name.starts_with('.')) && matchesName(name, entryName)) {
-                    enter(folder / entry.path().filename(), index, isLast);
+                    std::error_code error;
+                    enter(folder / entry.path().filename(), entry.status(error).type(), index); // Mostly known from the listing.
                 }
             });
         } else {
-            enter(folder / toPath(name), index, isLast);
+            std::error_code error;
+            const auto path = folder / toPath(name);
+            enter(path, fs::status(resolve(path), error).type(), index);
         }
     }
 
@@ -71,10 +73,9 @@ public:
     }
 
 private:
-    void enter(const fs::path& path, const std::size_t index, const bool isLast) {
-        std::error_code error;
-        const auto type = fs::status(resolve(path), error).type();
-        if (!isLast) {
+    /// Go on in what has the name at `index`, or add it when that is the last one.
+    void enter(const fs::path& path, const fs::file_type type, const std::size_t index) {
+        if (index + 1 < m_names.size()) {
             if (type == fs::file_type::directory) {
                 find(path, index + 1);
             }
@@ -87,13 +88,9 @@ private:
     void forEachEntry(const fs::path& folder, const Function& function) const {
         std::error_code error;
         for (auto it = fs::directory_iterator { resolve(folder), fs::directory_options::skip_permission_denied, error }; !error && it != fs::directory_iterator {}; it.increment(error)) {
-            std::string name;
-            try {
-                name = fromPath(it->path().filename());
-            } catch (const std::system_error&) {
-                continue; // Windows allows names that aren't valid Unicode.
+            if (const auto name = listedName(*it)) {
+                function(*it, *name);
             }
-            function(*it, name);
         }
     }
 

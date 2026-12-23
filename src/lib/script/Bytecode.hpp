@@ -116,7 +116,4 @@ struct Bytecode {
     std::vector<std::unique_ptr<RecordType>> recordTypes; ///< What `types` refers to.
 };
 
-/// Readable form of a procedure for tests and debugging, one instruction a line.
-[[nodiscard]] auto toText(const Bytecode& bytecode, const CompiledProcedure& procedure) -> std::string;
-
 } // namespace fbide::script

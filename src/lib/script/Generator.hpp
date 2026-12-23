@@ -46,6 +46,9 @@ private:
     void land(const std::vector<std::size_t>& jumps);
     [[nodiscard]] auto addSlots(std::size_t count) -> std::size_t;
     [[nodiscard]] auto addType(const Type& type) -> std::size_t;
+    /// Place of a function or variable of the host in `list`, which gets it when it is new.
+    template<typename T>
+    [[nodiscard]] auto addHostName(std::vector<const T*>& list, const T* item) -> std::size_t;
 
     // Statements
     void generate(const Block& block);
@@ -106,7 +109,9 @@ private:
     Program& m_program;
     Bytecode m_bytecode;
     std::unordered_map<const Procedure*, std::size_t> m_procedures;
-    std::unordered_map<const void*, std::size_t> m_hostNames; ///< Those used so far, as places in the bytecode.
+    // What the bytecode has so far, and where.
+    std::unordered_map<const void*, std::size_t> m_hostNames;
+    std::unordered_map<std::string, std::size_t> m_constants; ///< By their bytes, which also tell 0 from -0.
 
     // The current procedure
     CompiledProcedure m_code;

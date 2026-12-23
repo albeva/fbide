@@ -4,7 +4,8 @@
 // Licensed under the MIT License. See LICENSE file for details.
 // https://github.com/albeva/fbide
 //
-#include "script/Bytecode.hpp"
+#include "ScriptBytecodeText.hpp"
+#include "script/Operators.hpp"
 using namespace fbide::script;
 
 namespace {
@@ -140,7 +141,7 @@ auto explain(const Bytecode& bytecode, const Instruction& instruction) -> std::s
 
 } // namespace
 
-auto fbide::script::toText(const Bytecode& bytecode, const CompiledProcedure& procedure) -> std::string {
+auto fbide::script::test::toText(const Bytecode& bytecode, const CompiledProcedure& procedure) -> std::string {
     std::string text;
     for (std::size_t index = 0; index < procedure.instructions.size(); index++) {
         const auto& instruction = procedure.instructions[index];

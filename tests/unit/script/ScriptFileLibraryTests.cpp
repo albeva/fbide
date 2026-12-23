@@ -186,6 +186,18 @@ TEST_F(ScriptFileLibraryTests, FindsFiles) {
     EXPECT_EQ(run("Dim f() As String : ChDir \"assets\" : Glob \"../*.png\", f() : Print Join(f(), \" \"); Glob(\"x*\", f()); UBound(f)"), "../z.png 0-1\n");
 }
 
+#ifdef _WIN32
+/// Windows allows names that aren't valid Unicode, which scripts can't have.
+TEST_F(ScriptFileLibraryTests, SkipsNamesThatAreNotUnicode) {
+    write("b.txt", "");
+    write("c.txt", "");
+    std::ofstream { m_folder / L"a\xD800.txt" } << "";
+    EXPECT_EQ(std::ranges::distance(std::filesystem::directory_iterator { m_folder }), 3);
+    EXPECT_EQ(run("Print Dir(\"*.txt\"); Dir(); Dir(); \".\""), "b.txtc.txt.\n");
+    EXPECT_EQ(run("Dim files() As String\nPrint Glob(\"*.txt\", files()); files(0)"), " 2b.txt\n");
+}
+#endif
+
 TEST_F(ScriptFileLibraryTests, GlobDoesNotFollowLinksForAnyFolder) {
     write("a/b/c.txt", "");
     if (!link("a/b/up", "a")) {

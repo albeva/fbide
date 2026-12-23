@@ -7,6 +7,8 @@
 #include "script/Machine.hpp"
 #include <cassert>
 #include <new>
+#include "script/Columns.hpp"
+#include "script/Operators.hpp"
 using namespace fbide::script;
 
 namespace {
@@ -123,38 +125,41 @@ auto Machine::execute() -> int {
             addStep({ .isField = true, .index = static_cast<std::int64_t>(a) });
             break;
         case Opcode::CheckReference:
-            std::ignore = access(m_references.back());
+            std::ignore = look(m_references.back());
             break;
         case Opcode::PeekReference:
-            pushCopy(access(m_references.back()));
+            pushCopy(look(m_references.back()));
             break;
         case Opcode::LoadReference:
-            pushCopy(takeReference());
+            pushCopy(takeSource());
             break;
         case Opcode::StoreReference:
-            store(takeReference());
+            store(takeTarget());
             break;
         case Opcode::AppendReference: {
             const auto text = pop();
-            takeReference().as<std::string>() += text.as<std::string>();
+            takeTarget().change<std::string>() += text.as<std::string>();
             break;
         }
         case Opcode::ReDimReference: {
             const auto upper = popInteger();
             const auto lower = popInteger();
-            if (const auto result = takeReference().as<Array>().resize(lower, upper, a != 0); !result) {
+            auto& array = takeTarget();
+            if (a == 0) {
+                array = Value::defaultOf(array.type()); // Rather than copying a shared one, to drop its elements.
+            }
+            if (const auto result = array.change<Array>().resize(lower, upper, true); !result) {
                 fail(ErrorCode::InvalidBounds, result.error());
             }
             break;
         }
         case Opcode::EraseReference: {
-            auto& array = takeReference().as<Array>();
-            array.items.clear();
-            array.lower = 0;
+            auto& array = takeTarget();
+            array = Value::defaultOf(array.type());
             break;
         }
         case Opcode::BoundOfReference: {
-            const auto& array = takeReference().as<Array>();
+            const auto& array = takeSource().as<Array>();
             push(a != 0 ? array.upper() : array.lower);
             break;
         }
@@ -174,17 +179,18 @@ auto Machine::execute() -> int {
         }
         case Opcode::SetItem: {
             auto value = pop();
-            m_values.back().as<Array>().items[a] = std::move(value);
+            m_values.back().change<Array>().items[a] = std::move(value);
             break;
         }
         case Opcode::ItemOfValue: {
             const auto index = popInteger();
-            auto item = std::move(itemOf(m_values.back(), index));
+            const auto& array = m_values.back().as<Array>();
+            Value item { array.items[placeOf(array, index)] };
             m_values.back() = std::move(item);
             break;
         }
         case Opcode::FieldOfValue: {
-            auto field = std::move(m_values.back().as<Record>().fields[a]);
+            Value field { m_values.back().as<Record>().fields[a] };
             m_values.back() = std::move(field);
             break;
         }
@@ -202,7 +208,9 @@ auto Machine::execute() -> int {
             const auto& right = m_values.back();
             const auto op = static_cast<BinaryOperator>(a);
             if (left.is<std::int64_t>()) {
-                left.as<std::int64_t>() = orFail(apply(op, left.as<std::int64_t>(), right.as<std::int64_t>())); // In place, as it is by far the most common.
+                left.change<std::int64_t>() = orFail(apply(op, left.as<std::int64_t>(), right.as<std::int64_t>())); // In place, as it is by far the most common.
+            } else if (left.is<std::string>() && (op == BinaryOperator::Concat || op == BinaryOperator::Add)) {
+                left.change<std::string>() += right.as<std::string>(); // In place, so that `a & b & c` makes one text.
             } else {
                 left = orFail(apply(op, left, right));
             }
@@ -258,7 +266,7 @@ auto Machine::execute() -> int {
             m_call.print(pop().toPrintText());
             break;
         case Opcode::PrintColumn:
-            m_call.print(std::string(kPrintColumn - (m_call.column() % kPrintColumn), ' '));
+            m_call.print(spacesAt(m_call.column()));
             break;
         case Opcode::PrintLine:
             m_call.print("\n");
@@ -314,7 +322,7 @@ void Machine::callHost(const HostFunction& function, const bool ignoresResult) {
     auto reference = m_references.size() - count;
     for (std::size_t index = 0; index < parameters.size(); index++) {
         if (parameters[index].isByRef) {
-            access(m_references[reference]) = std::move(arguments[index]);
+            change(m_references[reference]) = std::move(arguments[index]);
             reference++;
         }
     }
@@ -371,16 +379,40 @@ void Machine::addStep(const Step step) {
     m_references.back().stepCount++;
 }
 
-auto Machine::access(const Reference& reference) -> Value& {
-    auto* value = &m_values[reference.slot];
-    for (const auto& step : std::span { m_steps }.subspan(reference.firstStep, reference.stepCount)) {
-        value = step.isField ? &value->as<Record>().fields[static_cast<std::size_t>(step.index)] : &itemOf(*value, step.index);
+auto Machine::look(const Reference& reference) const -> const Value& {
+    const auto* value = &m_values[reference.slot];
+    for (const auto& step : stepsOf(reference)) {
+        if (step.isField) {
+            value = &value->as<Record>().fields[static_cast<std::size_t>(step.index)];
+        } else {
+            const auto& array = value->as<Array>();
+            value = &array.items[placeOf(array, step.index)];
+        }
     }
     return *value;
 }
 
-auto Machine::takeReference() -> Value& {
-    auto& value = access(m_references.back());
+auto Machine::change(const Reference& reference) -> Value& {
+    auto* value = &m_values[reference.slot];
+    for (const auto& step : stepsOf(reference)) {
+        if (step.isField) {
+            value = &value->change<Record>().fields[static_cast<std::size_t>(step.index)];
+        } else {
+            const auto place = placeOf(value->as<Array>(), step.index);
+            value = &value->change<Array>().items[place];
+        }
+    }
+    return *value;
+}
+
+auto Machine::takeSource() -> const Value& {
+    const auto& value = look(m_references.back());
+    removeReferences(1);
+    return value;
+}
+
+auto Machine::takeTarget() -> Value& {
+    auto& value = change(m_references.back());
     removeReferences(1);
     return value;
 }
@@ -394,16 +426,15 @@ void Machine::removeReferences(const std::size_t count) {
     m_references.resize(size);
 }
 
-auto Machine::itemOf(Value& array, const std::int64_t index) -> Value& {
-    auto& list = array.as<Array>();
-    if (auto* item = list.find(index)) {
-        return *item;
+auto Machine::placeOf(const Array& array, const std::int64_t index) -> std::size_t {
+    if (const auto place = array.find(index)) {
+        return *place;
     }
     const auto text = "Index " + std::to_string(index);
-    if (list.items.empty()) {
+    if (array.items.empty()) {
         fail(ErrorCode::IndexOutOfBounds, text + " in an empty array");
     }
-    fail(ErrorCode::IndexOutOfBounds, text + " is outside of the bounds " + std::to_string(list.lower) + " To " + std::to_string(list.upper()));
+    fail(ErrorCode::IndexOutOfBounds, text + " is outside of the bounds " + std::to_string(array.lower) + " To " + std::to_string(array.upper()));
 }
 
 // ---------------------------------------------------------------------------

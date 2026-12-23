@@ -9,6 +9,7 @@
 #include <ctime>
 #include <thread>
 #include "script/Environment.hpp"
+#include "script/Operators.hpp"
 #include "script/Token.hpp"
 #include "script/library/Library.hpp"
 #include "script/library/Numbers.hpp"

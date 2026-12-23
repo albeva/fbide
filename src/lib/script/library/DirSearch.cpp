@@ -71,7 +71,9 @@ void DirSearch::start(const fs::path& pattern, const std::int64_t allowed) {
     add(".");
     add("..");
     while (entries != fs::directory_iterator {}) {
-        add(fromPath(entries->path().filename()));
+        if (const auto name = listedName(*entries)) {
+            add(*name);
+        }
         entries.increment(error);
         if (error) {
             break;

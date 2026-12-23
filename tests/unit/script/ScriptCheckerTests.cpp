@@ -132,6 +132,7 @@ TEST(ScriptCheckerTests, Arrays) {
     EXPECT_EQ(codes("ReDim n(5) As Integer"), Codes { ErrorCode::UnknownName });
     EXPECT_EQ(codes("Dim a() As Integer\nReDim a(5) As String"), Codes { ErrorCode::TypeMismatch });
     EXPECT_EQ(codes("Dim a() As Integer\nReDim a(\"x\")"), Codes { ErrorCode::TypeMismatch });
+    EXPECT_EQ(codes("Dim a(\"any\") As Integer"), Codes { ErrorCode::TypeMismatch });
     EXPECT_EQ(codes("Erase Left(\"a\", 1)"), Codes { ErrorCode::WrongUse });
     EXPECT_EQ(codes("Dim a(1) As Integer = {1, \"x\"}"), Codes { ErrorCode::TypeMismatch });
     EXPECT_EQ(codes("Dim a(...) As Integer"), Codes { ErrorCode::SyntaxError });
