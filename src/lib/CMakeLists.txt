@@ -81,7 +81,10 @@ target_sources(fbide_lib
     settings/panels/GeneralPage.cpp
     settings/panels/KeywordsPage.cpp
     settings/panels/ThemePage.cpp
+    sidebar/DragLabel.cpp
+    sidebar/FileActions.cpp
     sidebar/FileBrowser.cpp
+    sidebar/FileIcons.cpp
     sidebar/FocusableDirCtrl.cpp
     sidebar/ProjectTreeView.cpp
     sidebar/SideBarManager.cpp
@@ -199,7 +202,10 @@ target_sources(fbide_lib
     settings/panels/KeywordsPage.hpp
     settings/panels/SettingsCategory.hpp
     settings/panels/ThemePage.hpp
+    sidebar/DragLabel.hpp
+    sidebar/FileActions.hpp
     sidebar/FileBrowser.hpp
+    sidebar/FileIcons.hpp
     sidebar/FocusableDirCtrl.hpp
     sidebar/MacFileIcons.hpp
     sidebar/ProjectTreeView.hpp

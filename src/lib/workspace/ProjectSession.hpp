@@ -12,7 +12,8 @@ namespace fbide {
 class Document;
 
 /**
- * Per-project session state, persisted to `<project-root>/.fbide/session.ini`.
+ * Per-project session state, persisted to the file that the project names in
+ * its `session=` entry — `.fbide/session.ini` in the project folder by default.
  *
  * Records the open documents (with their editor state), the active editor tab,
  * and the project tree's expanded folders + selected node — all keyed by
@@ -20,21 +21,22 @@ class Document;
  * / `loadSessionAttributes`, the same code the `.fbs` session uses.
  *
  * Created and owned by a persistent `Project` (an ephemeral project has none);
- * loaded when the project opens, saved when it closes (manual close, project
- * switch, or app exit).
+ * loaded when the project opens, saved shortly after a change and when the
+ * project closes (see `WorkspaceManager::scheduleProjectSave`).
  */
 class ProjectSession final {
 public:
     NO_COPY_AND_MOVE(ProjectSession)
     using Id = Project::Node::Id;
 
-    /// `projectFile` is the `.fbp`; the session lives in its `.fbide/` sibling.
-    explicit ProjectSession(const std::filesystem::path& projectFile);
+    /// Bind to the session file at `path`; does no I/O.
+    explicit ProjectSession(std::filesystem::path path);
     ~ProjectSession();
 
-    /// Read `.fbide/session.ini` into memory (no-op when it doesn't exist).
+    /// Read the file into memory (no-op when it doesn't exist).
     void load();
-    /// Write the in-memory state to `.fbide/session.ini`, creating `.fbide/`.
+    /// Write the in-memory state to the file, creating its folder. Leaves the
+    /// file alone when nothing changed since the last save.
     void save();
 
     /// Apply `doc`'s stored editor state from its `files/<node id>` group.
@@ -66,8 +68,9 @@ public:
     [[nodiscard]] auto expandedFolders() const -> std::vector<Id>;
 
 private:
-    std::filesystem::path m_path;        ///< `.fbide/session.ini`.
+    std::filesystem::path m_path;        ///< The session file.
     std::unique_ptr<wxFileConfig> m_cfg; ///< In-memory session config.
+    wxString m_savedText;                ///< What the last save wrote.
 };
 
 } // namespace fbide

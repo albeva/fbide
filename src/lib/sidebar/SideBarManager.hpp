@@ -79,6 +79,10 @@ public:
     /// no project tree is shown.
     void hideProjectTree();
 
+    /// Bring the project tree up to date after the project's name or tree
+    /// changed. No-op when no project tree is shown.
+    void refreshProjectTree();
+
     /// Capture the project tree's expanded folders + selected node into the
     /// project session. No-op when no project tree is shown. Called by
     /// `WorkspaceManager::saveProjectSession`.

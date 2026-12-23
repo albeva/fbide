@@ -1,0 +1,539 @@
+//
+// FBIde editor for FreeBASIC - https://freebasic.net
+// Copyright (c) 2026 Albert Varaksin
+// Licensed under the MIT License. See LICENSE file for details.
+// https://github.com/albeva/fbide
+//
+#include "pch.hpp"
+#include <filesystem>
+#include <fstream>
+#include <wx/modalhook.h>
+#ifdef __WXMSW__
+#include <commctrl.h>
+#include <wx/msw/wrapwin.h>
+#else
+#include <wx/uiaction.h>
+#endif
+#include "IdeTest.hpp"
+#include "compiler/CompilerManager.hpp"
+#include "document/Document.hpp"
+#include "document/DocumentManager.hpp"
+#include "editor/Editor.hpp"
+#include "sidebar/FileActions.hpp"
+#include "sidebar/FileIcons.hpp"
+#include "sidebar/ProjectTreeView.hpp"
+#include "workspace/Project.hpp"
+#include "workspace/ProjectSession.hpp"
+#include "workspace/WorkspaceManager.hpp"
+
+using namespace fbide;
+namespace fs = std::filesystem;
+using Action = Project::Action;
+
+namespace {
+
+/// Answers message boxes instead of the user, and counts them.
+class DialogAnswer final : public wxModalDialogHook {
+public:
+    explicit DialogAnswer(const int answer)
+    : m_answer(answer) {
+        Register();
+    }
+    [[nodiscard]] auto count() const -> int { return m_count; }
+
+private:
+    auto Enter(wxDialog* /*dialog*/) -> int override {
+        m_count++;
+        return m_answer;
+    }
+    int m_answer;
+    int m_count = 0;
+};
+
+/// Works with the tree of an open project the way a user does.
+class ProjectTreeTests : public IdeTest {
+protected:
+    void SetUp() override {
+        IdeTest::SetUp();
+        m_root = m_dir / "demo";
+        fs::create_directories(m_root / "src" / "net");
+        fs::create_directories(m_root / "lib");
+        write("main.bas", "print 1\n");
+        write("src/util.bas", "print 2\n");
+        write("src/net/socket.bas", "print 3\n");
+        write("demo.fbp", "format=1\nname=Demo\n"
+                          "[folders]\naZ3kP9q=src\nb5Tn2Xe=lib\n"
+                          "[folders/aZ3kP9q]\nc1Qf8Lp=net\n"
+                          "[files]\nd4Rb9nW=main.bas\n"
+                          "[files/aZ3kP9q]\ne8Tz3kP=util.bas\n"
+                          "[files/c1Qf8Lp]\nf2Yh7Qm=socket.bas\n");
+        open();
+    }
+
+    void open() {
+        m_project = m_ctx->getWorkspaceManager().loadProject(m_root / "demo.fbp");
+        ASSERT_NE(m_project, nullptr);
+        m_tree = findTree(m_ctx->getUIManager().getMainFrame());
+        ASSERT_NE(m_tree, nullptr);
+        pump(20);
+    }
+
+    static auto findTree(wxWindow* window) -> ProjectTreeView* {
+        if (auto* tree = dynamic_cast<ProjectTreeView*>(window)) {
+            return tree;
+        }
+        for (auto* child : window->GetChildren()) {
+            if (auto* tree = findTree(child)) {
+                return tree;
+            }
+        }
+        return nullptr;
+    }
+
+    void write(const char* name, const char* text) const {
+        std::ofstream(m_root / name, std::ios::binary) << text;
+    }
+
+    [[nodiscard]] auto read(const char* name) const -> std::string {
+        std::ifstream in(m_root / name, std::ios::binary);
+        return { std::istreambuf_iterator(in), {} };
+    }
+
+    /// The labels below `parent`, folders with their content in brackets.
+    [[nodiscard]] auto outline(const wxTreeItemId parent) const -> wxString {
+        wxString result;
+        wxTreeItemIdValue cookie = nullptr;
+        for (auto item = m_tree->GetFirstChild(parent, cookie); item.IsOk(); item = m_tree->GetNextChild(parent, cookie)) {
+            result += (result.empty() ? "" : " ") + m_tree->GetItemText(item).Trim();
+            if (const auto inner = outline(item); !inner.empty()) {
+                result += "[" + inner + "]";
+            }
+        }
+        return result;
+    }
+    [[nodiscard]] auto outline() const -> wxString { return outline(m_tree->GetRootItem()); }
+
+    /// The item with this path of labels, for example "src/util.bas"; "" is the root.
+    [[nodiscard]] auto item(const wxString& path) const -> wxTreeItemId {
+        auto current = m_tree->GetRootItem();
+        for (const auto& label : wxSplit(path, '/')) {
+            wxTreeItemIdValue cookie = nullptr;
+            auto child = m_tree->GetFirstChild(current, cookie);
+            while (child.IsOk() && m_tree->GetItemText(child) != label) {
+                child = m_tree->GetNextChild(current, cookie);
+            }
+            EXPECT_TRUE(child.IsOk()) << path << " in " << outline();
+            current = child;
+        }
+        return current;
+    }
+
+    [[nodiscard]] auto selected() const -> wxString { return m_tree->GetItemText(m_tree->GetSelection()); }
+
+    /// Choose an entry of the context menu of `target`.
+    void choose(const wxTreeItemId target, const int id) {
+        m_tree->SelectItem(target);
+        wxCommandEvent event(wxEVT_MENU, id);
+        m_tree->ProcessWindowEvent(event);
+        pump(20);
+    }
+    void choose(const wxTreeItemId target, const Action action) {
+        choose(target, FileActions::OwnerFirst + static_cast<int>(action));
+    }
+
+    /// Press a key that ends the label editor.
+    void press(const int key) {
+        ASSERT_NE(m_tree->GetEditControl(), nullptr);
+        bool ended = false;
+        const auto onEnd = [&ended](wxTreeEvent& event) {
+            ended = true;
+            event.Skip();
+        };
+        m_tree->Bind(wxEVT_TREE_END_LABEL_EDIT, onEnd);
+#ifdef __WXMSW__
+        ::PostMessage(m_tree->GetEditControl()->GetHWND(), WM_KEYDOWN, key == WXK_ESCAPE ? VK_ESCAPE : VK_RETURN, 0);
+#else
+        wxUIActionSimulator {}.Char(key);
+#endif
+        EXPECT_TRUE(pumpUntil([&] { return ended; }));
+        m_tree->Unbind(wxEVT_TREE_END_LABEL_EDIT, onEnd);
+        pump(20); // the tree acts on it after the event
+    }
+
+    /// Replace the text in the label editor, and confirm it.
+    void enter(const wxString& name) {
+        ASSERT_NE(m_tree->GetEditControl(), nullptr);
+        m_tree->GetEditControl()->SetValue(name);
+        press(WXK_RETURN);
+    }
+
+    /// The middle of an item.
+    [[nodiscard]] auto positionOf(const wxTreeItemId item) const -> wxPoint {
+        wxRect rect;
+        EXPECT_TRUE(m_tree->GetBoundingRect(item, rect, true));
+        return rect.GetPosition() + (rect.GetSize() / 2);
+    }
+
+    void beginDrag(const wxTreeItemId source) {
+        wxTreeEvent event(wxEVT_TREE_BEGIN_DRAG, m_tree, source);
+        event.SetPoint(positionOf(source));
+        event.Veto();
+        m_tree->ProcessWindowEvent(event);
+        EXPECT_FALSE(event.IsAllowed()); // else wxWidgets does the dragging
+    }
+
+    void sendMouse(const wxEventType type, const wxPoint& position) {
+        wxMouseEvent event(type);
+        event.SetEventObject(m_tree);
+        event.SetPosition(position);
+        event.SetLeftDown(type == wxEVT_MOTION);
+        m_tree->ProcessWindowEvent(event);
+        pump(20);
+    }
+
+    void drag(const wxTreeItemId source, const wxTreeItemId target) {
+        beginDrag(source);
+        sendMouse(wxEVT_MOTION, positionOf(target));
+        sendMouse(wxEVT_LEFT_UP, positionOf(target));
+    }
+
+    /// Labels of the items that are marked as the place for a drop.
+    [[nodiscard]] auto marked() const -> wxString {
+        wxString result;
+#ifdef __WXMSW__
+        const std::function<void(wxTreeItemId)> visit = [&](const wxTreeItemId parent) {
+            const auto state = ::SendMessage(m_tree->GetHWND(), TVM_GETITEMSTATE, reinterpret_cast<WPARAM>(parent.GetID()), TVIS_DROPHILITED);
+            if ((state & TVIS_DROPHILITED) != 0) {
+                result += m_tree->GetItemText(parent);
+            }
+            wxTreeItemIdValue cookie = nullptr;
+            for (auto item = m_tree->GetFirstChild(parent, cookie); item.IsOk(); item = m_tree->GetNextChild(parent, cookie)) {
+                visit(item);
+            }
+        };
+        visit(m_tree->GetRootItem());
+#endif
+        return result;
+    }
+
+    [[nodiscard]] auto documents() const -> DocumentManager& { return m_ctx->getDocumentManager(); }
+
+    fs::path m_root;
+    Project* m_project = nullptr;
+    ProjectTreeView* m_tree = nullptr;
+};
+
+// --- new files and folders ---------------------------------------------------
+
+TEST_F(ProjectTreeTests, NewSourceFileIsNamedInTheTreeAndOpened) {
+    choose(item("src"), Action::AddSourceFile);
+    auto* edit = m_tree->GetEditControl();
+    ASSERT_NE(edit, nullptr);
+    EXPECT_EQ(edit->GetValue(), "untitled.bas");
+    EXPECT_EQ(edit->GetStringSelection(), "untitled"); // typing keeps the extension
+    EXPECT_TRUE(m_tree->IsExpanded(item("src")));
+    EXPECT_EQ(outline(), "lib src[net[socket.bas] untitled.bas util.bas] main.bas") << outline();
+    EXPECT_FALSE(fs::exists(m_root / "src" / "untitled.bas"));
+
+    enter("app"); // gets the extension
+    EXPECT_EQ(outline(), "lib src[net[socket.bas] app.bas util.bas] main.bas") << outline();
+    EXPECT_EQ(selected(), "app.bas");
+    EXPECT_TRUE(fs::exists(m_root / "src" / "app.bas"));
+    EXPECT_NE(read("demo.fbp").find("=app.bas\n"), std::string::npos);
+
+    auto* doc = documents().getActive();
+    ASSERT_NE(doc, nullptr);
+    EXPECT_EQ(doc->getFilePath(), m_root / "src" / "app.bas");
+    EXPECT_EQ(wxWindow::FindFocus(), doc->getEditor());
+}
+
+TEST_F(ProjectTreeTests, NewItemsCanKeepTheSuggestedName) {
+    write("untitled.bi", "");
+    choose(m_tree->GetRootItem(), Action::AddHeaderFile);
+    press(WXK_RETURN);
+    EXPECT_EQ(outline(), "lib src[net[socket.bas] util.bas] main.bas untitled2.bi") << outline();
+    choose(item("lib"), Action::AddFolder);
+    press(WXK_RETURN);
+    EXPECT_EQ(outline(), "lib[New Folder] src[net[socket.bas] util.bas] main.bas untitled2.bi") << outline();
+    EXPECT_TRUE(fs::is_directory(m_root / "lib" / "New Folder"));
+}
+
+TEST_F(ProjectTreeTests, EscapeRemovesTheNewItem) {
+    const auto before = outline();
+    for (const auto action : { Action::AddSourceFile, Action::AddHeaderFile, Action::AddFolder }) {
+        choose(item("lib"), action);
+        EXPECT_NE(outline(), before);
+        press(WXK_ESCAPE);
+        EXPECT_EQ(outline(), before) << outline();
+        EXPECT_EQ(selected(), "lib");
+    }
+    EXPECT_TRUE(fs::is_empty(m_root / "lib"));
+    EXPECT_EQ(documents().getActive(), nullptr);
+
+    // So does an empty name.
+    choose(item("lib"), Action::AddFolder);
+    enter("");
+    EXPECT_EQ(outline(), before) << outline();
+}
+
+TEST_F(ProjectTreeTests, NameThatIsTakenCanBeCorrected) {
+    choose(item("src"), Action::AddSourceFile);
+    {
+        const DialogAnswer error(wxID_OK);
+        enter("util.bas");
+        EXPECT_EQ(error.count(), 1);
+    }
+    // Still being named, with what was typed.
+    ASSERT_NE(m_tree->GetEditControl(), nullptr);
+    EXPECT_EQ(m_tree->GetEditControl()->GetValue(), "util.bas");
+    enter("util2.bas");
+    EXPECT_EQ(outline(), "lib src[net[socket.bas] util.bas util2.bas] main.bas") << outline();
+    EXPECT_EQ(read("src/util.bas"), "print 2\n");
+}
+
+TEST_F(ProjectTreeTests, ExistingFileIsAddedOnRequest) {
+    write("lib/old.bas", "print 4\n");
+    choose(item("lib"), Action::AddSourceFile);
+    {
+        const DialogAnswer yes(wxID_YES);
+        enter("old.bas");
+        EXPECT_EQ(yes.count(), 1);
+    }
+    EXPECT_EQ(outline(), "lib[old.bas] src[net[socket.bas] util.bas] main.bas") << outline();
+    EXPECT_EQ(read("lib/old.bas"), "print 4\n");
+    ASSERT_NE(documents().getActive(), nullptr);
+    EXPECT_EQ(documents().getActive()->getEditor()->GetText(), "print 4\n");
+}
+
+// --- rename --------------------------------------------------------------------
+
+TEST_F(ProjectTreeTests, ProjectIsRenamedInTheTree) {
+    choose(m_tree->GetRootItem(), Action::Rename);
+    enter("My Game");
+    EXPECT_EQ(m_project->getName(), "My Game");
+    EXPECT_EQ(m_tree->GetItemText(m_tree->GetRootItem()), "My Game");
+    EXPECT_NE(read("demo.fbp").find("name=My Game\n"), std::string::npos);
+
+    choose(m_tree->GetRootItem(), Action::Rename);
+    enter("  ");
+    EXPECT_EQ(m_tree->GetItemText(m_tree->GetRootItem()), "My Game");
+}
+
+TEST_F(ProjectTreeTests, OpenFilesFollowTheirRenamedFolder) {
+    auto* doc = m_ctx->getWorkspaceManager().openFile(m_root / "src" / "net" / "socket.bas");
+    ASSERT_NE(doc, nullptr);
+    m_tree->Expand(item("src"));
+    m_tree->Expand(item("src/net"));
+
+    choose(item("src"), Action::Rename);
+    enter("source");
+    EXPECT_EQ(outline(), "lib source[net[socket.bas] util.bas] main.bas") << outline();
+    EXPECT_TRUE(m_tree->IsExpanded(item("source")));
+    EXPECT_TRUE(m_tree->IsExpanded(item("source/net")));
+    EXPECT_EQ(doc->getFilePath(), m_root / "source" / "net" / "socket.bas");
+    EXPECT_TRUE(fs::exists(doc->getFilePath()));
+
+    choose(item("source/net/socket.bas"), Action::Rename);
+    EXPECT_EQ(m_tree->GetEditControl()->GetStringSelection(), "socket");
+    enter("tcp.bas");
+    EXPECT_EQ(doc->getFilePath(), m_root / "source" / "net" / "tcp.bas");
+    EXPECT_EQ(doc->getTitle(), "tcp.bas");
+}
+
+TEST_F(ProjectTreeTests, RefusedRenameShowsTheOldName) {
+    const auto before = outline();
+    const DialogAnswer no(wxID_NO);
+    for (const auto* name : { "src", "a/b.bas", "main.txt" }) { // taken, invalid, other type
+        choose(item("main.bas"), Action::Rename);
+        enter(name);
+        EXPECT_EQ(outline(), before) << outline();
+    }
+    EXPECT_EQ(no.count(), 3);
+    choose(item("main.bas"), Action::Rename);
+    press(WXK_ESCAPE);
+    EXPECT_EQ(outline(), before) << outline();
+    EXPECT_TRUE(fs::exists(m_root / "main.bas"));
+}
+
+TEST_F(ProjectTreeTests, KeysActOnTheSelectedItem) {
+    // True when the tree takes the key, so that it isn't used as the shortcut
+    // of a menu command, which F2 is too.
+    const auto takes = [&](const int key) {
+        wxKeyEvent event(wxEVT_CHAR_HOOK);
+        event.m_keyCode = key;
+        const bool taken = m_tree->ProcessWindowEvent(event);
+        pump(20);
+        return taken;
+    };
+    const DialogAnswer cancel(wxID_CANCEL);
+    m_tree->SelectItem(item("src"));
+    EXPECT_FALSE(takes(WXK_F3));
+    EXPECT_TRUE(takes(WXK_F2));
+    ASSERT_NE(m_tree->GetEditControl(), nullptr);
+    EXPECT_EQ(m_tree->GetEditControl()->GetValue(), "src");
+
+    // While a name is edited, Delete is for its text.
+    EXPECT_FALSE(takes(WXK_DELETE));
+    EXPECT_EQ(cancel.count(), 0);
+    press(WXK_ESCAPE);
+    EXPECT_TRUE(takes(WXK_DELETE));
+    EXPECT_EQ(cancel.count(), 1);
+
+    m_tree->SelectItem(m_tree->GetRootItem()); // the project itself can't be removed
+    EXPECT_FALSE(takes(WXK_DELETE));
+    EXPECT_EQ(cancel.count(), 1);
+}
+
+// --- drag and drop ---------------------------------------------------------------
+
+TEST_F(ProjectTreeTests, FoldersStayOpenAfterADrop) {
+    auto* doc = m_ctx->getWorkspaceManager().openFile(m_root / "main.bas");
+    m_tree->Expand(item("src"));
+    m_tree->Expand(item("src/net"));
+
+    drag(item("main.bas"), item("lib")); // closed and empty
+    EXPECT_EQ(outline(), "lib[main.bas] src[net[socket.bas] util.bas]") << outline();
+    EXPECT_TRUE(m_tree->IsExpanded(item("lib")));
+    EXPECT_EQ(selected(), "main.bas");
+    EXPECT_EQ(doc->getFilePath(), m_root / "lib" / "main.bas");
+
+    drag(item("lib/main.bas"), item("src/util.bas")); // into the folder of the file
+    EXPECT_EQ(outline(), "lib src[net[socket.bas] main.bas util.bas]") << outline();
+    EXPECT_TRUE(m_tree->IsExpanded(item("src")));
+
+    drag(item("src/net"), item("lib")); // a folder keeps its own state
+    EXPECT_EQ(outline(), "lib[net[socket.bas]] src[main.bas util.bas]") << outline();
+    EXPECT_TRUE(m_tree->IsExpanded(item("lib")));
+    EXPECT_TRUE(m_tree->IsExpanded(item("lib/net")));
+    EXPECT_TRUE(m_tree->IsExpanded(item("src")));
+    EXPECT_TRUE(fs::exists(m_root / "lib" / "net" / "socket.bas"));
+}
+
+#ifdef __WXMSW__
+TEST_F(ProjectTreeTests, OnlyTheFolderThatReceivesTheItemIsMarked) {
+    m_tree->Expand(item("src"));
+    m_tree->Expand(item("src/net"));
+    const auto before = outline();
+    const auto over = [&](const wxPoint& position) {
+        sendMouse(wxEVT_MOTION, position);
+        return marked();
+    };
+    beginDrag(item("src/util.bas"));
+    EXPECT_TRUE(m_tree->HasCapture());
+    EXPECT_EQ(marked(), "");
+    EXPECT_FALSE(m_tree->GetSelection().IsOk()); // would look like a target
+    EXPECT_EQ(over(positionOf(item("lib"))), "lib");
+    EXPECT_EQ(over(positionOf(item("src/net/socket.bas"))), "net"); // the folder of the file
+    EXPECT_EQ(over(positionOf(item("main.bas"))), "Demo");
+    EXPECT_EQ(over({ 5, m_tree->GetClientSize().y - 5 }), "Demo"); // below the last item
+    EXPECT_EQ(over(positionOf(item("src"))), "");                  // is there already
+    EXPECT_EQ(over({ -50, 5 }), "");                               // outside of the tree
+    sendMouse(wxEVT_LEFT_UP, { -50, 5 });
+    EXPECT_FALSE(m_tree->HasCapture());
+
+    beginDrag(item("src")); // not into itself
+    EXPECT_EQ(over(positionOf(item("src/net"))), "");
+    EXPECT_EQ(over(positionOf(item("lib"))), "lib");
+    ::PostMessage(m_tree->GetHWND(), WM_KEYDOWN, VK_ESCAPE, 0);
+    pump(50);
+    EXPECT_EQ(marked(), "");
+    EXPECT_EQ(selected(), "src");
+    EXPECT_FALSE(m_tree->HasCapture());
+    sendMouse(wxEVT_LEFT_UP, positionOf(item("lib")));
+    EXPECT_EQ(outline(), before) << outline();
+}
+#endif
+
+TEST_F(ProjectTreeTests, FolderOpensWhenTheMouseRestsOnItWhileDragging) {
+    beginDrag(item("main.bas"));
+    sendMouse(wxEVT_MOTION, positionOf(item("src")));
+    EXPECT_FALSE(m_tree->IsExpanded(item("src")));
+    EXPECT_TRUE(pumpUntil([&] { return m_tree->IsExpanded(item("src")); }, 2000));
+    sendMouse(wxEVT_LEFT_UP, positionOf(item("src/net")));
+    EXPECT_EQ(outline(), "lib src[net[main.bas socket.bas] util.bas]") << outline();
+}
+
+TEST_F(ProjectTreeTests, TreeScrollsWhenTheMouseIsAtItsEdgeWhileDragging) {
+    for (int index = 0; index < 60; index++) {
+        ASSERT_TRUE(m_project->addFile(nullptr, wxString::Format("file%02d.bas", index)).has_value());
+    }
+    const auto root = m_tree->GetRootItem();
+    m_tree->ScrollTo(root);
+    ASSERT_TRUE(m_tree->IsVisible(root));
+    beginDrag(item("lib"));
+    sendMouse(wxEVT_MOTION, { 60, m_tree->GetClientSize().y - 2 });
+    EXPECT_TRUE(pumpUntil([&] { return !m_tree->IsVisible(root); }, 2000));
+    sendMouse(wxEVT_MOTION, { 60, 2 });
+    EXPECT_TRUE(pumpUntil([&] { return m_tree->IsVisible(root); }, 2000));
+    sendMouse(wxEVT_LEFT_UP, { -50, 2 });
+    EXPECT_TRUE(fs::exists(m_root / "lib"));
+}
+
+// --- other changes of the project ------------------------------------------------
+
+TEST_F(ProjectTreeTests, RemovingAFileKeepsTheRestAsItWas) {
+    m_tree->Expand(item("src"));
+    m_tree->Expand(item("src/net"));
+    m_ctx->getWorkspaceManager().openFile(m_root / "src" / "util.bas");
+    const DialogAnswer fromProject(wxID_YES);
+    choose(item("src/util.bas"), Action::Remove);
+    EXPECT_EQ(outline(), "lib src[net[socket.bas]] main.bas") << outline();
+    EXPECT_TRUE(m_tree->IsExpanded(item("src/net")));
+    EXPECT_EQ(documents().getCount(), 0U);
+    EXPECT_TRUE(fs::exists(m_root / "src" / "util.bas"));
+}
+
+TEST_F(ProjectTreeTests, RenameAndDeleteInTheFileBrowserReachTheProject) {
+    auto& workspace = m_ctx->getWorkspaceManager();
+    ASSERT_TRUE(workspace.renamePath(m_root / "src", "source"));
+    EXPECT_EQ(outline(), "lib source[net[socket.bas] util.bas] main.bas") << outline();
+    fs::remove_all(m_root / "source" / "net");
+    workspace.forgetPath(m_root / "source" / "net");
+    EXPECT_EQ(outline(), "lib source[util.bas] main.bas") << outline();
+    EXPECT_EQ(read("demo.fbp").find("socket.bas"), std::string::npos);
+}
+
+TEST_F(ProjectTreeTests, UsesTheIconsOfTheFileBrowser) {
+    EXPECT_EQ(m_tree->GetImageList(), FileIcons::images());
+    EXPECT_EQ(m_tree->GetItemImage(item("src")), FileIcons::folder());
+    EXPECT_EQ(m_tree->GetItemImage(item("src"), wxTreeItemIcon_Expanded), FileIcons::folder(true));
+    EXPECT_EQ(m_tree->GetItemImage(item("main.bas")), FileIcons::file("x.bas"));
+    EXPECT_EQ(m_tree->GetItemImage(m_tree->GetRootItem()), FileIcons::file("x.fbp"));
+}
+
+// --- auto save -------------------------------------------------------------------
+
+TEST_F(ProjectTreeTests, SessionIsSavedWhileTheProjectIsOpen) {
+    m_ctx->getWorkspaceManager().openFile(m_root / "main.bas");
+    m_tree->Expand(item("src"));
+    m_tree->SelectItem(item("src"));
+    ASSERT_TRUE(pumpUntil([&] { return fs::exists(m_root / ".fbide" / "session.ini"); }));
+
+    const auto saved = Project::loadFrom(m_root / "demo.fbp", m_ctx->getCompilerManager().catalog(), m_ctx->getConfigManager());
+    ASSERT_TRUE(saved.has_value());
+    const auto* session = (*saved)->session();
+    using Id = Project::Node::Id;
+    EXPECT_EQ(session->openDocuments(), std::vector { Id { wxString { "d4Rb9nW" } } });
+    EXPECT_EQ(session->expandedFolders(), std::vector { Id { wxString { "aZ3kP9q" } } });
+    EXPECT_EQ(session->selectedNode(), Id { wxString { "aZ3kP9q" } });
+}
+
+TEST_F(ProjectTreeTests, EncodingIsSavedWithTheFile) {
+    auto* doc = m_ctx->getWorkspaceManager().openFile(m_root / "main.bas");
+    doc->setEncoding(TextEncoding::UTF16_LE);
+    ASSERT_TRUE(documents().saveFile(*doc));
+    EXPECT_NE(read("demo.fbp").find("[options/d4Rb9nW]\nencoding=UTF-16-LE\n"), std::string::npos);
+}
+
+TEST_F(ProjectTreeTests, OpenFoldersAndTabsComeBack) {
+    m_tree->Expand(item("src"));
+    m_ctx->getWorkspaceManager().openFile(m_root / "src" / "util.bas");
+    ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject(*m_project));
+    open();
+    EXPECT_TRUE(m_tree->IsExpanded(item("src")));
+    EXPECT_FALSE(m_tree->IsExpanded(item("src/net")));
+    ASSERT_NE(documents().getActive(), nullptr);
+    EXPECT_EQ(documents().getActive()->getFilePath(), m_root / "src" / "util.bas");
+}
+
+} // namespace

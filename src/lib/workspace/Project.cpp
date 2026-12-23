@@ -52,6 +52,26 @@ Project::Project(CompilerConfigCatalog& catalog, ConfigManager& config, wxString
 
 Project::~Project() = default;
 
+void Project::setName(wxString name) {
+    if (name != m_name) {
+        m_name = std::move(name);
+        changed();
+    }
+}
+
+auto Project::getSessionPath() const -> fs::path {
+    return (m_root->path / toFsPath(m_sessionFile)).lexically_normal();
+}
+
+auto Project::setSessionFile(const wxString& file) -> bool {
+    const auto path = toFsPath(file).lexically_normal();
+    if (path.has_root_path() || !path.has_filename() || path == "." || !isUnderRoot(m_root->path / path)) {
+        return false;
+    }
+    m_sessionFile = file;
+    return true;
+}
+
 auto Project::makeDocument(const fs::path& path) const -> std::unique_ptr<Document> {
     return std::make_unique<Document>(m_config, m_config.documentTypeForPath(path), nullptr);
 }
@@ -138,10 +158,10 @@ auto Project::addFolder(Node* parent, const wxString& name) -> std::expected<Nod
     }
 
     const auto path = parent->path / toFsPath(name);
-    std::error_code ec;
-    if (fs::exists(path, ec)) {
+    if (isTaken(path)) {
         return std::unexpected(Error::Clash);
     }
+    std::error_code ec;
     fs::create_directory(path, ec);
     if (ec) {
         return std::unexpected(Error::IoError);
@@ -149,7 +169,7 @@ auto Project::addFolder(Node* parent, const wxString& name) -> std::expected<Nod
 
     auto* node = attachNode(parent, path, Node::Folder {});
     sortChildren(parent);
-    autosave();
+    changed();
     return node;
 }
 
@@ -163,8 +183,7 @@ auto Project::addFile(Node* parent, const wxString& name) -> std::expected<Node*
     }
 
     const auto path = parent->path / toFsPath(name);
-    std::error_code ec;
-    if (fs::exists(path, ec)) {
+    if (isTaken(path)) {
         return std::unexpected(Error::Clash);
     }
     {
@@ -176,7 +195,7 @@ auto Project::addFile(Node* parent, const wxString& name) -> std::expected<Node*
 
     auto* node = attachNode(parent, path, Node::File {});
     sortChildren(parent);
-    autosave();
+    changed();
     return node;
 }
 
@@ -204,6 +223,31 @@ auto Project::ensureFolderChain(const fs::path& dir) -> std::expected<Node*, Err
 }
 
 auto Project::addExisting(const fs::path& path) -> std::expected<Node*, Error> {
+    const auto count = m_nodes.size();
+    auto node = attachExisting(path);
+    if (m_nodes.size() != count) {
+        changed();
+    }
+    return node;
+}
+
+auto Project::addExisting(const std::vector<fs::path>& paths) -> AddResult {
+    AddResult result;
+    const auto count = m_nodes.size();
+    for (const auto& path : paths) {
+        if (const auto node = attachExisting(path)) {
+            result.last = *node;
+        } else {
+            result.refused = true;
+        }
+    }
+    if (m_nodes.size() != count) {
+        changed();
+    }
+    return result;
+}
+
+auto Project::attachExisting(const fs::path& path) -> std::expected<Node*, Error> {
     if (!isUnderRoot(path)) {
         return std::unexpected(Error::OutOfTree);
     }
@@ -219,7 +263,6 @@ auto Project::addExisting(const fs::path& path) -> std::expected<Node*, Error> {
     }
     auto* node = attachNode(*parent, path, isDir ? Node::Entry { Node::Folder {} } : Node::Entry { Node::File {} });
     sortChildren(*parent);
-    autosave();
     return node;
 }
 
@@ -238,9 +281,8 @@ auto Project::removeNode(Node* node, const RemoveMode mode) -> std::expected<voi
         }
     }
 
-    std::erase(node->parent->getFolder()->children, node);
-    destroySubtree(node);
-    autosave();
+    detachNode(node);
+    changed();
     return result;
 }
 
@@ -260,26 +302,17 @@ auto Project::moveNode(Node* node, Node* newParent) -> std::expected<void, Error
     }
 
     const auto newPath = newParent->path / node->path.filename();
-    std::error_code ec;
-    if (fs::exists(newPath, ec)) {
+    if (isTaken(newPath, node)) {
         return std::unexpected(Error::Clash);
     }
+    std::error_code ec;
     fs::rename(node->path, newPath, ec);
     if (ec) {
         return std::unexpected(Error::IoError);
     }
 
-    // Descendants' cached paths must follow the new prefix (rewrite BEFORE
-    // updating this node's own path so the old prefix still matches).
-    if (node->isFolder()) {
-        rewriteSubtreePaths(node, node->path, newPath);
-    }
-    std::erase(node->parent->getFolder()->children, node);
-    setNodePath(node, newPath);
-    node->parent = newParent;
-    newParent->getFolder()->children.push_back(node);
-    sortChildren(newParent);
-    autosave();
+    relocate(node, newParent, newPath);
+    changed();
     return {};
 }
 
@@ -291,21 +324,20 @@ auto Project::renameNode(Node* node, const wxString& newName) -> std::expected<v
     }
 
     const auto newPath = node->path.parent_path() / toFsPath(newName);
-    std::error_code ec;
-    if (fs::exists(newPath, ec)) {
+    if (newPath == node->path) {
+        return {};
+    }
+    if (isTaken(newPath, node)) {
         return std::unexpected(Error::Clash);
     }
+    std::error_code ec;
     fs::rename(node->path, newPath, ec);
     if (ec) {
         return std::unexpected(Error::IoError);
     }
 
-    if (node->isFolder()) {
-        rewriteSubtreePaths(node, node->path, newPath);
-    }
-    setNodePath(node, newPath);
-    sortChildren(node->parent); // name changed → re-order siblings
-    autosave();
+    relocate(node, node->parent, newPath);
+    changed();
     return {};
 }
 
@@ -327,10 +359,19 @@ auto Project::findByPath(const fs::path& path) -> Node* {
 auto Project::setFilePath(Node* file, const fs::path& newPath) -> std::expected<void, Error> {
     assert(file != nullptr);
     assert(file->isFile() && "setFilePath is file-only; use renameNode for folders");
-    if (!isUnderRoot(newPath)) {
-        return std::unexpected(Error::OutOfTree);
+    const auto parent = ensureFolderChain(newPath.parent_path());
+    if (!parent) {
+        return std::unexpected(parent.error());
     }
-    setNodePath(file, newPath);
+    if (auto* replaced = findByPath(newPath); replaced != nullptr && replaced != file) {
+        if (replaced->isFolder()) {
+            return std::unexpected(Error::Clash);
+        }
+        assertNoOpenEditor(replaced);
+        detachNode(replaced);
+    }
+    relocate(file, *parent, newPath);
+    changed();
     return {};
 }
 
@@ -358,6 +399,38 @@ void Project::setNodePath(Node* node, const fs::path& newPath) {
         assert(!m_pathMap.contains(newPath) && "duplicate path in project node index");
         m_pathMap.emplace(newPath, node);
     }
+    if (const auto* folder = node->getFolder()) {
+        for (auto* child : folder->children) {
+            setNodePath(child, newPath / child->path.filename());
+        }
+    } else if (auto* doc = node->document()) {
+        doc->onPathChanged();
+    }
+}
+
+auto Project::isTaken(const fs::path& path, const Node* self) const -> bool {
+    // A member may be missing on disk.
+    if (const auto it = m_pathMap.find(path); it != m_pathMap.end() && it->second != self) {
+        return true;
+    }
+    // Where case doesn't matter, "a.bas" is found under its new name "A.bas".
+    std::error_code ec;
+    return fs::exists(path, ec) && (self == nullptr || !fs::equivalent(path, self->path, ec));
+}
+
+void Project::relocate(Node* node, Node* newParent, const fs::path& newPath) {
+    setNodePath(node, newPath);
+    if (node->parent != newParent) {
+        std::erase(node->parent->getFolder()->children, node);
+        node->parent = newParent;
+        newParent->getFolder()->children.push_back(node);
+    }
+    sortChildren(newParent);
+}
+
+void Project::detachNode(Node* node) {
+    std::erase(node->parent->getFolder()->children, node);
+    destroySubtree(node);
 }
 
 void Project::destroySubtree(Node* node) {
@@ -379,21 +452,6 @@ void Project::destroySubtree(Node* node) {
     m_nodes.erase(node->id);
 }
 
-void Project::rewriteSubtreePaths(Node* folder, const fs::path& oldPrefix, const fs::path& newPrefix) {
-    assert(folder != nullptr && folder->isFolder());
-    for (auto* child : folder->getFolder()->children) {
-        std::error_code ec;
-        const auto rel = fs::relative(child->path, oldPrefix, ec);
-        const auto childNew = (ec || rel.empty()) ? child->path : (newPrefix / rel);
-        // Recurse first (descendant paths must still match oldPrefix when
-        // computed), then update this child.
-        if (child->isFolder()) {
-            rewriteSubtreePaths(child, oldPrefix, newPrefix);
-        }
-        setNodePath(child, childNew);
-    }
-}
-
 auto Project::contextActions(const Node* node) const -> std::vector<Action> {
     assert(node != nullptr);
     if (node->isFolder()) {
@@ -402,15 +460,13 @@ auto Project::contextActions(const Node* node) const -> std::vector<Action> {
             Action::AddSourceFile,
             Action::AddHeaderFile,
             Action::AddExisting,
+            Action::Rename,
         };
-        if (node == m_root) {
-            actions.push_back(Action::Settings); // root: project settings, never Remove
-        } else {
-            actions.push_back(Action::Remove);
-        }
+        // The root has project settings, and can't be removed.
+        actions.push_back(node == m_root ? Action::Settings : Action::Remove);
         return actions;
     }
-    return { Action::Remove };
+    return { Action::Rename, Action::Remove };
 }
 
 auto Project::isUnderRoot(const fs::path& candidate) const -> bool {
@@ -459,7 +515,7 @@ void Project::sortTree(Node* folder) {
 }
 
 auto Project::saveTo(const fs::path& projectFile) const -> std::expected<void, Error> {
-    if (!ProjectFile::write(projectFile, *this)) {
+    if (!ProjectFile::write(projectFile, ProjectFile::format(*this))) {
         return std::unexpected(Error::IoError);
     }
     return {};
@@ -473,20 +529,30 @@ auto Project::loadFrom(const fs::path& projectFile, CompilerConfigCatalog& catal
     }
     project->sortTree(project->m_root);
     project->m_projectFile = projectFile;
-    project->m_session = std::make_unique<ProjectSession>(projectFile);
+    project->m_savedText = ProjectFile::format(*project);
+    project->m_session = std::make_unique<ProjectSession>(project->getSessionPath());
     project->m_session->load();
     return project;
 }
 
-void Project::save() const {
-    autosave();
-}
-
-void Project::autosave() const {
+void Project::save() {
     if (m_projectFile.empty()) {
         return;
     }
-    if (const auto result = saveTo(m_projectFile); !result) {
+    auto text = ProjectFile::format(*this);
+    if (text == m_savedText) {
+        return;
+    }
+    if (!ProjectFile::write(m_projectFile, text)) {
         wxLogError("Failed to save project file '%s'", toWxString(m_projectFile));
+        return;
+    }
+    m_savedText = std::move(text);
+}
+
+void Project::changed() {
+    save();
+    if (m_listener) {
+        m_listener();
     }
 }

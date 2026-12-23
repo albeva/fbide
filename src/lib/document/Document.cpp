@@ -87,16 +87,19 @@ void Document::setFilePath(const std::filesystem::path& path) {
             // should have validated upstream — bail without mutating so
             // state stays consistent.
             wxLogError("Document::setFilePath: project rejected new path");
-            return;
         }
-    } else {
-        // Standalone (shared ephemeral) or untitled: the document owns the path.
-        m_source = path;
+        return; // the project reported the change through onPathChanged
     }
+    // Standalone (shared ephemeral) or untitled: the document owns the path.
+    m_source = path;
+    onPathChanged();
+}
+
+void Document::onPathChanged() {
     // Only re-derive type from the new path when the user hasn't
     // explicitly overridden it — Save As shouldn't stomp a manual choice.
     if (!m_typeOverridden) {
-        const auto newType = m_config.documentTypeForPath(path);
+        const auto newType = m_config.documentTypeForPath(getFilePath());
         if (newType != m_type) {
             m_type = newType;
             if (m_editor != nullptr) {

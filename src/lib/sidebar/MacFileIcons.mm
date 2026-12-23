@@ -6,7 +6,7 @@
 //
 // Native macOS file/folder icons for the file browser tree. wxGenericDirCtrl
 // otherwise draws flat generic glyphs from wxArtProvider; here we pull the real
-// Finder icons (which include fbide's own registered .bas/.bi/.fbs icons).
+// Finder icons (which include fbide's own registered .bas/.bi/.fbp/.fbs icons).
 //
 #include "MacFileIcons.hpp"
 #include <wx/image.h>

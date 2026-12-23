@@ -365,6 +365,7 @@ void DocumentManager::reloadWithEncoding(Document& doc, const TextEncoding encod
     doc.updateModTime();
     refreshTitleFor(doc);
     doc.getEditor()->updateStatusBar();
+    m_ctx.getWorkspaceManager().persistProjectFile(doc); // the encoding is project data
 }
 
 auto DocumentManager::saveFile(Document& doc) -> bool {
@@ -398,6 +399,7 @@ auto DocumentManager::saveFile(Document& doc) -> bool {
     doc.dismissExternalNotification(); // a save resolves any external-change bar
     doc.dismissSaveError();            // and clears a prior failed-save bar
     refreshTitleFor(doc);
+    m_ctx.getWorkspaceManager().persistProjectFile(doc); // encoding and line ends are project data
     promptRestartIfConfig(doc.getFilePath());
     return true;
 }
@@ -489,12 +491,9 @@ auto DocumentManager::saveFileAs(Document& doc) -> bool {
         return false;
     }
 
-    // Close any clashing tab BEFORE retargeting `doc`. For Persistent
-    // projects, that doc's project node still owns `newPath` in the
-    // project's path index; if we set our doc's path first,
-    // ProjectBase::setFilePath would collide. Closing it first releases
-    // the index entry (or, for Ephemeral, tears the whole project
-    // down) so the retarget is unambiguous.
+    // Close any clashing tab BEFORE retargeting `doc`: a persistent project
+    // replaces the clashing document's node with ours, which needs its editor
+    // gone, and a standalone one is destroyed with its tab.
     if (clash != nullptr && clash != &doc) {
         clash->markSaved();
         closeFile(*clash);
@@ -517,6 +516,7 @@ auto DocumentManager::saveFileAs(Document& doc) -> bool {
     m_watcher->addDocument(doc);
     // A standalone document may just have been saved over a project file.
     m_ctx.getWorkspaceManager().claimOpenDocuments();
+    m_ctx.getWorkspaceManager().persistProjectFile(doc);
     refreshTitleFor(doc);
     promptRestartIfConfig(newPath);
     return true;
@@ -1280,32 +1280,36 @@ void DocumentManager::refreshTabTitle(const Document& doc) const {
     m_notebook->updateTitle(doc);
 }
 
-void DocumentManager::handleExternalRename(const std::filesystem::path& oldPath, const std::filesystem::path& newPath) {
-    const auto oldLen = normForCompare(oldPath).length();
+auto DocumentManager::relocate(
+    const std::filesystem::path& oldPath, const std::filesystem::path& newPath, const std::function<bool()>& rename
+) -> bool {
+    std::vector<Document*> affected;
     for (auto* doc : openDocuments()) {
-        if (doc->isNew()) {
-            continue;
+        if (!doc->isNew() && (samePath(doc->getFilePath(), oldPath) || underPath(doc->getFilePath(), oldPath))) {
+            affected.push_back(doc);
         }
-        std::filesystem::path updated;
-        if (samePath(doc->getFilePath(), oldPath)) {
-            updated = newPath;
-        } else if (underPath(doc->getFilePath(), oldPath)) {
-            // Directory rename: keep the document below the new folder,
-            // preserving the remainder of its path (with its original case).
-            const wxString remainder = toWxString(doc->getFilePath()).Mid(oldLen);
-            updated = toFsPath(toWxString(newPath) + remainder);
-        } else {
-            continue;
-        }
-        // Re-point the watcher around the path change (mirrors saveFileAs).
-        m_watcher->removeDocument(*doc);
-        doc->setFilePath(updated);
-        doc->updateModTime();
-        doc->dismissExternalNotification();
-        m_watcher->addDocument(*doc);
-        refreshTitleFor(*doc);
     }
-    updateActiveTabTitle(); // the active document may have moved
+    // Watches are keyed by path, and on Windows a folder can't be renamed while
+    // something below it is watched.
+    for (auto* doc : affected) {
+        m_watcher->removeDocument(*doc);
+    }
+    const bool renamed = rename();
+    for (auto* doc : affected) {
+        // The project already updated the paths of its own documents.
+        if (renamed && doc->getNode() == nullptr) {
+            // Keep the document at the same place below a renamed folder,
+            // preserving the remainder of its path (with its original case).
+            const wxString remainder = toWxString(doc->getFilePath()).Mid(normForCompare(oldPath).length());
+            doc->setFilePath(toFsPath(toWxString(newPath) + remainder));
+        }
+        m_watcher->addDocument(*doc);
+        if (renamed) {
+            doc->dismissExternalNotification();
+            refreshTitleFor(*doc);
+        }
+    }
+    return renamed;
 }
 
 void DocumentManager::handleExternalDelete(const std::filesystem::path& path) {

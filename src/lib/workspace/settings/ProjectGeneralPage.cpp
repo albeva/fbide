@@ -41,5 +41,4 @@ void ProjectGeneralPage::apply() {
     auto name = m_name;
     name.Trim().Trim(false);
     m_project.setName(name);
-    m_project.save();
 }

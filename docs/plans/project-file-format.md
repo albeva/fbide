@@ -35,6 +35,7 @@ Read and written by `ProjectFile`
 format=1
 version=0.6.0
 name=snake game
+session=.fbide/session.ini
 [folders]
 aZ3kP9q=src
 b7Kt2mX=docs
@@ -62,6 +63,8 @@ empty `docs` folder.
 - `version` — FBIde version that last wrote the file. Informational.
 - `name` — project's display name. Distinct from the root folder's
   display name (which mirrors the on-disk dir basename).
+- `session` — file with the per-user state, relative to the project root and
+  inside it, with `/` as separator. `.fbide/session.ini` when missing or empty.
 
 ### Ids
 
@@ -122,6 +125,13 @@ be versioned with the project. Per-user runtime UI state — caret, scroll,
 and folds — lives in `.fbide/session.ini` instead. The compiler
 configuration selection is not persisted for project files.
 
+### Saving
+
+There is no command to save a project. Each change to its name or tree writes
+the file at once, and saving a member writes a changed option of it. The file is
+left alone when its text would stay the same, so opening a project never
+modifies it.
+
 ### Loading
 
 A project that can't be read completely is not opened at all. Opening a part of
@@ -134,7 +144,7 @@ says what is wrong and names the line or section:
 | `NotAProject` | `format` is missing |
 | `NewerFormat` | `format` is higher than this FBIde knows |
 | `MergeConflict` | conflict markers are left in the file |
-| `InvalidEntry` | malformed id, id used twice, name that is not a single path component, file and folder with the same path |
+| `InvalidEntry` | malformed id, id used twice, name that is not a single path component, file and folder with the same path, `session` that is outside the project or the `.fbp` itself |
 | `UnknownFolder` | entries under a folder id that is not in the project |
 
 Two branches may add the same folder or file, each with its own id. After a merge
@@ -157,11 +167,13 @@ disk.
 
 ## `.fbide/session.ini` — per-user runtime state
 
-Auto-managed sidecar to the `.fbp`. Loaded when the project is opened;
-saved when the project is closed (manual Close Project, switching to
-another project, or app exit). Distinct from the standalone `.fbs`
-session — `.fbs` is user-driven and standalone-meaningful, this file is
-meaningless without its sibling `.fbp`.
+Auto-managed sidecar to the `.fbp`, which says where it is (`session`).
+Loaded when the project is opened. Saved half a second after a tab, the tree or
+a file on disk changed, and when the project is closed (manual Close Project,
+switching to another project, or app exit). Moving the caret or scrolling alone
+doesn't save it. Distinct from the standalone `.fbs` session — `.fbs` is
+user-driven and standalone-meaningful, this file is meaningless without its
+sibling `.fbp`.
 
 Per-document runtime state is written / read by
 `Document::setSessionAttributes` / `loadSessionAttributes` with the

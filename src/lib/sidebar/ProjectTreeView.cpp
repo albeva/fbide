@@ -5,55 +5,77 @@
 // https://github.com/albeva/fbide
 //
 #include "ProjectTreeView.hpp"
+#include "DragLabel.hpp"
+#include "FileIcons.hpp"
 #include "app/Context.hpp"
 #include "config/ConfigManager.hpp"
+#include "document/Document.hpp"
 #include "document/DocumentManager.hpp"
 #include "document/DocumentPath.hpp"
-#include "ui/ArtiProvider.hpp"
+#include "editor/Editor.hpp"
 #include "ui/UIManager.hpp"
 #include "workspace/ProjectSession.hpp"
 #include "workspace/WorkspaceManager.hpp"
 #include "workspace/settings/ProjectSettingsDialog.hpp"
+#ifdef __WXMSW__
+#include <wx/msw/wrapwin.h>
+#endif
 
 using namespace fbide;
 
 namespace {
-/// Id range for the per-action context-menu items (one id per `Action`).
-/// `Settings` is the last `Project::Action`, so it bounds the EVT_MENU_RANGE.
-constexpr int kMenuActionBase = wxID_HIGHEST + 1;
+/// Id range for the per-action context-menu items (one id per `Action`), after
+/// the shared ones. `Settings` is the last `Project::Action`.
+constexpr int kMenuActionBase = FileActions::OwnerFirst;
 constexpr int kMenuActionLast = kMenuActionBase + static_cast<int>(Project::Action::Settings);
+
+/// How often a drag checks for scrolling and for a folder to open.
+constexpr int kDragTickMs = 100;
+/// How long the mouse must rest on a closed folder to open it.
+constexpr int kOpenFolderTicks = 7;
+
+/// Extension that a file gets when the user didn't type one.
+auto extensionFor(const Project::Action kind) -> wxString {
+    return kind == Project::Action::AddHeaderFile ? ".bi" : ".bas";
+}
 } // namespace
 
 // clang-format off
 wxBEGIN_EVENT_TABLE(ProjectTreeView, wxTreeCtrl)
     EVT_TREE_ITEM_ACTIVATED(wxID_ANY, ProjectTreeView::onItemActivated)
     EVT_TREE_ITEM_MENU(wxID_ANY, ProjectTreeView::onItemMenu)
+    EVT_TREE_ITEM_EXPANDED(wxID_ANY, ProjectTreeView::onStateChanged)
+    EVT_TREE_ITEM_COLLAPSED(wxID_ANY, ProjectTreeView::onStateChanged)
+    EVT_TREE_SEL_CHANGED(wxID_ANY, ProjectTreeView::onStateChanged)
+    EVT_TREE_BEGIN_LABEL_EDIT(wxID_ANY, ProjectTreeView::onBeginLabelEdit)
+    EVT_TREE_END_LABEL_EDIT(wxID_ANY, ProjectTreeView::onEndLabelEdit)
     EVT_TREE_BEGIN_DRAG(wxID_ANY, ProjectTreeView::onBeginDrag)
-    EVT_TREE_END_DRAG(wxID_ANY, ProjectTreeView::onEndDrag)
-    EVT_MENU_RANGE(kMenuActionBase, kMenuActionLast, ProjectTreeView::onMenuAction)
+    EVT_MOTION(ProjectTreeView::onMouseMove)
+    EVT_LEFT_UP(ProjectTreeView::onLeftUp)
+    EVT_KEY_DOWN(ProjectTreeView::onKeyDown)
+    EVT_MOUSE_CAPTURE_LOST(ProjectTreeView::onCaptureLost)
+    EVT_MENU_RANGE(FileActions::First, kMenuActionLast, ProjectTreeView::onMenuAction)
+    EVT_CHAR_HOOK(ProjectTreeView::onCharHook)
 wxEND_EVENT_TABLE()
 // clang-format on
 
 ProjectTreeView::ProjectTreeView(wxWindow* parent, Context& ctx, Project& project)
 : wxTreeCtrl(
       parent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
-      wxTR_HAS_BUTTONS | wxTR_LINES_AT_ROOT | wxTR_FULL_ROW_HIGHLIGHT
+      wxTR_HAS_BUTTONS | wxTR_LINES_AT_ROOT | wxTR_FULL_ROW_HIGHLIGHT | wxTR_EDIT_LABELS
   )
 , m_ctx(ctx)
-, m_project(project) {
-    // Image list — order must match the `Icon` enum (Root, Folder, File).
-    const auto& art = m_ctx.getUIManager().getArtProvider();
-    const auto sample = art.getBitmap(ProjectIcon::Folder);
-    const int width = sample.IsOk() ? sample.GetWidth() : 16;
-    const int height = sample.IsOk() ? sample.GetHeight() : 16;
-    auto* images = make_unowned<wxImageList>(width, height, true, 3).get();
-    images->Add(art.getBitmap(ProjectIcon::Root));
-    images->Add(art.getBitmap(ProjectIcon::Folder));
-    images->Add(art.getBitmap(ProjectIcon::File));
-    AssignImageList(images); // tree takes ownership
-
-    rebuild();
+, m_project(project)
+, m_actions(ctx, this) {
+    SetImageList(FileIcons::images());
+    m_dragTimer.Bind(wxEVT_TIMER, &ProjectTreeView::onDragTimer, this);
+    sync();
+    Expand(GetRootItem());
     restoreSession();
+}
+
+ProjectTreeView::~ProjectTreeView() {
+    endDrag(); // a window must not be destroyed while it has the mouse
 }
 
 void ProjectTreeView::restoreSession() {
@@ -62,18 +84,12 @@ void ProjectTreeView::restoreSession() {
         return;
     }
     for (const auto id : session->expandedFolders()) {
-        if (auto* node = m_project.findNode(id)) {
-            if (const auto it = m_nodeToItem.find(node); it != m_nodeToItem.end()) {
-                Expand(it->second);
-            }
+        if (const auto it = m_nodeToItem.find(id); it != m_nodeToItem.end()) {
+            Expand(it->second);
         }
     }
-    if (const auto selected = session->selectedNode()) {
-        if (auto* node = m_project.findNode(selected)) {
-            if (const auto it = m_nodeToItem.find(node); it != m_nodeToItem.end()) {
-                SelectItem(it->second);
-            }
-        }
+    if (const auto it = m_nodeToItem.find(session->selectedNode()); it != m_nodeToItem.end()) {
+        SelectItem(it->second);
     }
 }
 
@@ -82,98 +98,147 @@ void ProjectTreeView::captureSession() {
     if (session == nullptr) {
         return;
     }
-    std::vector<Project::Node::Id> expanded;
-    for (const auto& [node, item] : m_nodeToItem) {
-        if (node->isFolder() && IsExpanded(item)) {
-            expanded.push_back(node->id);
-        }
-    }
+    const auto* root = m_project.getRoot();
+    std::vector<Node::Id> expanded;
+    collectExpanded(*root, expanded);
     session->setExpandedFolders(expanded);
 
-    auto* selected = nodeFor(GetSelection());
-    session->setSelectedNode(selected != nullptr ? selected->id : Project::Node::Id {});
+    // The root gets a new id each time the project is loaded.
+    const auto* selected = nodeFor(GetSelection());
+    session->setSelectedNode(selected != nullptr && selected != root ? selected->id : Node::Id {});
 }
 
-// --- population ------------------------------------------------------------
+// --- items -----------------------------------------------------------------
 
-void ProjectTreeView::rebuild() {
-    DeleteAllItems();
-    m_itemToNode.clear();
-    m_nodeToItem.clear();
-    if (auto* root = m_project.getRoot(); root != nullptr) {
-        Expand(addNode(wxTreeItemId {}, root));
+void ProjectTreeView::sync() {
+    endDrag();
+    discardDraft();
+    const auto& root = *m_project.getRoot();
+    std::vector<Node::Id> expanded;
+    collectExpanded(root, expanded);
+    const auto* selected = nodeFor(GetSelection());
+
+    const FreezeLock freeze { this };
+    if (!GetRootItem().IsOk()) {
+        const auto item = AddRoot(wxEmptyString);
+        m_itemToNode[item.GetID()] = root.id;
+        m_nodeToItem[root.id] = item;
+    }
+    updateItem(GetRootItem(), root);
+    syncChildren(GetRootItem(), root);
+
+    // Items that moved to another place are new ones.
+    for (const auto id : expanded) {
+        if (const auto it = m_nodeToItem.find(id); it != m_nodeToItem.end() && ItemHasChildren(it->second)) {
+            Expand(it->second);
+        }
+    }
+    if (selected != nullptr && GetSelection() != itemFor(*selected)) {
+        reveal(*selected);
     }
 }
 
-auto ProjectTreeView::addNode(const wxTreeItemId& parentItem, Project::Node* node) -> wxTreeItemId {
-    const int icon = iconFor(node);
+void ProjectTreeView::syncChildren(const wxTreeItemId& item, const Node& folder) {
+    wxTreeItemIdValue cookie = nullptr;
+    for (auto child = GetFirstChild(item, cookie); child.IsOk();) {
+        const auto next = GetNextSibling(child);
+        if (const auto* node = nodeFor(child); node == nullptr || node->parent != &folder) {
+            removeItem(child);
+        }
+        child = next;
+    }
+
+    // Walk the nodes along with the items, which are in the order they had
+    // before. An item that isn't next in line moves here.
+    std::size_t index = 0;
+    auto next = GetFirstChild(item, cookie);
+    for (const auto* node : folder.getFolder()->children) {
+        auto child = itemFor(*node);
+        if (child.IsOk() && child == next) {
+            next = GetNextSibling(next);
+        } else {
+            if (child.IsOk()) {
+                removeItem(child);
+            }
+            child = next.IsOk() ? InsertItem(item, index, wxEmptyString) : AppendItem(item, wxEmptyString);
+            m_itemToNode[child.GetID()] = node->id;
+            m_nodeToItem[node->id] = child;
+        }
+        updateItem(child, *node);
+        if (node->isFolder()) {
+            syncChildren(child, *node);
+        }
+        index++;
+    }
+}
+
+void ProjectTreeView::updateItem(const wxTreeItemId& item, const Node& node) {
     // The root shows the project's name; other nodes show their file/folder name.
-    const wxString label = (node == m_project.getRoot())
-                             ? m_project.getName()
-                             : node->name();
-    const wxTreeItemId item = parentItem.IsOk()
-                                ? AppendItem(parentItem, label, icon, icon)
-                                : AddRoot(label, icon, icon);
-
-    m_itemToNode[item.GetID()] = node;
-    m_nodeToItem[node] = item;
-
-    if (const auto* folder = node->getFolder()) {
-        for (auto* child : folder->children) {
-            addNode(item, child);
-        }
+    if (const auto label = &node == m_project.getRoot() ? m_project.getName() : node.name(); GetItemText(item) != label) {
+        SetItemText(item, label);
     }
-    return item;
-}
-
-void ProjectTreeView::insertChildItem(Project::Node* parent, Project::Node* child) {
-    const auto parentIt = m_nodeToItem.find(parent);
-    if (parentIt == m_nodeToItem.end()) {
-        return;
-    }
-    const auto& children = parent->getFolder()->children;
-    const auto pos = std::ranges::find(children, child);
-    const auto index = static_cast<size_t>(pos - children.begin());
-
-    const int icon = iconFor(child);
-    const wxString label = child->name();
-    const wxTreeItemId item = InsertItem(parentIt->second, index, label, icon, icon);
-    m_itemToNode[item.GetID()] = child;
-    m_nodeToItem[child] = item;
-    if (const auto* folder = child->getFolder()) {
-        for (auto* grandchild : folder->children) {
-            addNode(item, grandchild);
-        }
-    }
-    Expand(parentIt->second);
-    SelectItem(item);
-}
-
-void ProjectTreeView::forgetSubtree(Project::Node* node) {
-    if (const auto it = m_nodeToItem.find(node); it != m_nodeToItem.end()) {
-        m_itemToNode.erase(it->second.GetID());
-        m_nodeToItem.erase(it);
-    }
-    if (const auto* folder = node->getFolder()) {
-        for (auto* child : folder->children) {
-            forgetSubtree(child);
+    if (const auto icon = iconFor(node); GetItemImage(item) != icon) {
+        SetItemImage(item, icon);
+        if (node.isFolder() && node.parent != nullptr) {
+            SetItemImage(item, FileIcons::folder(true), wxTreeItemIcon_Expanded);
         }
     }
 }
 
-auto ProjectTreeView::iconFor(const Project::Node* node) const -> int {
-    if (node == m_project.getRoot()) {
-        return IconRoot;
-    }
-    return node->isFolder() ? IconFolder : IconFile;
+void ProjectTreeView::removeItem(const wxTreeItemId& item) {
+    unmapItem(item);
+    Delete(item);
 }
 
-auto ProjectTreeView::nodeFor(const wxTreeItemId& item) const -> Project::Node* {
-    if (!item.IsOk()) {
-        return nullptr;
+void ProjectTreeView::unmapItem(const wxTreeItemId& item) {
+    if (const auto it = m_itemToNode.find(item.GetID()); it != m_itemToNode.end()) {
+        m_nodeToItem.erase(it->second);
+        m_itemToNode.erase(it);
     }
+    wxTreeItemIdValue cookie = nullptr;
+    for (auto child = GetFirstChild(item, cookie); child.IsOk(); child = GetNextChild(item, cookie)) {
+        unmapItem(child);
+    }
+}
+
+void ProjectTreeView::collectExpanded(const Node& folder, std::vector<Node::Id>& ids) const {
+    for (const auto* child : folder.getFolder()->children) {
+        if (child->isFolder()) {
+            if (const auto item = itemFor(*child); item.IsOk() && IsExpanded(item)) {
+                ids.push_back(child->id);
+            }
+            collectExpanded(*child, ids);
+        }
+    }
+}
+
+void ProjectTreeView::reveal(const Node& node) {
+    if (const auto item = itemFor(node); item.IsOk()) {
+        EnsureVisible(item); // opens the folders around it
+        SelectItem(item);
+    }
+}
+
+auto ProjectTreeView::iconFor(const Node& node) const -> int {
+    if (&node == m_project.getRoot()) {
+        return FileIcons::file("project.fbp");
+    }
+    return node.isFolder() ? FileIcons::folder() : FileIcons::file(node.name());
+}
+
+auto ProjectTreeView::nodeFor(const wxTreeItemId& item) const -> Node* {
     const auto it = m_itemToNode.find(item.GetID());
-    return it != m_itemToNode.end() ? it->second : nullptr;
+    return it != m_itemToNode.end() ? m_project.findNode(it->second) : nullptr;
+}
+
+auto ProjectTreeView::itemFor(const Node& node) const -> wxTreeItemId {
+    const auto it = m_nodeToItem.find(node.id);
+    return it != m_nodeToItem.end() ? it->second : wxTreeItemId {};
+}
+
+auto ProjectTreeView::pathOf(const Node& node) const -> wxString {
+    const bool isProject = &node == m_project.getRoot() && !m_project.getProjectFile().empty();
+    return toWxString(isProject ? m_project.getProjectFile() : node.path);
 }
 
 auto ProjectTreeView::mainFrame() const -> wxWindow* {
@@ -182,45 +247,65 @@ auto ProjectTreeView::mainFrame() const -> wxWindow* {
 
 // --- context menu ----------------------------------------------------------
 
-auto ProjectTreeView::labelFor(const Project::Action action) const -> wxString {
+auto ProjectTreeView::labelFor(const Action action) const -> wxString {
     switch (action) {
-    case Project::Action::AddFolder:
+    case Action::AddFolder:
         return m_ctx.tr("project.menu.addFolder");
-    case Project::Action::AddSourceFile:
+    case Action::AddSourceFile:
         return m_ctx.tr("project.menu.addSourceFile");
-    case Project::Action::AddHeaderFile:
+    case Action::AddHeaderFile:
         return m_ctx.tr("project.menu.addHeaderFile");
-    case Project::Action::AddExisting:
+    case Action::AddExisting:
         return m_ctx.tr("project.menu.addExisting");
-    case Project::Action::Remove:
-        return m_ctx.tr("project.menu.remove");
-    case Project::Action::Settings:
+    case Action::Rename:
+        return m_ctx.tr("project.menu.rename") + "\tF2";
+    case Action::Remove:
+        return m_ctx.tr("project.menu.remove") + "\tDel";
+    case Action::Settings:
         return m_ctx.tr("project.menu.settings");
     }
     return {};
 }
 
 void ProjectTreeView::onItemActivated(wxTreeEvent& event) {
-    auto* node = nodeFor(event.GetItem());
+    const auto* node = nodeFor(event.GetItem());
     if (node == nullptr || node->isFolder()) {
         event.Skip(); // let folders expand / collapse
         return;
     }
-    if (auto* doc = node->document()) {
-        m_ctx.getDocumentManager().openEditorFor(*doc);
-    }
+    m_actions.open(pathOf(*node));
 }
 
 void ProjectTreeView::onItemMenu(wxTreeEvent& event) {
-    auto* node = nodeFor(event.GetItem());
+    const auto* node = nodeFor(event.GetItem());
     if (node == nullptr) {
         return;
     }
     SelectItem(event.GetItem());
 
     wxMenu menu;
-    for (const auto action : m_project.contextActions(node)) {
-        menu.Append(kMenuActionBase + static_cast<int>(action), labelFor(action));
+    const auto actions = m_project.contextActions(node);
+    const auto append = [&](const std::initializer_list<Action> group) {
+        for (const auto action : group) {
+            if (std::ranges::find(actions, action) != actions.end()) {
+                menu.Append(kMenuActionBase + static_cast<int>(action), labelFor(action));
+            }
+        }
+    };
+    if (node->isFolder()) {
+        append({ Action::AddFolder, Action::AddSourceFile, Action::AddHeaderFile, Action::AddExisting });
+        menu.AppendSeparator();
+        m_actions.appendTerminalItem(menu);
+    } else {
+        m_actions.appendOpenItems(menu, pathOf(*node));
+    }
+    menu.AppendSeparator();
+    append({ Action::Rename, Action::Remove });
+    menu.AppendSeparator();
+    m_actions.appendPathItems(menu, true);
+    if (node == m_project.getRoot()) {
+        menu.AppendSeparator();
+        append({ Action::Settings });
     }
     PopupMenu(&menu);
 }
@@ -230,27 +315,53 @@ void ProjectTreeView::onMenuAction(wxCommandEvent& event) {
     if (node == nullptr) {
         return;
     }
-    runAction(static_cast<Project::Action>(event.GetId() - kMenuActionBase), node);
+    // A terminal opens in a folder, also for the root, which else is a file.
+    const int id = event.GetId();
+    if (!m_actions.run(id, id == FileActions::Terminal ? toWxString(node->path) : pathOf(*node))) {
+        runAction(static_cast<Action>(id - kMenuActionBase), node);
+    }
 }
 
-void ProjectTreeView::runAction(const Project::Action action, Project::Node* node) {
+void ProjectTreeView::onCharHook(wxKeyEvent& event) {
+    // While a label is edited the keys are for the text.
+    const int key = event.GetKeyCode();
+    auto* node = GetEditControl() != nullptr || event.HasAnyModifiers() ? nullptr : nodeFor(GetSelection());
+    if (node != nullptr && key == WXK_F2) {
+        runAction(Action::Rename, node);
+    } else if (node != nullptr && node != m_project.getRoot() && (key == WXK_DELETE || key == WXK_NUMPAD_DELETE)) {
+        runAction(Action::Remove, node);
+    } else {
+        event.Skip();
+    }
+}
+
+void ProjectTreeView::onStateChanged(wxTreeEvent& event) {
+    event.Skip();
+    m_ctx.getWorkspaceManager().scheduleProjectSave();
+}
+
+void ProjectTreeView::runAction(const Action action, Node* node) {
     switch (action) {
-    case Project::Action::AddFolder:
-        addFolder(node);
+    case Action::AddFolder:
+    case Action::AddSourceFile:
+    case Action::AddHeaderFile:
+        // Once the menu is gone: closing it could take the focus from the editor.
+        CallAfter([this, action, id = node->id] { beginDraft(action, id); });
         break;
-    case Project::Action::AddSourceFile:
-        addFile(node, ".bas");
-        break;
-    case Project::Action::AddHeaderFile:
-        addFile(node, ".bi");
-        break;
-    case Project::Action::AddExisting:
+    case Action::AddExisting:
         addExisting();
         break;
-    case Project::Action::Remove:
+    case Action::Rename:
+        CallAfter([this, id = node->id] {
+            if (const auto it = m_nodeToItem.find(id); it != m_nodeToItem.end()) {
+                EditLabel(it->second);
+            }
+        });
+        break;
+    case Action::Remove:
         removeNode(node);
         break;
-    case Project::Action::Settings:
+    case Action::Settings:
         openSettings();
         break;
     }
@@ -259,15 +370,15 @@ void ProjectTreeView::runAction(const Project::Action action, Project::Node* nod
 void ProjectTreeView::openSettings() {
     ProjectSettingsDialog dlg(mainFrame(), m_ctx, m_project);
     dlg.create();
-    if (dlg.ShowModal() != wxID_OK) {
-        return;
-    }
-    // Reflect a possible rename: the tree root label and the window title
-    // (which embeds "[project name]") both derive from Project::getName().
-    if (const auto it = m_nodeToItem.find(m_project.getRoot()); it != m_nodeToItem.end()) {
-        SetItemText(it->second, m_project.getName());
-    }
-    m_ctx.getDocumentManager().updateActiveTabTitle();
+    dlg.ShowModal();
+}
+
+void ProjectTreeView::showProjectError(const char* key, const wxString& name) const {
+    const auto message = m_ctx.tr(key);
+    wxMessageBox(
+        name.empty() ? message : wxString::Format(message, name),
+        m_ctx.tr("project.error.title"), wxICON_ERROR | wxOK, mainFrame()
+    );
 }
 
 auto ProjectTreeView::confirmAddExisting(const char* msgKey, const wxString& name) const -> bool {
@@ -279,65 +390,6 @@ auto ProjectTreeView::confirmAddExisting(const char* msgKey, const wxString& nam
     );
     dlg.SetYesNoLabels(m_ctx.tr("project.exists.add"), m_ctx.tr("project.exists.cancel"));
     return dlg.ShowModal() == wxID_YES;
-}
-
-void ProjectTreeView::addFolder(Project::Node* parent) {
-    const wxString name = wxGetTextFromUser(
-        m_ctx.tr("project.prompt.folderName"),
-        m_ctx.tr("project.prompt.folderTitle"),
-        wxEmptyString,
-        mainFrame()
-    );
-    if (name.empty()) {
-        return;
-    }
-
-    auto result = m_project.addFolder(parent, name);
-    if (!result) {
-        if (result.error() == Project::Error::Clash) {
-            if (!confirmAddExisting("project.exists.folder", name)) {
-                return;
-            }
-            result = m_project.addExisting(parent->path / toFsPath(name));
-        }
-        if (!result) {
-            wxMessageBox(m_ctx.tr("project.error.addFailed"), m_ctx.tr("project.error.title"), wxICON_ERROR | wxOK, mainFrame());
-            return;
-        }
-    }
-    insertChildItem((*result)->parent, *result);
-}
-
-void ProjectTreeView::addFile(Project::Node* parent, const wxString& extension) {
-    wxString name = wxGetTextFromUser(
-        m_ctx.tr("project.prompt.fileName"),
-        m_ctx.tr("project.prompt.fileTitle"),
-        wxEmptyString,
-        mainFrame()
-    );
-    if (name.empty()) {
-        return;
-    }
-    // Default the extension when the user didn't type one.
-    if (!name.Contains(".")) {
-        name += extension;
-    }
-
-    auto result = m_project.addFile(parent, name);
-    if (!result) {
-        if (result.error() == Project::Error::Clash) {
-            if (!confirmAddExisting("project.exists.file", name)) {
-                return;
-            }
-            result = m_project.addExisting(parent->path / toFsPath(name));
-            m_ctx.getWorkspaceManager().claimOpenDocuments(); // the file may be open already
-        }
-        if (!result) {
-            wxMessageBox(m_ctx.tr("project.error.addFailed"), m_ctx.tr("project.error.title"), wxICON_ERROR | wxOK, mainFrame());
-            return;
-        }
-    }
-    insertChildItem((*result)->parent, *result);
 }
 
 void ProjectTreeView::addExisting() {
@@ -353,25 +405,23 @@ void ProjectTreeView::addExisting() {
         return;
     }
 
-    wxArrayString paths;
-    dlg.GetPaths(paths);
-    bool skipped = false;
-    for (const auto& path : paths) {
-        if (const auto result = m_project.addExisting(toFsPath(path)); !result) {
-            skipped = true;
-        }
+    wxArrayString names;
+    dlg.GetPaths(names);
+    std::vector<std::filesystem::path> paths;
+    for (const auto& name : names) {
+        paths.push_back(toFsPath(name));
     }
-    // Intermediary folders may have been created at arbitrary depths — a full
-    // rebuild is the simplest way to reflect a multi-item add correctly.
-    rebuild();
+    const auto result = m_project.addExisting(paths);
     m_ctx.getWorkspaceManager().claimOpenDocuments(); // some may be open already
-
-    if (skipped) {
+    if (result.last != nullptr) {
+        reveal(*result.last);
+    }
+    if (result.refused) {
         wxMessageBox(m_ctx.tr("project.error.outOfTree"), m_ctx.tr("project.error.title"), wxICON_WARNING | wxOK, mainFrame());
     }
 }
 
-void ProjectTreeView::removeNode(Project::Node* node) {
+void ProjectTreeView::removeNode(Node* node) {
     wxMessageDialog dlg(
         mainFrame(),
         wxString::Format(m_ctx.tr("project.remove.message"), node->name()),
@@ -393,20 +443,12 @@ void ProjectTreeView::removeNode(Project::Node* node) {
     }
 
     const auto mode = (choice == wxID_NO) ? Project::RemoveMode::AndTrash : Project::RemoveMode::FromProjectOnly;
-    const auto itemIt = m_nodeToItem.find(node);
-    const wxTreeItemId item = itemIt != m_nodeToItem.end() ? itemIt->second : wxTreeItemId {};
-
-    forgetSubtree(node); // erase map entries while the model nodes are alive
-    const auto result = m_project.removeNode(node, mode);
-    if (item.IsOk()) {
-        Delete(item);
-    }
-    if (!result) {
-        wxMessageBox(m_ctx.tr("project.error.trashFailed"), m_ctx.tr("project.error.title"), wxICON_ERROR | wxOK, mainFrame());
+    if (!m_project.removeNode(node, mode)) {
+        showProjectError("project.error.trashFailed");
     }
 }
 
-auto ProjectTreeView::closeBoundDocuments(Project::Node* node) -> bool {
+auto ProjectTreeView::closeBoundDocuments(Node* node) -> bool {
     if (const auto* file = node->getFile()) {
         if (file->doc != nullptr) {
             return m_ctx.getDocumentManager().closeFile(*file->doc);
@@ -421,51 +463,326 @@ auto ProjectTreeView::closeBoundDocuments(Project::Node* node) -> bool {
     return true;
 }
 
+// --- inline editing --------------------------------------------------------
+
+void ProjectTreeView::onBeginLabelEdit(wxTreeEvent& event) {
+    const auto* node = nodeFor(event.GetItem());
+    if (node == nullptr && (!m_draft.has_value() || m_draft->item != event.GetItem())) {
+        event.Veto();
+        return;
+    }
+    // Select the name without its extension, once the text control is there.
+    const bool isFile = node != nullptr ? node->isFile() : m_draft->kind != Action::AddFolder;
+    if (isFile) {
+        CallAfter([this] {
+            if (auto* edit = GetEditControl(); edit != nullptr) {
+                if (const auto dot = edit->GetValue().rfind('.'); dot != wxString::npos && dot > 0) {
+                    edit->SetSelection(0, static_cast<long>(dot));
+                }
+            }
+        });
+    }
+}
+
+void ProjectTreeView::onEndLabelEdit(wxTreeEvent& event) {
+    // The changes this leads to replace items, so make them after the event.
+    if (m_draft.has_value() && m_draft->item == event.GetItem()) {
+        std::optional<wxString> name;
+        if (!event.IsEditCancelled()) {
+            name = event.GetLabel();
+        }
+        CallAfter([this, name] { finishDraft(name); });
+    } else if (const auto* node = nodeFor(event.GetItem()); node != nullptr && !event.IsEditCancelled()) {
+        CallAfter([this, id = node->id, name = event.GetLabel()] { applyRename(id, name); });
+    }
+}
+
+#ifdef __WXMSW__
+auto ProjectTreeView::MSWWindowProc(const WXUINT message, const WXWPARAM wParam, const WXLPARAM lParam) -> WXLRESULT {
+    if (message == WM_CTLCOLOREDIT && GetEditControl() != nullptr) {
+        if (auto* brush = GetEditControl()->MSWControlColor(reinterpret_cast<WXHDC>(wParam), reinterpret_cast<WXHWND>(lParam))) {
+            return reinterpret_cast<WXLRESULT>(brush);
+        }
+    }
+    return wxTreeCtrl::MSWWindowProc(message, wParam, lParam);
+}
+#endif
+
+void ProjectTreeView::beginDraft(const Action kind, const Node::Id parent, wxString name) {
+    discardDraft();
+    const auto* folder = m_project.findNode(parent);
+    if (folder == nullptr) {
+        return;
+    }
+    const bool isFolder = kind == Action::AddFolder;
+    if (name.empty()) {
+        const wxString stem = isFolder ? m_actions.text("newFolderTitle", "New Folder") : wxString("untitled");
+        const wxString extension = isFolder ? wxString {} : extensionFor(kind);
+        name = stem + extension;
+        std::error_code ec;
+        for (int count = 2; std::filesystem::exists(folder->path / toFsPath(name), ec); count++) {
+            name = wxString::Format("%s%d%s", stem, count, extension);
+        }
+    }
+
+    // Folders come first, so start a file right after them.
+    const auto& children = folder->getFolder()->children;
+    const auto index = isFolder ? 0 : std::ranges::count_if(children, &Node::isFolder);
+    const auto parentItem = itemFor(*folder);
+    const auto icon = isFolder ? FileIcons::folder() : FileIcons::file(name);
+    // Confirming a label that didn't change is reported as cancelling. Here it
+    // accepts the suggested name, so let the item have another label than that.
+    const auto item = InsertItem(parentItem, static_cast<std::size_t>(index), name + " ", icon);
+    m_draft = Draft { .kind = kind, .parent = parent, .item = item };
+
+    Expand(parentItem);
+    SetFocus();
+    SelectItem(item);
+    auto* edit = EditLabel(item);
+    if (edit == nullptr) {
+        discardDraft();
+        return;
+    }
+    edit->ChangeValue(name);
+}
+
+void ProjectTreeView::discardDraft() {
+    if (const auto draft = std::exchange(m_draft, std::nullopt)) {
+        Delete(draft->item);
+    }
+}
+
+void ProjectTreeView::finishDraft(std::optional<wxString> name) {
+    if (!m_draft.has_value()) {
+        return;
+    }
+    const auto kind = m_draft->kind;
+    const auto parentId = m_draft->parent;
+    discardDraft();
+    auto* parent = m_project.findNode(parentId);
+    if (parent == nullptr) {
+        return;
+    }
+    if (name.has_value()) {
+        name->Trim().Trim(false);
+    }
+    if (!name.has_value() || name->empty()) {
+        reveal(*parent);
+        return;
+    }
+
+    const bool isFolder = kind == Action::AddFolder;
+    if (!isFolder && !name->Contains(".")) {
+        *name += extensionFor(kind);
+    }
+    if (!m_actions.checkNameValid(*name)) {
+        beginDraft(kind, parentId, *name);
+        return;
+    }
+
+    const auto path = parent->path / toFsPath(*name);
+    auto result = isFolder ? m_project.addFolder(parent, *name) : m_project.addFile(parent, *name);
+    if (!result && result.error() == Project::Error::Clash) {
+        const bool inProject = std::ranges::any_of(parent->getFolder()->children, [&](const Node* node) {
+            std::error_code ec; // the name may differ in case only
+            return node->path == path || std::filesystem::equivalent(node->path, path, ec);
+        });
+        if (inProject) {
+            m_actions.showError("nameExists", R"(An item named "%s" already exists.)", *name);
+        }
+        if (inProject || !confirmAddExisting(isFolder ? "project.exists.folder" : "project.exists.file", *name)) {
+            beginDraft(kind, parentId, *name);
+            return;
+        }
+        result = m_project.addExisting(path);
+        m_ctx.getWorkspaceManager().claimOpenDocuments(); // the file may be open already
+    }
+    if (!result) {
+        showProjectError("project.error.addFailed");
+        return;
+    }
+
+    reveal(**result);
+    if (auto* doc = (*result)->document(); doc != nullptr) {
+        m_ctx.getDocumentManager().openEditorFor(*doc);
+        if (auto* editor = doc->getEditor(); editor != nullptr) {
+            editor->SetFocus();
+        }
+    }
+}
+
+void ProjectTreeView::applyRename(const Node::Id id, wxString name) {
+    const auto* node = m_project.findNode(id);
+    if (node == nullptr) {
+        return;
+    }
+    name.Trim().Trim(false);
+    if (!name.empty()) {
+        if (node == m_project.getRoot()) {
+            m_project.setName(name);
+        } else if (name != node->name()) {
+            m_actions.rename(toWxString(node->path), name);
+        }
+    }
+    sync(); // show the name that it has now, also when the new one was refused
+}
+
 // --- drag & drop -----------------------------------------------------------
 
 void ProjectTreeView::onBeginDrag(wxTreeEvent& event) {
-    auto* node = nodeFor(event.GetItem());
-    if (node == nullptr || node == m_project.getRoot()) {
+    // Not allowing the event leaves the drag to us.
+    const auto* node = nodeFor(event.GetItem());
+    if (node == nullptr || node == m_project.getRoot() || m_drag.has_value()) {
         return; // the root cannot be moved
     }
-    m_dragItem = event.GetItem();
-    event.Allow();
+    SetFocus(); // for Escape
+    // Selected looks like marked as the target, so show the dragged item greyed.
+    Unselect();
+    SetItemTextColour(event.GetItem(), wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+    m_drag = Drag {
+        .source = node->id,
+        .target = {},
+        .mouse = {},
+        .hovered = {},
+        .label = make_unowned<DragLabel>(this, FileIcons::images()->GetBitmap(iconFor(*node)), node->name()),
+    };
+    CaptureMouse();
+    m_dragTimer.Start(kDragTickMs);
+    updateDrag(event.GetPoint());
 }
 
-void ProjectTreeView::onEndDrag(wxTreeEvent& event) {
-    const wxTreeItemId dragItem = m_dragItem;
-    m_dragItem = wxTreeItemId {};
-    if (!dragItem.IsOk()) {
+void ProjectTreeView::onMouseMove(wxMouseEvent& event) {
+    if (!m_drag.has_value()) {
+        event.Skip();
+    } else if (event.LeftIsDown()) {
+        updateDrag(event.GetPosition());
+    } else {
+        endDrag(); // the button was released without us noticing
+    }
+}
+
+void ProjectTreeView::onLeftUp(wxMouseEvent& event) {
+    if (!m_drag.has_value()) {
+        event.Skip();
         return;
+    }
+    updateDrag(event.GetPosition());
+    const auto drag = endDrag();
+    auto* source = m_project.findNode(drag->source);
+    auto* target = m_project.findNode(drag->target);
+    if (source != nullptr && target != nullptr) {
+        moveNode(source, target);
+    }
+}
+
+void ProjectTreeView::onKeyDown(wxKeyEvent& event) {
+    if (event.GetKeyCode() != WXK_ESCAPE || !endDrag().has_value()) {
+        event.Skip();
+    }
+}
+
+void ProjectTreeView::onCaptureLost(wxMouseCaptureLostEvent& /*event*/) {
+    endDrag();
+}
+
+void ProjectTreeView::onDragTimer(wxTimerEvent& /*event*/) {
+    if (!m_drag.has_value()) {
+        return;
+    }
+    const auto mouse = m_drag->mouse;
+    const auto margin = GetCharHeight();
+    const auto height = GetClientSize().y;
+    if ((mouse.y < margin && ScrollLines(-1)) || (mouse.y >= height - margin && ScrollLines(1))) {
+        updateDrag(mouse); // is on another item now
     }
 
-    auto* source = nodeFor(dragItem);
-    auto* target = nodeFor(event.GetItem());
-    if (source == nullptr || target == nullptr) {
+    m_drag->hoverTicks++;
+    const auto item = m_drag->hovered;
+    if (m_drag->hoverTicks == kOpenFolderTicks && item.IsOk() && ItemHasChildren(item) && !IsExpanded(item)) {
+        Expand(item);
+    }
+}
+
+void ProjectTreeView::updateDrag(const wxPoint& mouse) {
+    const auto* source = m_project.findNode(m_drag->source);
+    if (source == nullptr) {
+        endDrag();
         return;
     }
-    // Drop onto a file means "into its containing folder".
-    Project::Node* newParent = target->isFolder() ? target : target->parent;
-    if (newParent == nullptr || newParent == source->parent) {
-        return; // nowhere to go / already there
-    }
-    // Refuse to drop a folder into itself or one of its descendants.
-    for (const auto* cursor = newParent; cursor != nullptr; cursor = cursor->parent) {
-        if (cursor == source) {
-            return;
-        }
+    m_drag->mouse = mouse;
+
+    int flags = 0;
+    if (const auto item = HitTest(mouse, flags); item != m_drag->hovered) {
+        m_drag->hovered = item;
+        m_drag->hoverTicks = 0;
     }
 
-    if (const auto result = m_project.moveNode(source, newParent); !result) {
-        if (result.error() == Project::Error::Clash) {
-            wxMessageBox(
-                wxString::Format(m_ctx.tr("project.error.moveClash"), source->name()),
-                m_ctx.tr("project.error.title"),
-                wxICON_WARNING | wxOK,
-                mainFrame()
-            );
+    const auto* target = dropFolder(*source, mouse);
+    if (const auto id = target != nullptr ? target->id : Node::Id {}; id != m_drag->target) {
+        if (const auto* previous = m_project.findNode(m_drag->target)) {
+            SetItemDropHighlight(itemFor(*previous), false);
         }
+        if (target != nullptr) {
+            SetItemDropHighlight(itemFor(*target), true);
+        }
+        m_drag->target = id;
+    }
+    SetCursor(target != nullptr ? wxNullCursor : wxCursor(wxCURSOR_NO_ENTRY));
+    m_drag->label->setTarget(target != nullptr ? GetItemText(itemFor(*target)) : wxString {});
+    m_drag->label->follow(ClientToScreen(mouse));
+}
+
+auto ProjectTreeView::endDrag() -> std::optional<Drag> {
+    auto drag = std::exchange(m_drag, std::nullopt);
+    if (drag.has_value()) {
+        m_dragTimer.Stop();
+        if (HasCapture()) {
+            ReleaseMouse();
+        }
+        if (const auto* target = m_project.findNode(drag->target)) {
+            SetItemDropHighlight(itemFor(*target), false);
+        }
+        if (const auto* source = m_project.findNode(drag->source)) {
+            SetItemTextColour(itemFor(*source), wxNullColour);
+            SelectItem(itemFor(*source));
+        }
+        SetCursor(wxNullCursor);
+        drag->label->Destroy();
+    }
+    return drag;
+}
+
+auto ProjectTreeView::dropFolder(const Node& source, const wxPoint& mouse) const -> Node* {
+    if (!wxRect(GetClientSize()).Contains(mouse)) {
+        return nullptr;
+    }
+    // On a file means "into its folder", and below the last item "into the project".
+    int flags = 0;
+    auto* node = nodeFor(HitTest(mouse, flags));
+    auto* folder = node == nullptr ? m_project.getRoot() : node->isFolder() ? node
+                                                                            : node->parent;
+    if (folder == source.parent) {
+        return nullptr;
+    }
+    // A folder can't go into itself or a folder below it.
+    for (const auto* cursor = folder; cursor != nullptr; cursor = cursor->parent) {
+        if (cursor == &source) {
+            return nullptr;
+        }
+    }
+    return folder;
+}
+
+void ProjectTreeView::moveNode(Node* source, Node* target) {
+    std::expected<void, Project::Error> result;
+    m_ctx.getDocumentManager().relocate(source->path, target->path / source->path.filename(), [&] {
+        result = m_project.moveNode(source, target);
+        return result.has_value();
+    });
+    if (!result) {
+        const bool clash = result.error() == Project::Error::Clash;
+        showProjectError(clash ? "project.error.moveClash" : "project.error.moveFailed", source->name());
         return;
     }
-    rebuild();
+    reveal(*source); // the target folder stays open
 }

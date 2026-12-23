@@ -23,6 +23,9 @@
 using namespace fbide;
 
 namespace {
+/// How long the project must be left alone before its session is saved.
+constexpr int kProjectSaveDelayMs = 500;
+
 /// Explain to the user why a project file could not be loaded.
 auto loadErrorMessage(const Context& ctx, const ProjectFile::Error& error) -> wxString {
     const auto message = [&] -> wxString {
@@ -64,7 +67,9 @@ auto findMember(Project& project, const std::filesystem::path& path) -> Project:
 
 WorkspaceManager::WorkspaceManager(Context& ctx)
 : m_ctx(ctx)
-, m_intellisense(std::make_unique<IntellisenseService>(ctx, &ctx.getDocumentManager())) {}
+, m_intellisense(std::make_unique<IntellisenseService>(ctx, &ctx.getDocumentManager())) {
+    m_projectSaveTimer.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { saveProjectSession(); });
+}
 
 WorkspaceManager::~WorkspaceManager() = default;
 
@@ -129,7 +134,7 @@ void WorkspaceManager::openFile() {
 
 auto WorkspaceManager::loadProject(const std::filesystem::path& path) -> Project* {
     // Re-opening the already-open project: keep it, no prompt.
-    if (m_project != nullptr && m_projectPath == path) {
+    if (m_project != nullptr && m_project->getProjectFile() == path) {
         return m_project;
     }
 
@@ -173,8 +178,8 @@ auto WorkspaceManager::loadProject(const std::filesystem::path& path) -> Project
         return nullptr;
     }
     m_project = loaded->get();
-    m_projectPath = path;
     m_projects.emplace(m_project->getId(), std::move(*loaded));
+    m_project->onChange([this] { onProjectChanged(); });
 
     m_ctx.getFileHistory().addFile(path);
     m_ctx.getSideBarManager().showProjectTree(*m_project);
@@ -305,6 +310,7 @@ auto WorkspaceManager::closeProject(Project& project) -> bool {
     // editors and tree are still alive, before tearing anything down.
     if (&project == m_project) {
         saveProjectSession();
+        pauseProjectSave(true);
     }
     // Run each open member through the full close pipeline so the user is
     // prompted to save modified files; bail (leaving the project open) on
@@ -315,6 +321,7 @@ auto WorkspaceManager::closeProject(Project& project) -> bool {
     auto& docManager = m_ctx.getDocumentManager();
     for (auto* document : project.getDocuments()) {
         if (document->hasView() && !docManager.closeFile(*document)) {
+            pauseProjectSave(false);
             return false;
         }
     }
@@ -322,11 +329,11 @@ auto WorkspaceManager::closeProject(Project& project) -> bool {
     // erased (which would leave `project` dangling).
     if (&project == m_project) {
         m_project = nullptr;
-        m_projectPath.clear();
         m_ctx.getSideBarManager().hideProjectTree();
         m_ctx.getUIManager().syncProjectCommands();
     }
     m_projects.erase(project.getId());
+    pauseProjectSave(false);
     return true;
 }
 
@@ -353,6 +360,7 @@ void WorkspaceManager::captureDocumentSession(Document& doc) {
 void WorkspaceManager::persistProjectFile(Document& doc) {
     if (doc.getNode() != nullptr) { // persistent-project member
         static_cast<Project*>(doc.getProject())->save();
+        scheduleProjectSave(); // the caret and scroll position of the document
     }
 }
 
@@ -384,9 +392,51 @@ void WorkspaceManager::saveProjectSession() {
     m_ctx.getSideBarManager().captureProjectSession();
 
     session->save();
-    // Re-write the .fbp too, so the open documents' project-scope state
-    // (encoding, EOL, type override) is captured before they are torn down.
+    // Opening a file may have found another encoding or other line ends than
+    // the project stores.
     m_project->save();
+}
+
+void WorkspaceManager::scheduleProjectSave() {
+    if (m_project != nullptr && !m_projectSavePaused) {
+        m_projectSaveTimer.StartOnce(kProjectSaveDelayMs);
+    }
+}
+
+void WorkspaceManager::pauseProjectSave(const bool pause) {
+    m_projectSavePaused = pause;
+    if (pause) {
+        m_projectSaveTimer.Stop();
+    } else {
+        scheduleProjectSave();
+    }
+}
+
+void WorkspaceManager::onProjectChanged() {
+    m_ctx.getSideBarManager().refreshProjectTree();
+    m_ctx.getUIManager().updateTitle(); // shows the project's name
+    scheduleProjectSave();
+}
+
+auto WorkspaceManager::renamePath(const std::filesystem::path& path, const wxString& newName) -> bool {
+    auto* node = m_project != nullptr ? findMember(*m_project, path) : nullptr;
+    const auto newPath = path.parent_path() / toFsPath(newName);
+    return m_ctx.getDocumentManager().relocate(path, newPath, [&] {
+        if (node != nullptr && node != m_project->getRoot()) {
+            return m_project->renameNode(node, newName).has_value();
+        }
+        std::error_code ec;
+        std::filesystem::rename(path, newPath, ec);
+        return !ec;
+    });
+}
+
+void WorkspaceManager::forgetPath(const std::filesystem::path& path) {
+    m_ctx.getDocumentManager().handleExternalDelete(path);
+    auto* node = m_project != nullptr ? m_project->findByPath(path) : nullptr;
+    if (node != nullptr && node != m_project->getRoot()) {
+        std::ignore = m_project->removeNode(node); // only takes it out of the tree, which can't fail
+    }
 }
 
 void WorkspaceManager::restoreProjectSession() {
@@ -399,6 +449,7 @@ void WorkspaceManager::restoreProjectSession() {
     }
     auto& docManager = m_ctx.getDocumentManager();
     const auto thaw = m_ctx.getUIManager().freeze();
+    pauseProjectSave(true); // not while only some of the documents are open
 
     // Reopen the documents that were open last session, in tab order.
     for (const auto id : session->openDocuments()) {
@@ -412,6 +463,7 @@ void WorkspaceManager::restoreProjectSession() {
             docManager.setActive(node->document());
         }
     }
+    pauseProjectSave(false);
 }
 
 auto WorkspaceManager::find(const ProjectBase::Id id) -> ProjectBase* {
@@ -447,4 +499,5 @@ void WorkspaceManager::onActiveDocumentChanged(Document* doc) {
     if (m_ephemeral != nullptr) {
         m_ephemeral->setActive(doc != nullptr && doc->getProject() == m_ephemeral.get() ? doc : nullptr);
     }
+    scheduleProjectSave(); // a tab was opened, closed or selected
 }

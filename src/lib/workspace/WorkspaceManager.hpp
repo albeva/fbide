@@ -121,15 +121,31 @@ public:
     void captureDocumentSession(Document& doc);
 
     /// Re-save the `.fbp` of `doc`'s persistent project (no-op for standalone
-    /// documents). Called when a member's type override changes — that override
-    /// is project data stored in the project file, not the session.
+    /// documents). Called when a member's encoding, line ends or type override
+    /// may have changed — those are project data stored in the project file, not
+    /// the session.
     void persistProjectFile(Document& doc);
 
     /// Flush the open project's session (open documents, active tab, expanded
-    /// folders, selected node) to its `.fbide/session.ini`. No-op when no
-    /// persistent project is open. Run on project close, project switch, and
-    /// app exit — while the editors and tree are still alive.
+    /// folders, selected node) and its `.fbp` to disk. No-op when no persistent
+    /// project is open. Needs the editors and tree alive.
     void saveProjectSession();
+
+    /// Call `saveProjectSession` in a moment, once for a burst of changes. Called
+    /// when something the session records changes. No-op while paused.
+    void scheduleProjectSave();
+
+    /// Stop or resume saving by itself. Paused while a project closes, when a
+    /// save would record the documents that are already gone as not open.
+    void pauseProjectSave(bool pause);
+
+    /// Rename the file or folder at `path` to `newName`. The open project and
+    /// open documents follow. Returns false when it failed.
+    auto renamePath(const std::filesystem::path& path, const wxString& newName) -> bool;
+
+    /// Close the documents of a file or folder that was just deleted, and take
+    /// it out of the open project.
+    void forgetPath(const std::filesystem::path& path);
 
     /// Resolve `id` to a live `ProjectBase*`, or `nullptr` if no project
     /// with that id is currently owned. Exposed for the serialisation
@@ -163,14 +179,17 @@ private:
     /// by `ProjectTreeView` on construction.
     void restoreProjectSession();
 
+    /// The open project changed its name or tree: bring the rest up to date.
+    void onProjectChanged();
+
     Context& m_ctx;
     /// Open persistent projects (currently at most one at a time).
     std::unordered_map<ProjectBase::Id, std::unique_ptr<ProjectBase>> m_projects;
     /// The open persistent project (owned in `m_projects`; this is just an
-    /// O(1) handle) and its `.fbp` path for same-file re-open detection.
-    /// Null / empty when no project is open.
+    /// O(1) handle). Null when no project is open.
     Project* m_project = nullptr;
-    std::filesystem::path m_projectPath;
+    wxTimer m_projectSaveTimer;       ///< Delays `scheduleProjectSave`.
+    bool m_projectSavePaused = false; ///< See `pauseProjectSave`.
     /// The shared ephemeral project owning all standalone documents — lazily
     /// created (see `ephemeral()`), permanent once created.
     std::unique_ptr<EphemeralProject> m_ephemeral;

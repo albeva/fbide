@@ -21,6 +21,7 @@
 #include "workspace/Project.hpp"
 #include "workspace/ProjectBase.hpp"
 #include "workspace/ProjectFile.hpp"
+#include "workspace/ProjectSession.hpp"
 
 using namespace fbide;
 namespace fs = std::filesystem;
@@ -548,6 +549,29 @@ TEST_F(ProjectTest, RenameClashReportsClash) {
     EXPECT_EQ(fileA->path, rootDir() / "a.bas");
 }
 
+TEST_F(ProjectTest, RenameMayChangeOnlyTheCase) {
+    auto project = makePersistent();
+    auto* folder = project.addFolder(nullptr, "src").value();
+    auto* file = project.addFile(folder, "main.bas").value();
+    ASSERT_TRUE(project.renameNode(folder, "Src").has_value());
+    ASSERT_TRUE(project.renameNode(file, "Main.bas").has_value());
+    EXPECT_EQ(file->path, rootDir() / "Src" / "Main.bas");
+    EXPECT_EQ(project.findByPath(rootDir() / "Src" / "Main.bas"), file);
+    // The new case is on disk too.
+    EXPECT_EQ(fs::directory_iterator(rootDir() / "Src")->path().filename(), "Main.bas");
+}
+
+TEST_F(ProjectTest, NameOfAMissingMemberIsTaken) {
+    auto project = makePersistent();
+    auto* file = project.addFile(nullptr, "a.bas").value();
+    fs::remove(file->path);
+    auto* folder = project.addFolder(nullptr, "sub").value();
+    auto* other = project.addFile(folder, "a.bas").value();
+    EXPECT_EQ(project.addFile(nullptr, "a.bas").error(), Project::Error::Clash);
+    EXPECT_EQ(project.renameNode(folder, "a.bas").error(), Project::Error::Clash);
+    EXPECT_EQ(project.moveNode(other, project.getRoot()).error(), Project::Error::Clash);
+}
+
 TEST_F(ProjectTest, RenameRejectsInvalidName) {
     auto project = makePersistent();
     auto* folder = project.addFolder(project.getRoot(), "old").value();
@@ -581,6 +605,7 @@ TEST_F(ProjectTest, ContextActionsRootHasAddsNoRemove) {
     EXPECT_NE(std::ranges::find(actions, Project::Action::AddSourceFile), actions.end());
     EXPECT_NE(std::ranges::find(actions, Project::Action::AddHeaderFile), actions.end());
     EXPECT_NE(std::ranges::find(actions, Project::Action::AddExisting), actions.end());
+    EXPECT_NE(std::ranges::find(actions, Project::Action::Rename), actions.end());
     EXPECT_NE(std::ranges::find(actions, Project::Action::Settings), actions.end());
     EXPECT_EQ(std::ranges::find(actions, Project::Action::Remove), actions.end());
 }
@@ -590,17 +615,16 @@ TEST_F(ProjectTest, ContextActionsFolderHasAddsAndRemove) {
     auto* folder = project.addFolder(project.getRoot(), "f").value();
     const auto actions = project.contextActions(folder);
     EXPECT_NE(std::ranges::find(actions, Project::Action::AddFolder), actions.end());
+    EXPECT_NE(std::ranges::find(actions, Project::Action::Rename), actions.end());
     EXPECT_NE(std::ranges::find(actions, Project::Action::Remove), actions.end());
     // Settings is a root-only action.
     EXPECT_EQ(std::ranges::find(actions, Project::Action::Settings), actions.end());
 }
 
-TEST_F(ProjectTest, ContextActionsFileHasRemoveOnly) {
+TEST_F(ProjectTest, ContextActionsFileHasRenameAndRemove) {
     auto project = makePersistent();
     auto* file = project.addFile(project.getRoot(), "a.bas").value();
-    const auto actions = project.contextActions(file);
-    ASSERT_EQ(actions.size(), 1U);
-    EXPECT_EQ(actions.front(), Project::Action::Remove);
+    EXPECT_EQ(project.contextActions(file), (std::vector { Project::Action::Rename, Project::Action::Remove }));
 }
 
 // --- file-node documents ---------------------------------------------------
@@ -673,6 +697,66 @@ TEST_F(ProjectTest, SetFilePathRejectsOutOfTree) {
     const auto result = project.setFilePath(file, fs::path { "/elsewhere/x.bas" });
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error(), Project::Error::OutOfTree);
+}
+
+TEST_F(ProjectTest, SetFilePathMovesTheNodeToTheFilesFolder) {
+    auto project = makePersistent();
+    auto* file = project.addFile(nullptr, "a.bas").value();
+    ASSERT_TRUE(project.setFilePath(file, rootDir() / "src" / "b.bas").has_value());
+    const auto* src = project.findByPath(rootDir() / "src");
+    ASSERT_NE(src, nullptr);
+    EXPECT_EQ(file->parent, src);
+    EXPECT_EQ(project.getRoot()->getFolder()->children, std::vector<Project::Node*> { file->parent });
+}
+
+TEST_F(ProjectTest, SetFilePathReplacesTheNodeThatHadThePath) {
+    auto project = makePersistent();
+    auto* file = project.addFile(nullptr, "a.bas").value();
+    const auto replaced = project.addFile(nullptr, "b.bas").value()->id;
+    ASSERT_TRUE(project.setFilePath(file, rootDir() / "b.bas").has_value());
+    EXPECT_EQ(project.findNode(replaced), nullptr);
+    EXPECT_EQ(project.findByPath(rootDir() / "b.bas"), file);
+    EXPECT_EQ(project.getDocuments().size(), 1U);
+}
+
+// --- onChange --------------------------------------------------------------
+
+TEST_F(ProjectTest, ListenerIsToldOncePerChange) {
+    auto project = makePersistent();
+    for (const auto* name : { "x.bas", "y.bas" }) {
+        std::ofstream { rootDir() / name } << "\n";
+    }
+    int count = 0;
+    project.onChange([&count] { count++; });
+    const auto calls = [&count] { return std::exchange(count, 0); };
+
+    project.setName("Other");
+    EXPECT_EQ(calls(), 1);
+    project.setName("Other");
+    EXPECT_EQ(calls(), 0);
+
+    auto* folder = project.addFolder(nullptr, "src").value();
+    EXPECT_EQ(calls(), 1);
+    auto* file = project.addFile(nullptr, "a.bas").value();
+    EXPECT_EQ(calls(), 1);
+    ASSERT_TRUE(project.moveNode(file, folder).has_value());
+    EXPECT_EQ(calls(), 1);
+    ASSERT_TRUE(project.renameNode(file, "b.bas").has_value());
+    EXPECT_EQ(calls(), 1);
+    ASSERT_TRUE(project.renameNode(file, "b.bas").has_value());
+    EXPECT_EQ(calls(), 0);
+
+    // Several files at once are one change; files that are members already none.
+    const std::vector files { rootDir() / "x.bas", rootDir().parent_path() / "z.bas", rootDir() / "y.bas" };
+    const auto added = project.addExisting(files);
+    EXPECT_EQ(added.last, project.findByPath(rootDir() / "y.bas"));
+    EXPECT_TRUE(added.refused);
+    EXPECT_EQ(calls(), 1);
+    project.addExisting(files);
+    EXPECT_EQ(calls(), 0);
+
+    ASSERT_TRUE(project.removeNode(folder).has_value());
+    EXPECT_EQ(calls(), 1);
 }
 
 // --- isUnderRoot -----------------------------------------------------------
@@ -787,7 +871,7 @@ protected:
 
     /// The lines every project file starts with.
     [[nodiscard]] static auto header() -> wxString {
-        return "format=1\nversion=" + Version::fbide().asString() + "\nname=demo\n";
+        return "format=1\nversion=" + Version::fbide().asString() + "\nname=demo\nsession=.fbide/session.ini\n";
     }
 
     [[nodiscard]] auto file() const -> fs::path { return rootDir() / "demo.fbp"; }
@@ -963,6 +1047,60 @@ TEST_F(ProjectFileTest, InvalidEntriesAreReported) {
     }
     // A file and a folder can't share a path.
     expectError(header() + "[folders]\naZ3kP9q=src\n[files]\nd4Rb9nW=src\n", Kind::InvalidEntry, "[folders] aZ3kP9q=src");
+}
+
+TEST_F(ProjectFileTest, SessionFileCanBeChosen) {
+    auto text = demo();
+    text.Replace(".fbide/session.ini", "local/demo.ini");
+    const auto project = load(text);
+    ASSERT_TRUE(project.has_value());
+    EXPECT_EQ((*project)->getSessionPath(), rootDir() / "local" / "demo.ini");
+    EXPECT_EQ(save(**project), text);
+
+    const auto id = Project::Node::Id { wxString { "d4Rb9nW" } };
+    (*project)->session()->setSelectedNode(id);
+    (*project)->session()->save();
+    EXPECT_TRUE(fs::exists(rootDir() / "local" / "demo.ini"));
+    EXPECT_FALSE(fs::exists(rootDir() / ".fbide"));
+    EXPECT_EQ(load(text).value()->session()->selectedNode(), id);
+}
+
+TEST_F(ProjectFileTest, SessionFileHasADefault) {
+    for (const wxString line : { "", "session=\n" }) {
+        const auto project = load("format=1\nname=demo\n" + line);
+        ASSERT_TRUE(project.has_value());
+        EXPECT_EQ((*project)->getSessionPath(), rootDir() / ".fbide" / "session.ini");
+        EXPECT_EQ(save(**project), header());
+    }
+}
+
+TEST_F(ProjectFileTest, SessionFileMustBeInsideTheProject) {
+    // A project from someone else must not make FBIde write elsewhere.
+    for (const wxString path : { "../session.ini", "a/../../session.ini", "/session.ini", ".", "sub/", "demo.fbp", "./demo.fbp" }) {
+        expectError("format=1\nname=demo\nsession=" + path + "\n", Kind::InvalidEntry, "session=" + path);
+    }
+#ifdef __WXMSW__
+    for (const wxString path : { "C:/session.ini", "C:session.ini", "//server/share/session.ini", "..\\session.ini" }) {
+        expectError("format=1\nname=demo\nsession=" + path + "\n", Kind::InvalidEntry, "session=" + path);
+    }
+#endif
+}
+
+TEST_F(ProjectFileTest, OnlyChangesAreSaved) {
+    const auto project = load(demo());
+    ASSERT_TRUE(project.has_value());
+    // Something else changed the file meanwhile, for example a version control
+    // system. It must survive as long as there is nothing to save.
+    std::ofstream(file(), std::ios::binary) << "elsewhere";
+    (*project)->save();
+    EXPECT_EQ(fs::file_size(file()), 9U);
+
+    auto* readme = (*project)->findByPath(rootDir() / "README.md");
+    readme->document()->setType(DocumentType::FreeBASIC);
+    (*project)->save();
+    std::ifstream in(file(), std::ios::binary);
+    const std::string saved(std::istreambuf_iterator(in), {});
+    EXPECT_NE(saved.find("[options/h7Wq2Nd]\ntype=freebasic\n"), std::string::npos) << saved;
 }
 
 TEST_F(ProjectFileTest, IdUsedTwiceIsReported) {

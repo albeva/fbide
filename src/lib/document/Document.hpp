@@ -142,10 +142,13 @@ public:
     /// hand it to a wx API should wrap with `toWxString(...)`.
     [[nodiscard]] auto getFilePath() const -> std::filesystem::path;
 
-    /// Set the file path. When the document is project-bound, the path
-    /// mutation is forwarded to `ProjectBase::setNodePath` so the project's
-    /// path index stays in sync.
+    /// Set the file path. When the document belongs to a persistent project,
+    /// this is forwarded to `Project::setFilePath`, which owns the path.
     void setFilePath(const std::filesystem::path& path);
+
+    /// Update what is derived from the path. A persistent project calls this
+    /// after it moved or renamed the document's node.
+    void onPathChanged();
 
     /// Get display title for tab (filename or "Untitled").
     [[nodiscard]] auto getTitle() const -> wxString;

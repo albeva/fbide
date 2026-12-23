@@ -34,20 +34,24 @@ public:
             NotAProject,   ///< No valid `format=` — not a project file.
             NewerFormat,   ///< Written by a newer FBIde, in a layout unknown here.
             MergeConflict, ///< Holds conflict markers left by version control.
-            InvalidEntry,  ///< Bad id or name, or an id used more than once.
+            InvalidEntry,  ///< Bad id, name or path, or an id used more than once.
             UnknownFolder, ///< A section belongs to a folder the project doesn't list.
         };
         Kind kind;
         wxString where {}; ///< Offending section / entry, to show to the user.
     };
 
-    /// Fill the empty `project` with the name and tree stored in `path`. On
+    /// Fill the empty `project` with what is stored in `path`. On
     /// failure the project is left half-built and must be discarded: loading
     /// only part of a damaged file would drop the rest on the next save.
     [[nodiscard]] static auto read(const std::filesystem::path& path, Project& project) -> std::expected<void, Error>;
 
-    /// Write `project` to `path`, replacing the file. False on an I/O error.
-    [[nodiscard]] static auto write(const std::filesystem::path& path, const Project& project) -> bool;
+    /// The text that describes `project`.
+    [[nodiscard]] static auto format(const Project& project) -> wxString;
+
+    /// Write `text`, made by `format`, to `path`, replacing the file. False on
+    /// an I/O error.
+    [[nodiscard]] static auto write(const std::filesystem::path& path, const wxString& text) -> bool;
 };
 
 } // namespace fbide

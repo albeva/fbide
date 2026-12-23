@@ -5,6 +5,8 @@
 // https://github.com/albeva/fbide
 //
 #include "ProjectSession.hpp"
+#include <wx/ffile.h>
+#include <wx/sstream.h>
 #include "document/Document.hpp"
 #include "utils/PathConversions.hpp"
 
@@ -51,8 +53,8 @@ auto idText(ProjectSession::Id id) -> wxString {
 }
 } // namespace
 
-ProjectSession::ProjectSession(const std::filesystem::path& projectFile)
-: m_path(projectFile.parent_path() / ".fbide" / "session.ini")
+ProjectSession::ProjectSession(std::filesystem::path path)
+: m_path(std::move(path))
 , m_cfg(std::make_unique<wxFileConfig>(wxEmptyString, wxEmptyString, wxEmptyString, wxEmptyString, 0)) {}
 
 ProjectSession::~ProjectSession() = default;
@@ -70,15 +72,21 @@ void ProjectSession::load() {
 }
 
 void ProjectSession::save() {
+    m_cfg->Write("/session/version", kVersion);
+    wxString text;
+    wxStringOutputStream buffer(&text, wxConvUTF8);
+    m_cfg->Save(buffer, wxConvUTF8);
+    if (text == m_savedText) {
+        return;
+    }
+
     std::error_code ec;
     std::filesystem::create_directories(m_path.parent_path(), ec);
-    m_cfg->Write("/session/version", kVersion);
-    wxFFileOutputStream out(toWxString(m_path));
-    if (!out.IsOk()) {
+    if (wxFFile out; !out.Open(toWxString(m_path), "wb") || !out.Write(text, wxConvUTF8) || !out.Close()) {
         wxLogError("Failed to write project session '%s'", toWxString(m_path));
         return;
     }
-    m_cfg->Save(out, wxConvUTF8);
+    m_savedText = std::move(text);
 }
 
 void ProjectSession::applyTo(Document& doc) {

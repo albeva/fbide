@@ -57,11 +57,28 @@ public:
     [[nodiscard]] auto getName() const -> const wxString& override { return m_name; }
 
     /// Set the project's display name (display only; no filesystem effect).
-    void setName(wxString name) { m_name = std::move(name); }
+    void setName(wxString name);
 
-    /// Per-project session sidecar (`.fbide/session.ini`); `nullptr` for a
-    /// project not loaded from disk. Created and loaded by `loadFrom`.
+    /// The `.fbp` this project was loaded from and saves itself to; empty for a
+    /// project not loaded from disk.
+    [[nodiscard]] auto getProjectFile() const -> const std::filesystem::path& { return m_projectFile; }
+
+    /// Per-project session sidecar; `nullptr` for a project not loaded from
+    /// disk. Created and loaded by `loadFrom`.
     [[nodiscard]] auto session() const -> ProjectSession* { return m_session.get(); }
+
+    /// Where the session is stored, as written in the `.fbp`: a path relative to
+    /// the project root.
+    [[nodiscard]] auto getSessionFile() const -> const wxString& { return m_sessionFile; }
+    /// Absolute path of the session file.
+    [[nodiscard]] auto getSessionPath() const -> std::filesystem::path;
+    /// Set the session file while loading. False when `file` is not a relative
+    /// path to something inside the project root.
+    [[nodiscard]] auto setSessionFile(const wxString& file) -> bool;
+
+    /// Call `listener` after each change to the project itself: its name, or the
+    /// files and folders in the tree. Replaces the previous listener.
+    void onChange(std::function<void()> listener) { m_listener = std::move(listener); }
 
     /// Failure modes for the disk-touching tree operations. `Clash` /
     /// `OutOfTree` are recoverable (caller picks a new name / path or offers
@@ -89,6 +106,7 @@ public:
         AddSourceFile,
         AddHeaderFile,
         AddExisting,
+        Rename, // for the root: the project's display name
         Remove,
         Settings, // root-only: open the project settings dialog
     };
@@ -169,6 +187,14 @@ public:
     /// (possibly pre-existing) leaf node.
     auto addExisting(const std::filesystem::path& path) -> std::expected<Node*, Error>;
 
+    /// Add several existing files or folders as one change. Returns the last
+    /// node added (null when there is none) and whether any path was refused.
+    struct AddResult final {
+        Node* last = nullptr;
+        bool refused = false;
+    };
+    auto addExisting(const std::vector<std::filesystem::path>& paths) -> AddResult;
+
     /// Remove `node` (and its subtree) from the project. `AndTrash` also
     /// moves the on-disk artifact to the OS trash. Preconditions (asserted):
     /// not the root; no open document bound in the subtree (caller closes
@@ -181,7 +207,8 @@ public:
     auto moveNode(Node* node, Node* newParent) -> std::expected<void, Error>;
 
     /// Rename `node` in place (file or folder) on disk and in the tree.
-    /// `newName` is the new basename — non-empty, no path separator.
+    /// `newName` is the new basename — non-empty, no path separator. It may
+    /// differ from the current name in case only.
     auto renameNode(Node* node, const wxString& newName) -> std::expected<void, Error>;
 
     /// Resolve an ID back to a live node, or null.
@@ -193,9 +220,10 @@ public:
     /// of the project.
     [[nodiscard]] auto findByPath(const std::filesystem::path& path) -> Node*;
 
-    /// Update the path stored on a file node and re-key the path index (after
-    /// a Save As / first save). `Error::OutOfTree` when `newPath` is not under
-    /// the project root.
+    /// Point a file node at `newPath` after its document was saved there (Save
+    /// As). The node moves to the folder that holds the file now. It replaces a
+    /// node that had this path before, whose document must not be open.
+    /// `Error::OutOfTree` when `newPath` is not under the project root.
     auto setFilePath(Node* file, const std::filesystem::path& newPath) -> std::expected<void, Error>;
 
     /// Make `doc` the document of `file`, replacing the editor-less one the
@@ -210,7 +238,7 @@ public:
     [[nodiscard]] auto getRoot() const -> const Node* { return m_root; }
 
     /// Context-menu actions applicable to `node` — folders/root get the Add*
-    /// set (root omits Remove); files get Remove.
+    /// set, every node Rename, and all but the root Remove.
     [[nodiscard]] auto contextActions(const Node* node) const -> std::vector<Action>;
 
     // --- Persistence -------------------------------------------------------
@@ -220,11 +248,12 @@ public:
     /// not touched. `Error::IoError` if the file cannot be written.
     [[nodiscard]] auto saveTo(const std::filesystem::path& projectFile) const -> std::expected<void, Error>;
 
-    /// Re-write the backing `.fbp` (structure + per-file type overrides) to
-    /// disk; no-op when the project has no backing file. Tree mutations trigger
-    /// this internally; a member's type-override change drives it via
+    /// Write the backing `.fbp`; no-op when the project has no backing file, or
+    /// when nothing in it changed since it was loaded or saved. Each change to
+    /// the project calls this. What changes on a document instead — encoding,
+    /// line endings, type override — is saved through
     /// `WorkspaceManager::persistProjectFile`.
-    void save() const;
+    void save();
 
     /// Construct a project from a `.fbp`, rebuilding the tree with its stored
     /// node ids, anchored at `projectFile.parent_path()`. Subsequent mutations
@@ -287,31 +316,42 @@ private:
     /// under the root), creating intermediate folder nodes as needed.
     auto ensureFolderChain(const std::filesystem::path& dir) -> std::expected<Node*, Error>;
 
-    /// Set a node's path and re-key the path index.
+    /// Set the path of `node` and everything below it, and re-key the index.
     void setNodePath(Node* node, const std::filesystem::path& newPath);
+
+    /// Whether something else than `self` has `path`, on disk or in the project.
+    [[nodiscard]] auto isTaken(const std::filesystem::path& path, const Node* self = nullptr) const -> bool;
+
+    /// Give `node` a new path and parent folder; both may stay as they were.
+    void relocate(Node* node, Node* newParent, const std::filesystem::path& newPath);
+
+    /// Add `path` to the tree without reporting the change.
+    auto attachExisting(const std::filesystem::path& path) -> std::expected<Node*, Error>;
 
     /// Sort a folder's children per its `SortOrder`.
     void sortChildren(Node* folder);
+
+    /// Take `node` out of its parent folder and tear it down with its subtree.
+    void detachNode(Node* node);
 
     /// Tear down `node` and its subtree (clear path-index entries, erase from
     /// the arena). Caller first unlinks `node` from its parent.
     void destroySubtree(Node* node);
 
-    /// Rewrite descendant paths under `folder` from `oldPrefix` to `newPrefix`
-    /// after a rename / move of `folder`.
-    void rewriteSubtreePaths(Node* folder, const std::filesystem::path& oldPrefix, const std::filesystem::path& newPrefix);
-
     /// Recursively sort `folder` and every descendant folder per its `SortOrder`.
     void sortTree(Node* folder);
 
-    /// Persist to `m_projectFile` when set (no-op otherwise). Called after
-    /// every successful mutation so the `.fbp` always mirrors the model.
-    void autosave() const;
+    /// Save, and tell the listener. Called after every successful mutation, so
+    /// the `.fbp` always mirrors the model.
+    void changed();
 
     ConfigManager& m_config;                                     ///< Source of document encoding/EOL/type defaults.
     wxString m_name;                                             ///< Project display name (title bar + tree root label).
     std::filesystem::path m_projectFile;                         ///< `.fbp` path for auto-save (empty = not persisted).
-    std::unique_ptr<ProjectSession> m_session;                   ///< `.fbide/session.ini` sidecar (null until loaded from disk).
+    wxString m_savedText;                                        ///< What `m_projectFile` holds, in the form we write.
+    wxString m_sessionFile = ".fbide/session.ini";               ///< Session file, relative to the root.
+    std::unique_ptr<ProjectSession> m_session;                   ///< Session sidecar (null until loaded from disk).
+    std::function<void()> m_listener;                            ///< Told about changes, see `onChange`.
     std::unordered_map<Node::Id, std::unique_ptr<Node>> m_nodes; ///< Owning node arena.
     std::unordered_map<std::filesystem::path, Node*> m_pathMap;  ///< Path → node index (all nodes).
     Node* m_root = nullptr;                                      ///< Tree root (real anchor directory).

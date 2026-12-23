@@ -59,10 +59,13 @@ void UIManager::onClose(wxCloseEvent& event) {
     // Persist the open project's session (open documents, active tab, tree
     // state) while the editors and tree are still alive — prepareToQuit closes
     // them below.
-    m_ctx.getWorkspaceManager().saveProjectSession();
+    auto& workspace = m_ctx.getWorkspaceManager();
+    workspace.saveProjectSession();
+    workspace.pauseProjectSave(true);
 
     // Let DocumentManager handle unsaved documents
     if (!m_ctx.getDocumentManager().prepareToQuit()) {
+        workspace.pauseProjectSave(false);
         event.Veto();
         return;
     }

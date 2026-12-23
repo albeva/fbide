@@ -177,14 +177,15 @@ private:
 
 namespace {
 /// Catch lines wxFileConfig can't be trusted with: it skips two of the three
-/// conflict markers, and asserts on an entry without a name ("=======").
+/// conflict markers, asserts on an entry without a name ("======="), and drops
+/// the backslashes of a path.
 auto checkLines(const wxString& text) -> std::expected<void, Error> {
     for (auto& line : wxSplit(text, '\n', '\0')) {
         line.Trim().Trim(false);
         if (line.StartsWith("<<<<<<<") || line.StartsWith(">>>>>>>")) {
             return std::unexpected(Error { .kind = Error::Kind::MergeConflict, .where = line });
         }
-        if (line.StartsWith("=")) {
+        if (line.StartsWith("=") || (line.StartsWith("session") && line.Contains("\\"))) {
             return std::unexpected(Error { .kind = Error::Kind::InvalidEntry, .where = line });
         }
     }
@@ -218,6 +219,12 @@ auto ProjectFile::read(const std::filesystem::path& path, Project& project) -> s
 
     if (auto name = cfg.Read("/name", wxEmptyString); !name.empty()) {
         project.setName(std::move(name));
+    }
+    if (const auto session = cfg.Read("/session", wxEmptyString); !session.empty()) {
+        // Never let a project overwrite itself or anything outside its folder.
+        if (!project.setSessionFile(session) || project.getSessionPath() == path) {
+            return std::unexpected(Error { .kind = Error::Kind::InvalidEntry, .where = "session=" + session });
+        }
     }
     return ProjectFileReader(cfg, project).read();
 }
@@ -267,11 +274,12 @@ void writeOptions(wxFileConfig& cfg, const Node& node) {
 }
 } // namespace
 
-auto ProjectFile::write(const std::filesystem::path& path, const Project& project) -> bool {
+auto ProjectFile::format(const Project& project) -> wxString {
     wxFileConfig cfg(wxEmptyString, wxEmptyString, wxEmptyString, wxEmptyString, 0);
     cfg.Write("/format", kFormat);
     cfg.Write("/version", Version::fbide().asString());
     cfg.Write("/name", project.getName());
+    cfg.Write("/session", project.getSessionFile());
 
     const auto& root = *project.getRoot();
     writeEntries(cfg, root, true);
@@ -280,13 +288,14 @@ auto ProjectFile::write(const std::filesystem::path& path, const Project& projec
 
     wxString text;
     wxStringOutputStream buffer(&text, wxConvUTF8);
-    if (!cfg.Save(buffer, wxConvUTF8)) {
-        return false;
-    }
+    cfg.Save(buffer, wxConvUTF8);
     // Save uses the line ends of the platform. Always write '\n', so that a
     // project shared between platforms doesn't change on every line.
     text.Replace("\r\n", "\n");
+    return text;
+}
 
+auto ProjectFile::write(const std::filesystem::path& path, const wxString& text) -> bool {
     wxFFile out;
     return out.Open(toWxString(path), "wb") && out.Write(text, wxConvUTF8) && out.Close();
 }

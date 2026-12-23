@@ -97,6 +97,12 @@ void SideBarManager::hideProjectTree() {
     m_projectTree = nullptr;
 }
 
+void SideBarManager::refreshProjectTree() {
+    if (m_projectTree != nullptr) {
+        m_projectTree->sync();
+    }
+}
+
 void SideBarManager::captureProjectSession() {
     if (m_projectTree != nullptr) {
         m_projectTree->captureSession();

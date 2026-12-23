@@ -87,6 +87,7 @@ add_executable(ui-tests
     ui/EditorKeywordMatchTests.cpp
     ui/EditorTests.cpp
     ui/EditorPerfTests.cpp
+    ui/ProjectTreeTests.cpp
     ui/StoredEncodingTests.cpp
 )
 
