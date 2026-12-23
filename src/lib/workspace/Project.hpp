@@ -264,11 +264,15 @@ public:
 
     /// Write the backing `.fbp`; no-op when the project has no backing file, or
     /// when nothing in it changed since it was loaded or saved. Each change to
-    /// the project calls this. What changes on a document instead — encoding,
-    /// line endings, type override — is saved through
+    /// the project calls this. What changes on a document instead — see
+    /// `fileOptionsChanged` — is saved through
     /// `WorkspaceManager::persistProjectFile`. After a failure the next call
     /// tries again; `WorkspaceManager` tells the user.
     auto save(SaveMode mode = SaveMode::KeepOther) -> std::expected<void, Error>;
+
+    /// A document of the project changed what the `.fbp` stores for it: encoding,
+    /// line endings or type override. The next `save` writes it.
+    void fileOptionsChanged() { m_unsaved = true; }
 
     /// Construct a project from a `.fbp`, rebuilding the tree with its stored
     /// node ids, anchored at `projectFile.parent_path()`. Subsequent mutations
@@ -363,6 +367,7 @@ private:
     std::filesystem::path m_projectFile;           ///< `.fbp` path for auto-save (empty = not persisted).
     wxString m_savedText;                          ///< What `m_projectFile` holds, in the form we write.
     wxString m_fileText;                           ///< What `m_projectFile` holds, as it was read or written last.
+    bool m_unsaved = false;                        ///< Something that `m_projectFile` stores may have changed.
     wxString m_sessionFile = ".fbide/session.ini"; ///< Session file, relative to the root.
     std::unique_ptr<ProjectSession> m_session;     ///< Session sidecar (null until loaded from disk).
     std::function<void()> m_listener;              ///< Told about changes, see `onChange`.

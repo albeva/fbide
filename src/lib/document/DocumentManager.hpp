@@ -260,10 +260,6 @@ public:
     /// without touching the window title — safe for a non-active document.
     void refreshTabTitle(const Document& doc) const;
 
-    /// All currently open documents (those with an editor/tab). Used by the
-    /// external-file watcher to enumerate what to track.
-    [[nodiscard]] auto getDocuments() const -> std::vector<Document*> { return openDocuments(); }
-
     /// Get currently active document (selected tab), or nullptr if none.
     [[nodiscard]] auto getActive() const -> Document*;
 
@@ -273,8 +269,7 @@ public:
     /// Number of open documents (tabs).
     [[nodiscard]] auto getCount() const -> size_t;
 
-    /// Open documents in left-to-right tab order. Backs session persistence
-    /// that must preserve the visible tab arrangement.
+    /// The open documents (those with an editor/tab), in left-to-right tab order.
     [[nodiscard]] auto documentsInTabOrder() const -> std::vector<Document*>;
 
     /// Find document by file path. Returns nullptr if not found.
@@ -301,9 +296,6 @@ public:
     void setMinimapVisible(bool visible);
 
 private:
-    /// The currently open documents (those with an editor/tab).
-    [[nodiscard]] auto openDocuments() const -> std::vector<Document*>;
-
     /// Save those of `docs` that are modified. Returns false, leaving the rest
     /// unsaved, if a save fails or is cancelled.
     auto saveFiles(const std::vector<Document*>& docs) -> bool;

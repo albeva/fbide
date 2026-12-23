@@ -453,6 +453,7 @@ void Project::adoptDocument(Node* file, std::unique_ptr<Document> doc) {
 
     const auto previous = std::exchange(slot, std::move(doc));
     slot->bindToProject(this, file);
+    fileOptionsChanged();
     // Encoding and EOL belong to the text that `doc` holds, so they stay.
     if (previous != nullptr && previous->isTypeOverridden() && !slot->isTypeOverridden()) {
         slot->setType(previous->getType());
@@ -503,8 +504,7 @@ void Project::detachNode(Node* node) {
 void Project::destroySubtree(Node* node) {
     assert(node != nullptr);
     if (const auto* folder = node->getFolder()) {
-        const auto children = folder->children; // snapshot — destroy invalidates the live vector
-        for (auto* child : children) {
+        for (auto* child : folder->children) {
             destroySubtree(child);
         }
     }
@@ -588,17 +588,19 @@ auto Project::loadFrom(const fs::path& projectFile, CompilerConfigCatalog& catal
     project->m_projectFile = projectFile;
     project->m_fileText = std::move(*text);
     project->m_savedText = ProjectFile::format(*project);
+    project->m_unsaved = false;
     project->m_session = std::make_unique<ProjectSession>(project->getSessionPath());
     project->m_session->load();
     return project;
 }
 
 auto Project::save(const SaveMode mode) -> std::expected<void, Error> {
-    if (m_projectFile.empty()) {
+    if (m_projectFile.empty() || !m_unsaved) {
         return {};
     }
     auto text = ProjectFile::format(*this);
     if (text == m_savedText) {
+        m_unsaved = false;
         return {};
     }
     // The file is written as a whole, which would drop what someone else added,
@@ -619,10 +621,12 @@ auto Project::save(const SaveMode mode) -> std::expected<void, Error> {
     }
     m_fileText = text;
     m_savedText = std::move(text);
+    m_unsaved = false;
     return {};
 }
 
 void Project::changed() {
+    m_unsaved = true;
     std::ignore = save(); // the listener has it saved again, and reports a failure
     if (m_listener) {
         m_listener();

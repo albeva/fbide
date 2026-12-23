@@ -316,6 +316,9 @@ public:
     void bindToProject(ProjectBase* project, Project::Node* node = nullptr);
 
 private:
+    /// What a project stores for this document changed. Tell the project.
+    void projectOptionsChanged() const;
+
     ConfigManager& m_config;                                 ///< Source of encoding/EOL defaults and the locale table.
     Source m_source;                                         ///< Path (unbound) or node ID (project-bound); see `Source`.
     ProjectBase* m_project = nullptr;                        ///< Owning project; non-null iff `m_source` holds `ProjectBase::Node*`.

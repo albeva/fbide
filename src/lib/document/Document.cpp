@@ -128,8 +128,15 @@ auto Document::getNode() const -> Project::Node* {
     return nullptr;
 }
 
+void Document::projectOptionsChanged() const {
+    if (getNode() != nullptr) {
+        static_cast<Project*>(m_project)->fileOptionsChanged();
+    }
+}
+
 void Document::setType(const DocumentType type) {
     m_typeOverridden = true;
+    projectOptionsChanged();
     if (type == m_type) {
         return;
     }
@@ -179,8 +186,11 @@ void Document::markSaved() {
     if (m_editor != nullptr) {
         m_editor->SetSavePoint();
     }
-    m_savedEncoding = m_encoding;
-    m_savedEolMode = m_eolMode;
+    if (m_savedEncoding != m_encoding || m_savedEolMode != m_eolMode) {
+        m_savedEncoding = m_encoding;
+        m_savedEolMode = m_eolMode;
+        projectOptionsChanged();
+    }
     m_metaModified = false;
 }
 

@@ -53,7 +53,7 @@ void DocumentWatcher::start() {
     // App-activation re-stat is the safety net for events the OS watcher
     // misses (network drives, NFS). Delivered to the app, so bound there.
     wxTheApp->Bind(wxEVT_ACTIVATE_APP, &DocumentWatcher::onActivateApp, this);
-    for (const auto& doc : m_ctx.getDocumentManager().getDocuments()) {
+    for (const auto& doc : m_ctx.getDocumentManager().documentsInTabOrder()) {
         addDocument(*doc);
     }
 }
@@ -68,7 +68,7 @@ void DocumentWatcher::stop() {
     m_watchedDirs.clear();
     m_includeStamps.clear();
     // Drop any pending UI the feature put up while it was on.
-    for (const auto& doc : m_ctx.getDocumentManager().getDocuments()) {
+    for (const auto& doc : m_ctx.getDocumentManager().documentsInTabOrder()) {
         if (doc->getPendingExternal() != Document::ExternalChange::None) {
             doc->setPendingExternal(Document::ExternalChange::None);
             doc->hideExternalBar();
@@ -145,7 +145,7 @@ void DocumentWatcher::syncAll() {
         return;
     }
     // handleChange never mutates the document list, so a span walk is safe.
-    for (const auto& doc : m_ctx.getDocumentManager().getDocuments()) {
+    for (const auto& doc : m_ctx.getDocumentManager().documentsInTabOrder()) {
         handleChange(*doc);
     }
     syncIncludes();

@@ -770,7 +770,7 @@ void DocumentManager::rebuildKeywordCompletions() {
 
 void DocumentManager::refreshIntellisenseConfig() {
     auto& compilerMgr = m_ctx.getCompilerManager();
-    const auto documents = openDocuments();
+    const auto documents = documentsInTabOrder();
     std::error_code ec;
     const auto cwd = std::filesystem::current_path(ec);
 
@@ -1118,7 +1118,7 @@ auto DocumentManager::prepareToQuit() -> bool {
     // Discard all — close every open tab without prompting (already saved, or
     // the user chose not to). Documents are owned by their projects and are
     // released at Context teardown.
-    for (auto* doc : openDocuments()) {
+    for (auto* doc : documentsInTabOrder()) {
         doc->markSaved();
         closeEditor(*doc);
     }
@@ -1146,16 +1146,6 @@ auto DocumentManager::documentsInTabOrder() const -> std::vector<Document*> {
     result.reserve(count);
     for (size_t idx = 0; idx < count; idx++) {
         if (auto* doc = m_notebook->documentForPage(m_notebook->GetPage(idx))) {
-            result.push_back(doc);
-        }
-    }
-    return result;
-}
-
-auto DocumentManager::openDocuments() const -> std::vector<Document*> {
-    std::vector<Document*> result;
-    for (auto* doc : m_ctx.getWorkspaceManager().documents()) {
-        if (doc->hasView()) {
             result.push_back(doc);
         }
     }
@@ -1207,7 +1197,7 @@ auto DocumentManager::getModifiedCount() const -> size_t {
 }
 
 auto DocumentManager::findByEditor(const wxWindow* editor) const -> Document* {
-    for (auto* doc : openDocuments()) {
+    for (auto* doc : documentsInTabOrder()) {
         if (doc->getEditor() == editor) {
             return doc;
         }
@@ -1216,7 +1206,7 @@ auto DocumentManager::findByEditor(const wxWindow* editor) const -> Document* {
 }
 
 void DocumentManager::setMinimapVisible(const bool visible) {
-    for (auto* doc : openDocuments()) {
+    for (auto* doc : documentsInTabOrder()) {
         doc->showMinimap(visible);
     }
 }
@@ -1277,7 +1267,7 @@ auto DocumentManager::relocate(
     const std::filesystem::path& oldPath, const std::filesystem::path& newPath, const std::function<bool()>& rename
 ) -> bool {
     std::vector<Document*> affected;
-    for (auto* doc : openDocuments()) {
+    for (auto* doc : documentsInTabOrder()) {
         if (!doc->isNew() && (samePath(doc->getFilePath(), oldPath) || underPath(doc->getFilePath(), oldPath))) {
             affected.push_back(doc);
         }
@@ -1309,7 +1299,7 @@ auto DocumentManager::deletePath(const std::filesystem::path& path, const std::f
     }
     // Collect first — discardFile mutates the open-document set.
     std::vector<Document*> victims;
-    for (auto* doc : openDocuments()) {
+    for (auto* doc : documentsInTabOrder()) {
         if (!doc->isNew() && (samePath(doc->getFilePath(), path) || underPath(doc->getFilePath(), path))) {
             victims.push_back(doc);
         }

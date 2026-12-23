@@ -1261,6 +1261,36 @@ TEST_F(ProjectFileTest, OnlyChangesAreSaved) {
     EXPECT_TRUE(read().Contains("[options/h7Wq2Nd]\ntype=freebasic\n")) << read();
 }
 
+TEST_F(ProjectFileTest, ChangedOptionsOfAFileAreSaved) {
+    const auto project = load(demo());
+    ASSERT_TRUE(project.has_value());
+    auto* readme = (*project)->findByPath(rootDir() / "README.md");
+    auto* doc = readme->document();
+    ASSERT_EQ(doc->getType(), DocumentType::Text);
+    const auto savedOptions = [&] {
+        EXPECT_TRUE((*project)->save().has_value());
+        return read().AfterLast(']');
+    };
+    const auto before = savedOptions();
+
+    doc->setEncoding(TextEncoding::Windows_1252);
+    EXPECT_EQ(savedOptions(), before); // not in the file on disk yet
+    doc->markSaved();
+    EXPECT_EQ(savedOptions(), "\nencoding=Windows-1252\n");
+    doc->setEolMode(EolMode::CRLF);
+    doc->markSaved();
+    EXPECT_EQ(savedOptions(), "\nencoding=Windows-1252\neolMode=CRLF\n");
+    doc->setType(DocumentType::Text); // what it is already, but now on purpose
+    EXPECT_TRUE(savedOptions().Contains("\ntype=text\n")) << read();
+
+    // A document that was already open brings its own.
+    auto opened = makeDoc(DocumentType::Markdown);
+    opened->setEncoding(TextEncoding::UTF16_LE);
+    opened->markSaved();
+    (*project)->adoptDocument(readme, std::move(opened));
+    EXPECT_TRUE(savedOptions().Contains("encoding=UTF-16-LE\n")) << read();
+}
+
 TEST_F(ProjectFileTest, ChangeMadeOutsideIsNotOverwritten) {
     const auto project = load(demo());
     ASSERT_TRUE(project.has_value());
