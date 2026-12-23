@@ -220,8 +220,8 @@ TEST(ScriptEnvironmentTests, FailingFunctions) {
     });
     const auto outcome = runScript("Print 1\nPrint 2; Find(\"x\")", env);
     EXPECT_EQ(outcome.output, " 1\n 2error 2: no such target: x\n");
-    EXPECT_EQ(outcome.result.error->diagnostic.code, ErrorCode::HostError);
-    EXPECT_EQ(outcome.result.error->diagnostic.position.column, 10);
+    EXPECT_EQ(outcome.result.error->code, ErrorCode::HostError);
+    EXPECT_EQ(outcome.result.error->position.column, 10);
     EXPECT_EQ(run("Broken", env), "error 1: broken\n");
     EXPECT_EQ(run("Print Bad", env), "error 1: bad\n");
 }
@@ -233,7 +233,7 @@ TEST(ScriptEnvironmentTests, IgnoredStatus) {
     EXPECT_EQ(run("Work 0 : Print \"done\"", env), "done\n");
     const auto outcome = runScript("Print 1\nWork 1\nPrint 2", env);
     EXPECT_EQ(outcome.output, " 1\nerror 2: no work\n");
-    EXPECT_EQ(outcome.result.error->diagnostic.code, ErrorCode::IgnoredFailure);
+    EXPECT_EQ(outcome.result.error->code, ErrorCode::IgnoredFailure);
     EXPECT_EQ(outcome.result.exitCode, 1);
     EXPECT_EQ(run("Work 7", env), "error 1: Work failed with the status 7\n");
     EXPECT_EQ(run("If Work(1) <> 0 Then Print \"skipped\"\nDim s As Integer = Work(1) : Print s", env), "skipped\n 1\n");
@@ -261,7 +261,7 @@ TEST(ScriptEnvironmentTests, StateOfARun) {
     EXPECT_EQ(run("Count : Fail \"stop\"", env), "error 1: stop\n");
     EXPECT_EQ(finished, 3);
     const auto outcome = runScript("Count : Count : Count", env);
-    EXPECT_EQ(outcome.result.error->diagnostic.message, "too many");
+    EXPECT_EQ(outcome.result.error->message, "too many");
     EXPECT_EQ(outcome.result.exitCode, 1);
 }
 

@@ -365,6 +365,7 @@ struct Procedure {
     Position position;
     std::string name; ///< Empty for the main program.
     bool isFunction = false;
+    bool hasSignature = true; ///< False when its first line couldn't be read.
     std::vector<ParameterDeclaration> parameters {};
     TypeName resultName {};
     Block body {};

@@ -58,12 +58,29 @@ enum class ErrorCode : std::uint16_t {
     OutOfMemory = 407,
 };
 
-/// An error in a script, or one that stopped it.
+/// A procedure that was active when a script stopped.
+struct ActiveCall {
+    std::string procedure; ///< Empty for the main program.
+    Position position;     ///< Of the error, or of the call that didn't return.
+};
+
+/// An error in a script, or one that stopped it. It has all that a host needs
+/// to show it, also long after the script is gone.
 struct Diagnostic {
     ErrorCode code;
     Position position;
-    std::string message; ///< English, without a full stop.
+    std::string message;                ///< English, as UTF-8. One that a script gives to `Fail` can have several lines.
+    std::string origin = {};            ///< Of the script, see `Source`.
+    std::vector<ActiveCall> calls = {}; ///< While running: the active procedures, the innermost first.
 };
+
+/// `<origin>(<line>,<column>): error: <message>`, and a line for each active
+/// procedure when there are several.
+[[nodiscard]] auto toText(const Diagnostic& diagnostic) -> std::string;
+
+/// Replace each byte that isn't part of a character of UTF-8. Texts of scripts
+/// can have any bytes, and one of them can make a whole message unreadable.
+[[nodiscard]] auto toValidUtf8(std::string text) -> std::string;
 
 /// A name or word in a message.
 [[nodiscard]] inline auto quote(const std::string_view text) -> std::string {

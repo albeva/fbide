@@ -30,11 +30,6 @@ public:
     /// `EXIT_FAILURE` after an error, which is reported on stderr.
     [[nodiscard]] auto run() const -> int;
 
-    /// `<file>(<line>,<column>): error: <message>`
-    [[nodiscard]] static auto describe(const std::string& file, const script::Diagnostic& diagnostic) -> std::string;
-    /// The same, followed by the active procedures when there are any.
-    [[nodiscard]] static auto describe(const std::string& file, const script::RunError& error) -> std::string;
-
 private:
     [[nodiscard]] auto makeEnvironment() const -> std::shared_ptr<const script::Environment>;
     /// The editor's fallback for files that aren't UTF-8 (`editor.encoding`).

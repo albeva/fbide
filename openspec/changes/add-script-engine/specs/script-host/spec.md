@@ -113,6 +113,28 @@ The whole script SHALL be checked before any of it runs. All errors are reported
 - **WHEN** lines 3 and 9 of a script each have an error
 - **THEN** both are reported
 
+### Requirement: Errors say where they are from
+A host SHALL name the origin of a script when it checks or loads it, such as the path of a file or a field in a project. Every error has this origin, whether it is found before the script runs or while it runs, and both kinds have the same form. A message SHALL always be valid UTF-8, whatever texts a script puts in it.
+
+#### Scenario: Script from a field
+- **WHEN** a script with the origin `Game: before compile` has an unknown name in line 2, and another with the origin `Game: after compile` stops in line 5 with an index outside the bounds
+- **THEN** both errors have the origin of their script, the line, a message and a code
+
+#### Scenario: Bytes that aren't text
+- **WHEN** a script calls `Fail "a" & Chr(255) & "b"`
+- **THEN** the message has a replacement character between `a` and `b`
+
+### Requirement: One mistake is reported once
+The usual errors that only follow from another one SHALL be left out, so that a script can be checked while somebody is still writing it. At least one error is reported for a script that can't run. Mistakes that have nothing to do with each other are all reported.
+
+#### Scenario: Start of a block with an error
+- **WHEN** a script has `If a = 1` without `Then`, some lines, and `End If`
+- **THEN** only the missing `Then` is reported, and not the `End If`
+
+#### Scenario: Procedure with an error in its first line
+- **WHEN** a parameter in `Sub Pack(source As, count As Integer)` has no type, and the script calls `Pack "a", 1`
+- **THEN** only the missing type is reported, and not the call
+
 ### Requirement: A checked script can be saved and loaded
 A host SHALL be able to save a checked script as bytes, and to load it later without checking the source again. The loaded script behaves like the original, also in its error messages. The bytes don't depend on the platform. Loading SHALL refuse with a reason when the source, what the environment provides, or the version differs from when the script was saved, or when the bytes are damaged.
 

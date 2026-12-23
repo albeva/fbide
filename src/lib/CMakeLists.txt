@@ -75,6 +75,7 @@ target_sources(fbide_lib
     script/Ast.cpp
     script/BytecodeFile.cpp
     script/Checker.cpp
+    script/Diagnostic.cpp
     script/Environment.cpp
     script/Generator.cpp
     script/Lexer.cpp

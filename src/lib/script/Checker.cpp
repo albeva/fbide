@@ -980,7 +980,9 @@ auto Checker::checkHostName(Expression& expression, const std::string& name, con
 auto Checker::checkCall(Expression& expression, const Procedure& procedure, Arguments arguments) -> Type {
     checkAll(arguments);
     auto list = std::move(arguments).value_or(std::vector<ExpressionPtr> {});
-    fitArguments(procedure.name, procedure.signature, list, expression.position);
+    if (procedure.hasSignature) {
+        fitArguments(procedure.name, procedure.signature, list, expression.position);
+    }
     expression.node = CallExpression { .procedure = &procedure, .arguments = std::move(list) };
     return procedure.signature.result;
 }

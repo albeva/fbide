@@ -14,6 +14,14 @@ namespace fbide::script {
 
 struct Bytecode;
 
+/// The text of a script, and where it is from.
+struct Source {
+    std::string_view text;
+    /// What the host calls the script, as UTF-8: the path of its file, or for
+    /// example "Game: before compile". Every error has it.
+    std::string origin;
+};
+
 struct RunOptions {
     /// Current folder of the script at the start. Empty: that of the process.
     std::filesystem::path folder = {};
@@ -23,21 +31,10 @@ struct RunOptions {
     const std::atomic<bool>* cancelled = nullptr;
 };
 
-/// A procedure that was active when a script stopped.
-struct ActiveCall {
-    std::string procedure; ///< Empty for the main program.
-    Position position;     ///< Of the error, or of the call that didn't return.
-};
-
-struct RunError {
-    Diagnostic diagnostic;
-    std::vector<ActiveCall> calls; ///< The innermost first.
-};
-
 struct RunResult {
     int exitCode = 0;
     bool isCancelled = false;
-    std::optional<RunError> error = {};
+    std::optional<Diagnostic> error = {};
 };
 
 /// Why saved bytes can't be used. Compile the script again in all these cases.
@@ -55,16 +52,16 @@ enum class LoadError : std::uint8_t {
 class Script final {
 public:
     /// Check a script completely. Gives all errors in the order of the source.
-    [[nodiscard]] static auto compile(std::string_view source, std::shared_ptr<const Environment> environment) -> std::expected<Script, std::vector<Diagnostic>>;
+    [[nodiscard]] static auto compile(const Source& source, std::shared_ptr<const Environment> environment) -> std::expected<Script, std::vector<Diagnostic>>;
 
     /**
      * Make a script from what `save` gave, without reading `source` again.
-     * This works only when `compile` would give the same.
+     * This works only when `compile` would give the same. The origin can be another one.
      *
      * The bytes have to come from a place that only the user can write to. A
      * file that was made to do harm isn't noticed, and can crash the process.
      */
-    [[nodiscard]] static auto load(std::string_view bytes, std::string_view source, std::shared_ptr<const Environment> environment) -> std::expected<Script, LoadError>;
+    [[nodiscard]] static auto load(std::string_view bytes, const Source& source, std::shared_ptr<const Environment> environment) -> std::expected<Script, LoadError>;
 
     /// The script as bytes for `load`, for example to keep them in a cache.
     [[nodiscard]] auto save() const -> std::string;
@@ -80,11 +77,12 @@ public:
     [[nodiscard]] auto run(const RunOptions& options) const -> RunResult;
 
 private:
-    Script(std::shared_ptr<const Environment> environment, std::unique_ptr<const Bytecode> bytecode, std::uint64_t sourceHash);
+    Script(std::shared_ptr<const Environment> environment, std::unique_ptr<const Bytecode> bytecode, std::uint64_t sourceHash, std::string origin);
 
     std::shared_ptr<const Environment> m_environment;
     std::unique_ptr<const Bytecode> m_bytecode;
     std::uint64_t m_sourceHash;
+    std::string m_origin;
 };
 
 } // namespace fbide::script

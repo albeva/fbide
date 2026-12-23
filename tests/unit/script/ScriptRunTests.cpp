@@ -19,7 +19,7 @@ namespace {
 /// Code of the error that stopped a script.
 auto runCode(const std::string_view source) -> std::optional<ErrorCode> {
     const auto outcome = runScript(source);
-    return outcome.result.error ? std::optional { outcome.result.error->diagnostic.code } : std::nullopt;
+    return outcome.result.error ? std::optional { outcome.result.error->code } : std::nullopt;
 }
 
 } // namespace
@@ -61,7 +61,7 @@ TEST(ScriptRunTests, ArithmeticAtTheLimits) {
     EXPECT_EQ(run("Dim n As Integer = 9223372036854775807 : n += 1 : Print n"), "-9223372036854775808\n");
     EXPECT_EQ(run("Dim n As Integer = 9223372036854775807 : Print n * n; -n - 2"), " 1 9223372036854775807\n");
     const auto outcome = runScript("Dim n As Integer = -9223372036854775807 - 1, m As Integer = -1\nPrint n \\ m; n Mod m; Abs(n)");
-    EXPECT_FALSE(outcome.result.error && outcome.result.error->diagnostic.code == ErrorCode::HostError) << outcome.output;
+    EXPECT_FALSE(outcome.result.error && outcome.result.error->code == ErrorCode::HostError) << outcome.output;
     EXPECT_EQ(runCode("Dim n As Integer\nPrint 1 \\ n"), ErrorCode::DivisionByZero);
     EXPECT_EQ(runCode("Dim n As Integer\nPrint 1 Mod n"), ErrorCode::DivisionByZero);
     EXPECT_EQ(run("Dim d As Double\nPrint 1 / d; -1 / d"), " inf-inf\n");
@@ -284,7 +284,7 @@ TEST(ScriptRunTests, DeepRecursion) {
 }
 
 TEST(ScriptRunTests, RunsAreIndependent) {
-    const auto script = Script::compile("Dim Shared n As Integer\nn += 1\nPrint n", makeEnvironment());
+    const auto script = Script::compile({ .text = "Dim Shared n As Integer\nn += 1\nPrint n", .origin = "test" }, makeEnvironment());
     ASSERT_TRUE(script);
     std::string output;
     const RunOptions options { .print = [&](const std::string_view text) { output += text; } };
@@ -313,7 +313,7 @@ TEST(ScriptRunTests, CopiesAreIndependent) {
 
 /// Both use the texts of the bytecode.
 TEST(ScriptRunTests, RunsAtTheSameTime) {
-    const auto script = Script::compile("Dim s As String\nFor i As Integer = 1 To 3000\nDim t As String = \"constant\"\nt &= \"!\"\ns = t & \"constant\"\nNext\nPrint s", makeEnvironment());
+    const auto script = Script::compile({ .text = "Dim s As String\nFor i As Integer = 1 To 3000\nDim t As String = \"constant\"\nt &= \"!\"\ns = t & \"constant\"\nNext\nPrint s", .origin = "test" }, makeEnvironment());
     ASSERT_TRUE(script.has_value());
     std::array<std::string, 4> outputs;
     {

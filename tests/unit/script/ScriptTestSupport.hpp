@@ -40,7 +40,7 @@ struct Outcome {
 
 [[nodiscard]] inline auto runScript(const std::string_view source, std::shared_ptr<const Environment> environment = makeEnvironment(), RunOptions options = {}) -> Outcome {
     Outcome outcome;
-    const auto script = Script::compile(source, std::move(environment));
+    const auto script = Script::compile({ .text = source, .origin = "test" }, std::move(environment));
     if (!script) {
         outcome.output = describeErrors(script.error());
         outcome.result.exitCode = -1;
@@ -49,8 +49,8 @@ struct Outcome {
     options.print = [&](const std::string_view text) { outcome.output += text; };
     outcome.result = script->run(options);
     if (outcome.result.error) {
-        const auto& position = outcome.result.error->diagnostic.position;
-        outcome.output += "error " + std::to_string(position.line) + ": " + outcome.result.error->diagnostic.message + "\n";
+        const auto& position = outcome.result.error->position;
+        outcome.output += "error " + std::to_string(position.line) + ": " + outcome.result.error->message + "\n";
     }
     return outcome;
 }
@@ -62,14 +62,14 @@ struct Outcome {
 
 /// Errors of a script as "line,column: message" lines. Empty when it is correct.
 [[nodiscard]] inline auto check(const std::string_view source, std::shared_ptr<const Environment> environment = makeEnvironment()) -> std::string {
-    const auto script = Script::compile(source, std::move(environment));
+    const auto script = Script::compile({ .text = source, .origin = "test" }, std::move(environment));
     return script ? std::string {} : describeErrors(script.error());
 }
 
 /// Codes of the errors of a script.
 [[nodiscard]] inline auto codes(const std::string_view source, std::shared_ptr<const Environment> environment = makeEnvironment()) -> std::vector<ErrorCode> {
     std::vector<ErrorCode> result;
-    if (const auto script = Script::compile(source, std::move(environment)); !script) {
+    if (const auto script = Script::compile({ .text = source, .origin = "test" }, std::move(environment)); !script) {
         for (const auto& error : script.error()) {
             result.push_back(error.code);
         }

@@ -6,12 +6,21 @@
 //
 #pragma once
 #include "pch.hpp"
+#include <stdexcept>
+#include <system_error>
+#include "script/Diagnostic.hpp"
 
 namespace fbide::script {
 
-/// Path from a script: UTF-8 on every platform, with `/`.
+/// Path from a script: UTF-8 on every platform, with `/`. Throws for other
+/// bytes on Windows, where paths are Unicode.
 [[nodiscard]] inline auto toPath(const std::string_view text) -> std::filesystem::path {
-    return std::u8string { text.begin(), text.end() };
+    try {
+        return std::u8string { text.begin(), text.end() };
+    } catch (const std::system_error&) {
+        // Its own text doesn't name it, and is in the language of the system.
+        throw std::invalid_argument { quote(text) + " isn't valid UTF-8" };
+    }
 }
 
 /// Path for a script.

@@ -62,7 +62,7 @@ auto makeHost(const std::string& version = "1.0") -> std::shared_ptr<const Envir
 }
 
 auto save(const std::string_view source, const std::shared_ptr<const Environment>& environment) -> std::string {
-    const auto script = Script::compile(source, environment);
+    const auto script = Script::compile({ .text = source, .origin = "test" }, environment);
     EXPECT_TRUE(script.has_value());
     return script ? script->save() : std::string {};
 }
@@ -73,7 +73,7 @@ auto resultOf(const Script& script) -> std::string {
     const auto result = script.run({ .print = [&](const std::string_view part) { text += part; } });
     text += "exit " + std::to_string(result.exitCode);
     if (result.error) {
-        text += "\n" + describeErrors({ result.error->diagnostic });
+        text += "\n" + describeErrors({ *result.error });
         for (const auto& call : result.error->calls) {
             text += call.procedure + " " + std::to_string(call.position.line) + "\n";
         }
@@ -82,7 +82,7 @@ auto resultOf(const Script& script) -> std::string {
 }
 
 auto errorOf(const std::string_view bytes, const std::string_view source, const std::shared_ptr<const Environment>& environment) -> std::optional<LoadError> {
-    const auto script = Script::load(bytes, source, environment);
+    const auto script = Script::load(bytes, { .text = source, .origin = "test" }, environment);
     return script ? std::nullopt : std::optional { script.error() };
 }
 
@@ -137,10 +137,10 @@ TEST(ScriptSaveTests, WrongBytes) {
 }
 
 TEST(ScriptSaveTests, LoadedScriptIsTheSame) {
-    const auto original = Script::compile(kEverything, makeHost());
+    const auto original = Script::compile({ .text = kEverything, .origin = "test" }, makeHost());
     ASSERT_TRUE(original.has_value());
     const auto bytes = original->save();
-    const auto loaded = Script::load(bytes, kEverything, makeHost());
+    const auto loaded = Script::load(bytes, { .text = kEverything, .origin = "test" }, makeHost());
     ASSERT_TRUE(loaded.has_value());
 
     const auto expected = resultOf(*original);
@@ -176,7 +176,7 @@ TEST(ScriptSaveTests, SamplesAreTheSame) {
 
 TEST(ScriptSaveTests, ErrorsHaveTheirPlace) {
     constexpr std::string_view source = "Pack 0\n\nSub Pack(n As Integer)\nPrint 1 \\ n\nEnd Sub";
-    const auto loaded = Script::load(save(source, makeEnvironment()), source, makeEnvironment());
+    const auto loaded = Script::load(save(source, makeEnvironment()), { .text = source, .origin = "test" }, makeEnvironment());
     ASSERT_TRUE(loaded.has_value());
     EXPECT_EQ(resultOf(*loaded), "exit 1\n4,7: Integer division by zero\nPack 4\n 1\n");
 }

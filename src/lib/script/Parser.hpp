@@ -92,9 +92,10 @@ private:
     [[nodiscard]] auto isInBlock() const -> bool;
     /// Read the end of a block that started at `start`, or report that it is missing.
     auto expectBlockEnd(BlockKind kind, Position start) -> bool;
-    /// Read the head of a block. After an error, its body is still read.
+    /// Read the head of a block, and tell whether it had no error. After one,
+    /// the body is still read.
     template<typename Read>
-    void readHead(const Read& read);
+    auto readHead(const Read& read) -> bool;
 
     // Statements
     [[nodiscard]] auto parseStatement() -> Statement::Node;
@@ -177,6 +178,7 @@ private:
     std::vector<BlockKind> m_open; ///< Open blocks, the innermost last.
     std::size_t m_index = 0;
     int m_nesting = 0;
+    int m_brokenLine = 0;     ///< The last one that couldn't be read.
     bool m_isOneLine = false; ///< Inside an `If` on one line, where `Else` ends a statement.
 };
 

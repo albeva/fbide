@@ -116,3 +116,10 @@ Tests use a temporary folder of their own and delete only that.
 - [x] 16.1 Put the binary operators, the blocks and the refused words into tables, and shorten the parser, the checker and the generator. Verify with all script tests, and by comparing messages and output with those of the earlier version for changed copies of the scripts in the tests.
 - [x] 16.2 Use references for parts of results instead of separate instructions. Verify with `ScriptRunTests`, and that saved scripts with the old instructions are refused.
 - [x] 16.3 Don't calculate with a literal after an error in it, which stopped the program for `IIf("a", 1, 2)` and `1e300 \ 2`. Verify with `ScriptCheckerTests`.
+
+## 17. Errors for the GUI (design D9)
+
+- [x] 17.1 Give `Script::compile` and `Script::load` the origin of a script, and use `Diagnostic` with origin and active procedures for all errors. Verify the scenarios of *Errors say where they are from* with `ScriptDiagnosticTests`.
+- [x] 17.2 Replace bytes in messages that aren't UTF-8. Verify with `Fail` and all kinds of wrong bytes.
+- [x] 17.3 Leave out errors that follow from another one. Verify the scenarios of *One mistake is reported once*, and that no script with an error is accepted, by comparing with the earlier version for changed copies of the scripts in the tests.
+- [x] 17.4 Move the text of an error from `ScriptCommand` to the engine, and describe in `doxygen/scripting.md` how a host shows errors.

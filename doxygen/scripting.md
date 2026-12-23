@@ -36,9 +36,9 @@ addCoreLibrary(*environment);
 addFileLibrary(*environment);
 addProcessLibrary(*environment); // Scripts can start programs.
 
-const auto script = Script::compile(source, environment);
+const auto script = Script::compile({ .text = source, .origin = "Game: before compile" }, environment);
 if (!script) {
-    report(script.error()); // std::vector<Diagnostic>
+    std::ranges::for_each(script.error(), show); // std::vector<Diagnostic>
     return;
 }
 const auto result = script->run({
@@ -46,11 +46,51 @@ const auto result = script->run({
     .print = [&](std::string_view text) { output.append(text); },
     .cancelled = &cancelled,
 });
+if (result.error) {
+    show(*result.error); // std::optional<Diagnostic>
+}
 ```
 
 A `Script` doesn't change. It can run several times and on any thread.
 `print` and all functions of the environment are called on the thread that
 called `run`. Set `cancelled` from another thread to stop a script.
+
+## Showing errors
+
+Errors that `compile` finds and the one that stops a run are both a
+`Diagnostic`. It has a copy of everything, so it can be kept, or sent to
+another thread.
+
+| Member | |
+|---|---|
+| `origin` | what the host gave as `Source::origin` |
+| `position` | line and column from 1. Columns count bytes, like positions in the editor |
+| `code` | a stable number for the kind of error. The message can change, the code doesn't |
+| `message` | English, as valid UTF-8. `Fail` can make one with several lines |
+| `calls` | only while running: the active procedures with their lines, the innermost first |
+
+`toText` makes `<origin>(<line>,<column>): error: <message>` of it, with
+the active procedures below. For the output console, the members are its
+columns:
+
+```cpp
+void show(const Diagnostic& error) {
+    console.addItem(error.position.line, static_cast<int>(error.code), wxString::FromUTF8(error.origin), wxString::FromUTF8(error.message));
+}
+```
+
+- The engine doesn't look at the origin. When a script isn't a file, the host
+  has to find the way back from the origin to the field itself.
+- To check a script while somebody edits it, call `compile` and forget the
+  `Script`. It takes about 0.1 ms for 80 lines, runs nothing, and calls
+  nothing of the environment. The environment must have the same names and
+  types as for the run, or `compile` reports names that exist later.
+- Errors that only follow from another one are left out where possible. So
+  after a correction, there can be new ones further down.
+- A run ends with its first error. When a script is cancelled,
+  `RunResult::isCancelled` is set and there is no error.
+- `End 2` is no error. Look at `RunResult::exitCode`, which is also 1
+  after an error.
 
 ## Providing names
 
@@ -119,7 +159,7 @@ names in a namespace.
 script from them without reading the source again.
 
 ```cpp
-auto script = Script::load(cached, source, environment);
+auto script = Script::load(cached, { .text = source, .origin = origin }, environment);
 if (!script) { // LoadError has the reason. The script has to be compiled.
     ...
     store(compiled->save());

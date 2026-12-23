@@ -24,44 +24,22 @@ auto ScriptCommand::run() const -> int {
         return EXIT_FAILURE;
     }
 
-    const auto file = m_options.file.utf8_string();
-    const auto script = script::Script::compile(loaded->text.utf8_string(), makeEnvironment());
+    const auto report = [](const script::Diagnostic& diagnostic) { ConsoleOutput::writeError(wxString::FromUTF8(toText(diagnostic))); };
+    const auto text = loaded->text.utf8_string();
+    const auto script = script::Script::compile({ .text = text, .origin = m_options.file.utf8_string() }, makeEnvironment());
     if (!script) {
-        for (const auto& diagnostic : script.error()) {
-            ConsoleOutput::writeError(wxString::FromUTF8(describe(file, diagnostic)));
-        }
+        std::ranges::for_each(script.error(), report);
         return EXIT_FAILURE;
     }
     if (m_options.checkOnly) {
         return EXIT_SUCCESS;
     }
 
-    const auto result = script->run({ .print = [](const std::string_view text) { ConsoleOutput::writeRaw(text); } });
+    const auto result = script->run({ .print = [](const std::string_view output) { ConsoleOutput::writeRaw(output); } });
     if (result.error) {
-        ConsoleOutput::writeError(wxString::FromUTF8(describe(file, *result.error)));
+        report(*result.error);
     }
     return result.exitCode;
-}
-
-auto ScriptCommand::describe(const std::string& file, const script::Diagnostic& diagnostic) -> std::string {
-    return file + "(" + std::to_string(diagnostic.position.line) + "," + std::to_string(diagnostic.position.column) + "): error: " + diagnostic.message;
-}
-
-auto ScriptCommand::describe(const std::string& file, const script::RunError& error) -> std::string {
-    constexpr std::size_t kMaxCalls = 20; // An endless recursion has thousands.
-    auto text = describe(file, error.diagnostic);
-    if (error.calls.size() < 2) {
-        return text;
-    }
-    for (std::size_t index = 0; index < error.calls.size(); index++) {
-        if (index == kMaxCalls && error.calls.size() > kMaxCalls + 1) {
-            text += "\n    ... " + std::to_string(error.calls.size() - kMaxCalls - 1) + " more";
-            index = error.calls.size() - 1;
-        }
-        const auto& call = error.calls[index];
-        text += "\n    in " + (call.procedure.empty() ? "the main program" : call.procedure) + ", line " + std::to_string(call.position.line);
-    }
-    return text;
 }
 
 auto ScriptCommand::makeEnvironment() const -> std::shared_ptr<const script::Environment> {

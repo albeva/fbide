@@ -199,6 +199,7 @@ void Parser::skipLine() {
     while (m_index > 0 && m_tokens[m_index - 1].kind != TokenKind::EndOfLine) {
         m_index--;
     }
+    m_brokenLine = peek().position.line;
     while (!at(TokenKind::EndOfLine) && !at(TokenKind::EndOfFile)) {
         if (const auto& token = advance(); isWord(token)) {
             m_program.namesInBrokenLines.insert(toLower(token.text));
@@ -255,8 +256,14 @@ auto Parser::parseBlock() -> Block {
             }
             const auto& token = peek();
             const auto text = token.kind == TokenKind::End ? token.text + " " + peek(1).text : token.text;
-            error(ErrorCode::UnexpectedEnd, token.position, quote(text) + " without the start of its block");
+            if (m_brokenLine == 0) { // It could have the start.
+                error(ErrorCode::UnexpectedEnd, token.position, quote(text) + " without the start of its block");
+            }
+            const auto before = m_brokenLine;
             skipLine();
+            if (m_open.empty()) {
+                m_brokenLine = before; // It wasn't meant for an open block, so it explains no other error.
+            }
             continue;
         }
         parseStatementInto(block);
@@ -267,9 +274,15 @@ void Parser::parseStatementInto(Block& block) {
     const auto position = peek().position;
     try {
         const Nesting nesting { *this };
-        block.push_back(std::make_unique<Statement>(position, parseStatement()));
+        auto statement = std::make_unique<Statement>(position, parseStatement());
         // A block without its end stops at the start of another line.
-        if (!atStatementEnd() && m_tokens[m_index - 1].kind != TokenKind::EndOfLine) {
+        const auto isComplete = atStatementEnd() || m_tokens[m_index - 1].kind == TokenKind::EndOfLine;
+        // The checker has nothing useful to say about half of a call. Others can
+        // declare names that later lines use.
+        if (isComplete || (!std::holds_alternative<CallStatement>(statement->node) && !std::holds_alternative<AssignStatement>(statement->node))) {
+            block.push_back(std::move(statement));
+        }
+        if (!isComplete) {
             failExpected("the end of the statement");
         }
     } catch (const Abandoned&) {
@@ -307,20 +320,24 @@ auto Parser::expectBlockEnd(const BlockKind kind, const Position start) -> bool 
         }
         return true;
     }
-    const auto block = std::ranges::find(blocks(), kind, &BlockInfo::kind);
-    error(ErrorCode::MissingEnd, peek().position, "Missing " + quote(block->end) + " for the " + quote(block->start) + " in line " + std::to_string(start.line));
+    if (m_brokenLine < start.line) { // Otherwise a line in the block could have the end.
+        const auto block = std::ranges::find(blocks(), kind, &BlockInfo::kind);
+        error(ErrorCode::MissingEnd, peek().position, "Missing " + quote(block->end) + " for the " + quote(block->start) + " in line " + std::to_string(start.line));
+    }
     return false;
 }
 
 template<typename Read>
-void Parser::readHead(const Read& read) {
+auto Parser::readHead(const Read& read) -> bool {
     try {
         read();
         if (!atStatementEnd()) {
             failExpected("the end of the line");
         }
+        return true;
     } catch (const Abandoned&) {
         skipLine();
+        return false;
     }
 }
 
@@ -497,10 +514,16 @@ void Parser::parseFields(TypeStatement& type) {
         }
     };
 
+    bool hasUnknownLine = false;
     while (true) {
         while (accept(TokenKind::EndOfLine) || accept(TokenKind::Colon)) {}
-        if (at(TokenKind::EndOfFile) || (findBlockEnd() == BlockKind::Type && !isField())) {
+        const auto isEnd = findBlockEnd() == BlockKind::Type || atProcedure() || at(TokenKind::Namespace);
+        if (at(TokenKind::EndOfFile) || (isEnd && !isField())) {
             return;
+        }
+        if (hasUnknownLine && !isField()) {
+            skipLine(); // That line could have been the end, and this one after it.
+            continue;
         }
         try {
             if (isField()) {
@@ -509,10 +532,11 @@ void Parser::parseFields(TypeStatement& type) {
                 const auto isDim = accept(TokenKind::Dim);
                 const auto common = parseOptionalType();
                 if (!common && !isDim) {
-                    if (at(TokenKind::Refused) || atProcedure() || at(TokenKind::Const)) {
+                    if (at(TokenKind::Refused) || at(TokenKind::Const)) {
                         fail(ErrorCode::Unsupported, peek().position, "A Type has only fields, not " + quote(peek().text));
                     }
-                    failExpected("a field");
+                    hasUnknownLine = true;
+                    failExpected("a field or 'End Type'");
                 }
                 do {
                     parseField(common);
@@ -818,7 +842,7 @@ auto Parser::parseProcedure() -> ProcedureStatement {
     const OpenBlock open { *this, kind };
     procedure->position = start;
     procedure->isFunction = isFunction;
-    readHead([&] {
+    procedure->hasSignature = readHead([&] {
         procedure->name = expectNewName("the name of the procedure");
         if (at(TokenKind::ParenOpen)) {
             procedure->parameters = parseParameters();

@@ -17,11 +17,17 @@ namespace {
 /// should end soon.
 constexpr std::size_t kMaxCalls = 10'000;
 
+/// Doesn't fail, not even when the current folder of the process is gone.
+auto startFolder(const std::filesystem::path& folder) -> std::filesystem::path {
+    std::error_code error;
+    return std::filesystem::absolute(folder.empty() ? "." : folder, error).lexically_normal();
+}
+
 } // namespace
 
 Machine::Machine(const Bytecode& bytecode, const RunOptions& options)
 : m_bytecode(bytecode)
-, m_call(std::filesystem::absolute(options.folder.empty() ? "." : options.folder).lexically_normal(), options.print, options.cancelled) {}
+, m_call(startFolder(options.folder), options.print, options.cancelled) {}
 
 auto Machine::run() -> RunResult {
     try {
@@ -56,12 +62,12 @@ auto Machine::orFail(std::expected<T, ErrorCode>&& result) -> T {
 }
 
 auto Machine::failed(const ErrorCode code, std::string message) const -> RunResult {
-    RunError error { .diagnostic = { .code = code, .position = {}, .message = std::move(message) }, .calls = {} };
+    Diagnostic error { .code = code, .position = {}, .message = std::move(message) };
     for (const auto& frame : m_frames | std::views::reverse) {
         error.calls.push_back({ .procedure = frame.procedure->name, .position = frame.procedure->positions[std::max<std::size_t>(frame.next, 1) - 1] });
     }
     if (!error.calls.empty()) {
-        error.diagnostic.position = error.calls.front().position;
+        error.position = error.calls.front().position;
     }
     return { .exitCode = EXIT_FAILURE, .error = std::move(error) };
 }
