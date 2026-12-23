@@ -17,8 +17,8 @@ class DragLabel;
  * Sidebar tree view of the open persistent project — a thin **view** over
  * the `Project` view-model.
  *
- * It renders the node tree, raises a context menu built from
- * `Project::contextActions` and the entries shared with the file browser
+ * It renders the node tree, raises a context menu built from what
+ * `Project::supports` and the entries shared with the file browser
  * (`FileActions`), and drives the add / rename / remove / move operations: it
  * gathers user input, calls the matching `Project` method, and `sync` then
  * reflects the changed model in the tree. All tree rules and filesystem

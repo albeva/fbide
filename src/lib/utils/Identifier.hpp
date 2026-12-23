@@ -38,6 +38,9 @@ namespace detail {
         /// Parse a base-62 string. Throws `std::runtime_error` on an invalid
         /// character or 64-bit overflow. Round-trips `toString`.
         [[nodiscard]] static auto fromString(const wxString& text) -> std::uint64_t;
+        /// Like `fromString`, but 0 unless `text` is exactly what `toString`
+        /// returns for a valid id.
+        [[nodiscard]] static auto parse(const wxString& text) -> std::uint64_t;
         /// The value of the same string in upper case.
         [[nodiscard]] static auto toUpper(std::uint64_t value) -> std::uint64_t;
     };
@@ -92,6 +95,13 @@ public:
     /// constructor (no implicit string → identifier conversions).
     explicit IdentifierBase(const wxString& text)
     : m_value(detail::IdValue::fromString(text)) {}
+
+    /// Parse text that may be anything. `nullopt` unless it is exactly what
+    /// `string` returns for a valid id.
+    [[nodiscard]] static auto parse(const wxString& text) -> std::optional<IdentifierBase> {
+        const auto value = detail::IdValue::parse(text);
+        return value != 0 ? std::optional { IdentifierBase { value } } : std::nullopt;
+    }
 
     /// Mint a fresh identifier following the `Kind` policy.
     [[nodiscard]] static auto generate() -> IdentifierBase {

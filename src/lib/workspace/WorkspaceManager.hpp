@@ -16,9 +16,9 @@ class EphemeralProject;
 class IntellisenseService;
 
 /**
- * Owns every open `ProjectBase` and the shared background
- * `IntellisenseService`; resolves the active project lazily from the
- * active document.
+ * Owns the open persistent project, the ephemeral project for standalone
+ * documents, and the shared background `IntellisenseService`; resolves the
+ * active project lazily from the active document.
  *
  * **Destruction order:** declared after `DocumentManager` in `Context`
  * so it tears down first — the intellisense worker must stop and join
@@ -77,7 +77,7 @@ public:
     auto newProject() -> Project*;
 
     /// The currently open persistent project, or nullptr when none is open.
-    [[nodiscard]] auto getProject() const -> Project* { return m_project; }
+    [[nodiscard]] auto getProject() const -> Project* { return m_project.get(); }
 
     /// The shared, session-long ephemeral project that owns every standalone
     /// document. Lazily created on first use (the compiler catalog isn't
@@ -106,13 +106,12 @@ public:
     /// close-all, quit, path lookup, liveness checks).
     [[nodiscard]] auto documents() const -> std::vector<Document*>;
 
-    /// Close a persistent project: prompt to save each open, modified member,
+    /// Close the persistent project: prompt to save each open, modified member,
     /// tear down its editors/tabs, then drop the project (its nodes own the
     /// documents, so they are destroyed with it). Returns false — leaving the
     /// project open with all its tabs — when the user cancels a save prompt or a
-    /// save fails. The shared ephemeral project is permanent and never closed
-    /// this way.
-    auto closeProject(Project& project) -> bool;
+    /// save fails. No-op when no project is open.
+    auto closeProject() -> bool;
 
     /// Apply a document's saved per-project session state (scroll, caret,
     /// folds, encoding, …). No-op unless `doc` is a persistent-project member.
@@ -154,12 +153,6 @@ public:
     /// and take it out of the open project. Returns the result of `erase`.
     auto deletePath(const std::filesystem::path& path, const std::function<bool()>& erase) -> bool;
 
-    /// Resolve `id` to a live `ProjectBase*`, or `nullptr` if no project
-    /// with that id is currently owned. Exposed for the serialisation
-    /// boundary and external references — internal callers hold
-    /// `ProjectBase*` directly and validate liveness via `contains` instead.
-    [[nodiscard]] auto find(ProjectBase::Id id) -> ProjectBase*;
-
     /// Liveness probe for a raw `ProjectBase*` held across async work.
     /// Safe to call with a stale (possibly destroyed) pointer — does
     /// not dereference `project`. Returns true when the pointer still
@@ -196,10 +189,10 @@ private:
 
     /// The first half of `closeProject`, which the user can cancel: ask about
     /// unsaved files, and save the session.
-    auto confirmCloseProject(const Project& project) -> bool;
+    auto confirmCloseProject() -> bool;
 
     /// The second half of `closeProject`: close the tabs and drop the project.
-    void dropProject(Project& project);
+    void dropProject();
 
     /// The open project changed its name or tree: bring the rest up to date.
     void onProjectChanged();
@@ -212,13 +205,9 @@ private:
     auto saveProjectFile() -> bool;
 
     Context& m_ctx;
-    /// Open persistent projects (currently at most one at a time).
-    std::unordered_map<ProjectBase::Id, std::unique_ptr<ProjectBase>> m_projects;
-    /// The open persistent project (owned in `m_projects`; this is just an
-    /// O(1) handle). Null when no project is open.
-    Project* m_project = nullptr;
-    wxTimer m_projectSaveTimer;       ///< Delays `scheduleProjectSave`.
-    bool m_projectSavePaused = false; ///< See `pauseProjectSave`.
+    std::unique_ptr<Project> m_project; ///< The open persistent project. Null when there is none.
+    wxTimer m_projectSaveTimer;         ///< Delays `scheduleProjectSave`.
+    bool m_projectSavePaused = false;   ///< See `pauseProjectSave`.
     /// The user knows that the project's last change isn't saved. Saving is tried
     /// again and again, which must not show the same message each time.
     bool m_projectSaveProblemShown = false;

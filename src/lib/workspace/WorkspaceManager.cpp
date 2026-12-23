@@ -157,7 +157,7 @@ auto WorkspaceManager::loadProject(const std::filesystem::path& projectFile) -> 
 
     // Re-opening the already-open project: keep it, no prompt.
     if (m_project != nullptr && m_project->getProjectFile() == path) {
-        return m_project;
+        return m_project.get();
     }
 
     // A different project is already open — ask what to do with it.
@@ -189,7 +189,7 @@ auto WorkspaceManager::loadProject(const std::filesystem::path& projectFile) -> 
     // Read it first: when that fails, or the user cancels, the current project
     // stays open.
     auto loaded = readProject(path);
-    if (loaded == nullptr || (m_project != nullptr && !confirmCloseProject(*m_project))) {
+    if (loaded == nullptr || (m_project != nullptr && !confirmCloseProject())) {
         return nullptr;
     }
     return installProject(std::move(loaded));
@@ -211,10 +211,9 @@ auto WorkspaceManager::readProject(const std::filesystem::path& path) const -> s
 
 auto WorkspaceManager::installProject(std::unique_ptr<Project> project) -> Project* {
     if (m_project != nullptr) {
-        dropProject(*m_project);
+        dropProject();
     }
-    m_project = project.get();
-    m_projects.emplace(m_project->getId(), std::move(project));
+    m_project = std::move(project);
     m_project->session()->load(); // again, as closing the same project has written it
     m_project->onChange([this] { onProjectChanged(); });
     m_projectSaveProblemShown = false;
@@ -224,7 +223,7 @@ auto WorkspaceManager::installProject(std::unique_ptr<Project> project) -> Proje
     m_ctx.getUIManager().syncProjectCommands();
     claimOpenDocuments(); // before the session reopens the same files
     restoreProjectSession();
-    return m_project;
+    return m_project.get();
 }
 
 auto WorkspaceManager::newProject() -> Project* {
@@ -257,7 +256,7 @@ auto WorkspaceManager::newProject() -> Project* {
 
     // Everything the user can cancel comes before the file is written, which may
     // replace that of the current project.
-    if (m_project != nullptr && !confirmCloseProject(*m_project)) {
+    if (m_project != nullptr && !confirmCloseProject()) {
         return nullptr;
     }
 
@@ -336,51 +335,48 @@ auto WorkspaceManager::documents() const -> std::vector<Document*> {
         const auto docs = m_ephemeral->getDocuments();
         all.insert(all.end(), docs.begin(), docs.end());
     }
-    for (const auto& project : m_projects | std::views::values) {
-        const auto docs = project->getDocuments();
+    if (m_project != nullptr) {
+        const auto docs = m_project->getDocuments();
         all.insert(all.end(), docs.begin(), docs.end());
     }
     return all;
 }
 
-auto WorkspaceManager::closeProject(Project& project) -> bool {
-    if (!confirmCloseProject(project)) {
+auto WorkspaceManager::closeProject() -> bool {
+    if (m_project == nullptr) {
+        return true;
+    }
+    if (!confirmCloseProject()) {
         return false;
     }
-    dropProject(project);
+    dropProject();
     return true;
 }
 
-auto WorkspaceManager::confirmCloseProject(const Project& project) -> bool {
+auto WorkspaceManager::confirmCloseProject() -> bool {
     auto& docManager = m_ctx.getDocumentManager();
-    if (!docManager.confirmClose(openMembers(docManager, project))) {
+    if (!docManager.confirmClose(openMembers(docManager, *m_project))) {
         return false;
     }
     // Snapshot the session (open documents, active tab, tree state) while the
     // editors and tree are still alive. When the user prefers a project file that
     // was changed on disk, closing leaves it.
-    if (&project == m_project) {
-        saveProjectSession();
-    }
+    saveProjectSession();
     return true;
 }
 
-void WorkspaceManager::dropProject(Project& project) {
+void WorkspaceManager::dropProject() {
     pauseProjectSave(true); // not while only some of the documents are open
     // This keeps a persistent-project document alive (editor-less) under its node;
     // the documents are destroyed with the project below.
     auto& docManager = m_ctx.getDocumentManager();
-    for (auto* document : openMembers(docManager, project)) {
+    for (auto* document : openMembers(docManager, *m_project)) {
         docManager.discardFile(*document);
     }
-    // Drop the cached handle + sidebar view *before* the owning unique_ptr is
-    // erased (which would leave `project` dangling).
-    if (&project == m_project) {
-        m_project = nullptr;
-        m_ctx.getSideBarManager().hideProjectTree();
-        m_ctx.getUIManager().syncProjectCommands();
-    }
-    m_projects.erase(project.getId());
+    // The tree uses the project until it is hidden, so destroy the project last.
+    const auto closed = std::move(m_project);
+    m_ctx.getSideBarManager().hideProjectTree();
+    m_ctx.getUIManager().syncProjectCommands();
     pauseProjectSave(false);
 }
 
@@ -493,7 +489,7 @@ void WorkspaceManager::onProjectSaveDue() {
     }
     if (!saveProjectSession()) {
         auto loaded = readProject(m_project->getProjectFile());
-        if (loaded != nullptr && confirmCloseProject(*m_project)) {
+        if (loaded != nullptr && confirmCloseProject()) {
             installProject(std::move(loaded));
         }
     }
@@ -575,25 +571,10 @@ void WorkspaceManager::restoreProjectSession() {
     pauseProjectSave(false);
 }
 
-auto WorkspaceManager::find(const ProjectBase::Id id) -> ProjectBase* {
-    if (m_ephemeral != nullptr && m_ephemeral->getId() == id) {
-        return m_ephemeral.get();
-    }
-    const auto it = m_projects.find(id);
-    return it != m_projects.end() ? it->second.get() : nullptr;
-}
-
 auto WorkspaceManager::contains(const ProjectBase* project) const -> bool {
-    if (project == nullptr) {
-        return false;
-    }
-    if (project == m_ephemeral.get()) {
-        return true;
-    }
-    // Scan owning storage directly — never dereference `project`, which may
-    // already have been destroyed by the time a stale pointer reaches us.
-    return std::ranges::any_of(m_projects | std::views::values,
-        [project](const auto& owned) { return owned.get() == project; });
+    // Never dereference `project`, which may already have been destroyed by the
+    // time a stale pointer reaches us.
+    return project != nullptr && (project == m_ephemeral.get() || project == m_project.get());
 }
 
 auto WorkspaceManager::getActiveProject() const -> ProjectBase* {

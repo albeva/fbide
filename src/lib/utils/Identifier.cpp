@@ -79,6 +79,17 @@ auto detail::IdValue::fromString(const wxString& text) -> std::uint64_t {
     return value;
 }
 
+auto detail::IdValue::parse(const wxString& text) -> std::uint64_t {
+    if (text.empty() || text[0] == '0') {
+        return 0; // `toString` writes no leading zeros
+    }
+    try {
+        return fromString(text);
+    } catch (const std::runtime_error&) {
+        return 0;
+    }
+}
+
 auto detail::IdValue::toUpper(std::uint64_t value) -> std::uint64_t {
     std::uint64_t upper = 0;
     for (std::uint64_t place = 1; value > 0; value /= kBase, place *= kBase) {

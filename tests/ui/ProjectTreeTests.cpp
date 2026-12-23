@@ -798,7 +798,7 @@ TEST_F(ProjectTreeTests, ClosingKeepsAProjectChangedOutside) {
     const auto pulled = read("demo.fbp");
     const DialogAnswer load(wxID_NO);
     ASSERT_TRUE(m_project->addFile(nullptr, "mine.bas").has_value());
-    EXPECT_TRUE(m_ctx->getWorkspaceManager().closeProject(*m_project));
+    EXPECT_TRUE(m_ctx->getWorkspaceManager().closeProject());
     EXPECT_EQ(load.count(), 1);
     EXPECT_EQ(read("demo.fbp"), pulled);
     EXPECT_EQ(m_ctx->getWorkspaceManager().getProject(), nullptr);
@@ -830,7 +830,7 @@ TEST_F(ProjectTreeTests, CancelledCloseKeepsEveryTab) {
     }
     {
         const DialogAnswer cancelLater(wxID_YES, wxID_CANCEL);
-        EXPECT_FALSE(workspace.closeProject(*m_project));
+        EXPECT_FALSE(workspace.closeProject());
         EXPECT_EQ(cancelLater.count(), 2);
         EXPECT_TRUE(cancelLater.text().Contains("util.bas")) << cancelLater.text();
     }
@@ -842,7 +842,7 @@ TEST_F(ProjectTreeTests, CancelledCloseKeepsEveryTab) {
     EXPECT_NE(read(".fbide/session.ini").find("open=d4Rb9nW,e8Tz3kP,f2Yh7Qm"), std::string::npos) << read(".fbide/session.ini");
 
     const DialogAnswer saveFirst(wxID_YES, wxID_NO);
-    EXPECT_TRUE(workspace.closeProject(*m_project));
+    EXPECT_TRUE(workspace.closeProject());
     EXPECT_EQ(saveFirst.count(), 3);
     EXPECT_EQ(documents().getCount(), 0U);
     EXPECT_EQ(read("main.bas"), "changed");
@@ -1010,7 +1010,7 @@ TEST_F(ProjectTreeTests, ProjectOpenedThroughALinkIsTheSame) {
     ASSERT_TRUE(fs::exists(link / "demo.fbp"));
     auto& workspace = m_ctx->getWorkspaceManager();
     EXPECT_EQ(workspace.loadProject(link / "demo.fbp"), m_project); // open already
-    ASSERT_TRUE(workspace.closeProject(*m_project));
+    ASSERT_TRUE(workspace.closeProject());
     m_project = workspace.loadProject(link / "demo.fbp");
     ASSERT_NE(m_project, nullptr);
 
@@ -1119,7 +1119,7 @@ TEST_F(ProjectTreeTests, UnreadableFileIsNotOpened) {
     // as a file on any platform.
     auto& workspace = m_ctx->getWorkspaceManager();
     ASSERT_NE(workspace.openFile(m_root / "main.bas"), nullptr);
-    ASSERT_TRUE(workspace.closeProject(*m_project));
+    ASSERT_TRUE(workspace.closeProject());
     fs::remove(m_root / "main.bas");
     fs::create_directories(m_root / "main.bas" / "content");
 
@@ -1135,7 +1135,7 @@ TEST_F(ProjectTreeTests, UnreadableFileIsNotOpened) {
 TEST_F(ProjectTreeTests, OpenFoldersAndTabsComeBack) {
     m_tree->Expand(item("src"));
     m_ctx->getWorkspaceManager().openFile(m_root / "src" / "util.bas");
-    ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject(*m_project));
+    ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
     open();
     EXPECT_TRUE(m_tree->IsExpanded(item("src")));
     EXPECT_FALSE(m_tree->IsExpanded(item("src/net")));

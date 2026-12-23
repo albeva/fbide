@@ -22,18 +22,6 @@ constexpr auto kFolders = "/folders";
 constexpr auto kFiles = "/files";
 constexpr auto kOptions = "/options";
 
-/// Parse an id key. `nullopt` unless it is exactly what `Id::string` writes —
-/// sections are looked up by that text.
-auto parseId(const wxString& text) -> std::optional<Node::Id> {
-    try {
-        if (const Node::Id id { text }; id && id.string() == text) {
-            return id;
-        }
-    } catch (const std::runtime_error&) { // NOLINT(*-empty-catch): malformed id
-    }
-    return std::nullopt;
-}
-
 // ---------------------------------------------------------------------------
 // Reading
 // ---------------------------------------------------------------------------
@@ -134,7 +122,7 @@ private:
 
     auto readEntry(const wxString& section, const wxString& key) -> std::expected<Entry, Error> {
         const auto name = m_cfg.Read(section + "/" + key, wxEmptyString);
-        const auto id = parseId(key);
+        const auto id = Node::Id::parse(key);
         if (!id || !Project::isValidName(name) || !m_ids.insert(*id).second) {
             return std::unexpected(invalidEntry(section, key));
         }
@@ -146,7 +134,7 @@ private:
     auto checkAllSectionsUsed() const -> std::expected<void, Error> {
         for (const wxString parent : { kFolders, kFiles }) {
             for (const auto& name : groupNames(m_cfg, parent)) {
-                const auto id = parseId(name);
+                const auto id = Node::Id::parse(name);
                 if (id && m_folderIds.contains(*id)) {
                     continue;
                 }

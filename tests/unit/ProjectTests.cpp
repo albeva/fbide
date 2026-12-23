@@ -140,6 +140,15 @@ TEST(ProjectNodeIdTest, CaseCanBeIgnored) {
     EXPECT_FALSE(ids.contains(Id { "aZ3kP9r" }));
 }
 
+TEST(ProjectNodeIdTest, ParseAcceptsOnlyWhatStringReturns) {
+    using Id = Project::Node::Id;
+    const auto id = Id::generate();
+    EXPECT_EQ(Id::parse(id.string()), id);
+    for (const wxString text : { "", "0", "0aZ3kP9q", " aZ3kP9q", "aZ3-kP9q", "zzzzzzzzzzzz" }) {
+        EXPECT_EQ(Id::parse(text), std::nullopt) << text;
+    }
+}
+
 TEST(ProjectNodeIdTest, FromStringThrowsOnMalformed) {
     const auto make = [] { return Project::Node::Id { "not-a-uuid" }; };
     EXPECT_THROW(make(), std::exception);
@@ -717,35 +726,24 @@ TEST_F(ProjectTest, ChildrenSortedFoldersFirstThenByName) {
     EXPECT_EQ(children[3]->name(), "zebra.bas");
 }
 
-// --- contextActions --------------------------------------------------------
+// --- supports --------------------------------------------------------------
 
-TEST_F(ProjectTest, ContextActionsRootHasAddsNoRemove) {
-    const auto project = makePersistent();
-    const auto actions = project.contextActions(project.getRoot());
-    EXPECT_NE(std::ranges::find(actions, Project::Action::AddFolder), actions.end());
-    EXPECT_NE(std::ranges::find(actions, Project::Action::AddSourceFile), actions.end());
-    EXPECT_NE(std::ranges::find(actions, Project::Action::AddHeaderFile), actions.end());
-    EXPECT_NE(std::ranges::find(actions, Project::Action::AddExisting), actions.end());
-    EXPECT_NE(std::ranges::find(actions, Project::Action::Rename), actions.end());
-    EXPECT_NE(std::ranges::find(actions, Project::Action::Settings), actions.end());
-    EXPECT_EQ(std::ranges::find(actions, Project::Action::Remove), actions.end());
-}
-
-TEST_F(ProjectTest, ContextActionsFolderHasAddsAndRemove) {
+TEST_F(ProjectTest, ActionsDependOnTheKindOfNode) {
+    using Action = Project::Action;
     auto project = makePersistent();
-    auto* folder = project.addFolder(project.getRoot(), "f").value();
-    const auto actions = project.contextActions(folder);
-    EXPECT_NE(std::ranges::find(actions, Project::Action::AddFolder), actions.end());
-    EXPECT_NE(std::ranges::find(actions, Project::Action::Rename), actions.end());
-    EXPECT_NE(std::ranges::find(actions, Project::Action::Remove), actions.end());
-    // Settings is a root-only action.
-    EXPECT_EQ(std::ranges::find(actions, Project::Action::Settings), actions.end());
-}
-
-TEST_F(ProjectTest, ContextActionsFileHasRenameAndRemove) {
-    auto project = makePersistent();
-    auto* file = project.addFile(project.getRoot(), "a.bas").value();
-    EXPECT_EQ(project.contextActions(file), (std::vector { Project::Action::Rename, Project::Action::Remove }));
+    const auto* root = project.getRoot();
+    const auto* folder = project.addFolder(nullptr, "f").value();
+    const auto* file = project.addFile(nullptr, "a.bas").value();
+    for (const auto action : { Action::AddFolder, Action::AddSourceFile, Action::AddHeaderFile, Action::AddExisting }) {
+        EXPECT_TRUE(project.supports(root, action));
+        EXPECT_TRUE(project.supports(folder, action));
+        EXPECT_FALSE(project.supports(file, action));
+    }
+    for (const auto* node : { root, folder, file }) {
+        EXPECT_TRUE(project.supports(node, Action::Rename));
+        EXPECT_EQ(project.supports(node, Action::Remove), node != root);
+        EXPECT_EQ(project.supports(node, Action::Settings), node == root);
+    }
 }
 
 // --- file-node documents ---------------------------------------------------

@@ -26,22 +26,11 @@ auto joinIds(const std::vector<ProjectSession::Id>& ids) -> wxString {
     return out;
 }
 
-auto parseId(const wxString& text) -> ProjectSession::Id {
-    if (text.empty()) {
-        return {};
-    }
-    try {
-        return ProjectSession::Id { text };
-    } catch (...) {
-        return {};
-    }
-}
-
 auto splitIds(const wxString& text) -> std::vector<ProjectSession::Id> {
     std::vector<ProjectSession::Id> ids;
     for (const auto& part : wxSplit(text, ',')) {
-        if (const auto id = parseId(part)) {
-            ids.push_back(id);
+        if (const auto id = ProjectSession::Id::parse(part)) {
+            ids.push_back(*id);
         }
     }
     return ids;
@@ -141,7 +130,7 @@ void ProjectSession::setActiveDocument(const Id id) {
 }
 
 auto ProjectSession::activeDocument() const -> Id {
-    return parseId(m_cfg->Read("/session/activeDocument", wxEmptyString));
+    return Id::parse(m_cfg->Read("/session/activeDocument", wxEmptyString)).value_or(Id {});
 }
 
 void ProjectSession::setSelectedNode(const Id id) {
@@ -149,7 +138,7 @@ void ProjectSession::setSelectedNode(const Id id) {
 }
 
 auto ProjectSession::selectedNode() const -> Id {
-    return parseId(m_cfg->Read("/session/selectedNode", wxEmptyString));
+    return Id::parse(m_cfg->Read("/session/selectedNode", wxEmptyString)).value_or(Id {});
 }
 
 void ProjectSession::setExpandedFolders(const std::vector<Id>& ids) {

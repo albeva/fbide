@@ -349,10 +349,9 @@ void ProjectTreeView::onItemMenu(wxTreeEvent& event) {
     SelectItem(event.GetItem());
 
     wxMenu menu;
-    const auto actions = m_project.contextActions(node);
     const auto append = [&](const std::initializer_list<Action> group) {
         for (const auto action : group) {
-            if (std::ranges::find(actions, action) != actions.end()) {
+            if (m_project.supports(node, action)) {
                 menu.Append(kMenuActionBase + static_cast<int>(action), labelFor(action));
             }
         }
@@ -400,7 +399,7 @@ void ProjectTreeView::onCharHook(wxKeyEvent& event) {
     auto* node = GetEditControl() != nullptr || event.HasAnyModifiers() ? nullptr : nodeFor(GetSelection());
     if (node != nullptr && key == WXK_F2) {
         runAction(Action::Rename, node);
-    } else if (node != nullptr && node != m_project.getRoot() && (key == WXK_DELETE || key == WXK_NUMPAD_DELETE)) {
+    } else if (node != nullptr && (key == WXK_DELETE || key == WXK_NUMPAD_DELETE) && m_project.supports(node, Action::Remove)) {
         runAction(Action::Remove, node);
     } else {
         event.Skip();

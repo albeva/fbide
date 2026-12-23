@@ -70,9 +70,10 @@ empty `docs` folder.
 
 ### Ids
 
-Every folder and file has a `Node::Id`: a short base-62 string that starts with
-a letter (see `utils/Identifier.hpp`). It stays the same when the item is
-renamed or moved, so options and the session keep pointing at it. wxFileConfig
+Every folder and file has a `Node::Id`: up to 11 base-62 digits (`0-9A-Za-z`)
+without leading zeros, see `utils/Identifier.hpp`. The first one may be a digit or
+a letter. The id stays the same when the item is renamed or moved, so options and
+the session keep pointing at it. wxFileConfig
 ignores the case of keys, so ids in one project must differ in more than case.
 
 ### `[folders]` and `[files]`

@@ -277,10 +277,7 @@ void CommandManager::onNewProject(wxCommandEvent&) {
 }
 
 void CommandManager::onCloseProject(wxCommandEvent&) {
-    auto& workspace = m_ctx.getWorkspaceManager();
-    if (auto* project = workspace.getProject()) {
-        workspace.closeProject(*project);
-    }
+    m_ctx.getWorkspaceManager().closeProject();
 }
 
 void CommandManager::onNewWindow(wxCommandEvent&) {

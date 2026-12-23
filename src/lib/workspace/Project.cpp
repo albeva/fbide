@@ -509,7 +509,7 @@ void Project::destroySubtree(Node* node) {
         }
     }
     // Prune the removed node from the session (per-doc state + tree state) so it
-    // doesn't linger in `.fbide/session.ini`.
+    // doesn't linger there.
     if (m_session != nullptr) {
         m_session->forget(node->id);
     }
@@ -519,21 +519,22 @@ void Project::destroySubtree(Node* node) {
     m_nodes.erase(node->id);
 }
 
-auto Project::contextActions(const Node* node) const -> std::vector<Action> {
+auto Project::supports(const Node* node, const Action action) const -> bool {
     assert(node != nullptr);
-    if (node->isFolder()) {
-        std::vector<Action> actions {
-            Action::AddFolder,
-            Action::AddSourceFile,
-            Action::AddHeaderFile,
-            Action::AddExisting,
-            Action::Rename,
-        };
-        // The root has project settings, and can't be removed.
-        actions.push_back(node == m_root ? Action::Settings : Action::Remove);
-        return actions;
+    switch (action) {
+    case Action::AddFolder:
+    case Action::AddSourceFile:
+    case Action::AddHeaderFile:
+    case Action::AddExisting:
+        return node->isFolder();
+    case Action::Rename:
+        return true;
+    case Action::Remove:
+        return node != m_root;
+    case Action::Settings:
+        return node == m_root;
     }
-    return { Action::Rename, Action::Remove };
+    return false;
 }
 
 auto Project::isUnderRoot(const fs::path& candidate) const -> bool {

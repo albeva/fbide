@@ -93,10 +93,8 @@ public:
         ChangedOnDisk, ///< Another program changed the project file.
     };
 
-    /// Context-menu actions a node supports. `Project` decides which apply
-    /// (`contextActions`); `ProjectTreeView` renders the labels and runs the
-    /// matching handler. Add a shortcut by extending this enum and the
-    /// `contextActions` switch.
+    /// Context-menu actions. `Project` decides which apply to a node (`supports`);
+    /// `ProjectTreeView` renders the labels and runs the matching handler.
     enum class Action : std::uint8_t {
         AddFolder,
         AddSourceFile,
@@ -245,9 +243,8 @@ public:
     /// Const overload of `getRoot`.
     [[nodiscard]] auto getRoot() const -> const Node* { return m_root; }
 
-    /// Context-menu actions applicable to `node` — folders/root get the Add*
-    /// set, every node Rename, and all but the root Remove.
-    [[nodiscard]] auto contextActions(const Node* node) const -> std::vector<Action>;
+    /// Whether `action` applies to `node`.
+    [[nodiscard]] auto supports(const Node* node, Action action) const -> bool;
 
     // --- Persistence -------------------------------------------------------
 

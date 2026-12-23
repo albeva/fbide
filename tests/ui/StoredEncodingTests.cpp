@@ -72,7 +72,7 @@ TEST_F(StoredEncodingTests, ProjectFileIsReadWithIt) {
     expectText(workspace().openFile(m_file), TextEncoding::Windows_1252);
 
     // Closing the project writes the .fbp again.
-    ASSERT_TRUE(workspace().closeProject(*project));
+    ASSERT_TRUE(workspace().closeProject());
     EXPECT_NE(read(m_dir / "demo.fbp").find("encoding=Windows-1252\n"), std::string::npos);
 }
 
