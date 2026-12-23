@@ -220,7 +220,7 @@ public:
     [[nodiscard]] auto findNode(Node::Id id) const -> const Node*;
 
     /// Resolve an on-disk path to its node, or null if the path is not part
-    /// of the project.
+    /// of the project. Case doesn't count where file names ignore it.
     [[nodiscard]] auto findByPath(const std::filesystem::path& path) -> Node*;
 
     /// Point a file node at `newPath` after its document was saved there (Save
@@ -275,7 +275,7 @@ public:
     // --- ProjectBase interface --------------------------------------------
 
     /// True when `candidate` sits under the project root (empty candidate
-    /// short-circuits to true). Lexical comparison only.
+    /// short-circuits to true). Lexical comparison only, by `spellingKey`.
     [[nodiscard]] auto isUnderRoot(const std::filesystem::path& candidate) const -> bool override;
 
     /// Every document in the tree (one per file node).
@@ -336,7 +336,7 @@ private:
     void relocate(Node* node, Node* newParent, const std::filesystem::path& newPath);
 
     /// Add `path` to the tree without reporting the change.
-    auto attachExisting(const std::filesystem::path& path) -> std::expected<Node*, Error>;
+    auto attachExisting(const std::filesystem::path& existing) -> std::expected<Node*, Error>;
 
     /// Sort a folder's children per its `SortOrder`.
     void sortChildren(Node* folder);
@@ -364,7 +364,7 @@ private:
     std::unique_ptr<ProjectSession> m_session;                   ///< Session sidecar (null until loaded from disk).
     std::function<void()> m_listener;                            ///< Told about changes, see `onChange`.
     std::unordered_map<Node::Id, std::unique_ptr<Node>> m_nodes; ///< Owning node arena.
-    std::unordered_map<std::filesystem::path, Node*> m_pathMap;  ///< Path → node index (all nodes).
+    std::unordered_map<wxString, Node*> m_pathMap;               ///< `spellingKey` of the path → node index (all nodes).
     Node* m_root = nullptr;                                      ///< Tree root (real anchor directory).
 };
 

@@ -954,6 +954,36 @@ TEST_F(ProjectTreeTests, UnfoldedCodeStaysUnfolded) {
     EXPECT_EQ(read(".fbide/session.ini").find("folds="), std::string::npos);
 }
 
+TEST_F(ProjectTreeTests, ProjectOpenedThroughALinkIsTheSame) {
+    const auto link = m_dir / "link";
+#ifdef __WXMSW__ // symbolic links need special rights, junctions don't
+    wxExecute("cmd /c mklink /J \"" + toWxString(link) + "\" \"" + toWxString(m_root) + "\"", wxEXEC_SYNC | wxEXEC_HIDE_CONSOLE);
+#else
+    fs::create_directory_symlink(m_root, link);
+#endif
+    ASSERT_TRUE(fs::exists(link / "demo.fbp"));
+    auto& workspace = m_ctx->getWorkspaceManager();
+    EXPECT_EQ(workspace.loadProject(link / "demo.fbp"), m_project); // open already
+    ASSERT_TRUE(workspace.closeProject(*m_project));
+    m_project = workspace.loadProject(link / "demo.fbp");
+    ASSERT_NE(m_project, nullptr);
+
+    write("a.bas", "print 5\n");
+    write("b.bas", "print 6\n");
+    for (const auto& path : { m_root / "a.bas", link / "b.bas" }) {
+        const auto node = m_project->addExisting(path);
+        ASSERT_TRUE(node.has_value()) << path;
+        EXPECT_EQ((*node)->path, m_root / path.filename());
+    }
+    const ChooseFile inside(m_root / "saved.bas");
+    auto* doc = workspace.openFile(link / "main.bas");
+    ASSERT_NE(doc, nullptr);
+    EXPECT_EQ(doc->getProject(), m_project);
+    EXPECT_TRUE(documents().saveFileAs(*doc));
+    EXPECT_NE(m_project->findByPath(m_root / "saved.bas"), nullptr);
+    fs::remove(link); // only the link
+}
+
 TEST_F(ProjectTreeTests, ChangedIncludeWithoutTabIsReadAgain) {
     write("util.bi", "Sub first()\nEnd Sub\n");
     write("main.bas", "#include \"util.bi\"\n");

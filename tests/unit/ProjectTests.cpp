@@ -425,6 +425,35 @@ TEST_F(ProjectTest, AddExistingIdempotent) {
     EXPECT_EQ(first, second);
 }
 
+TEST_F(ProjectTest, AddExistingIgnoresHowThePathIsSpelled) {
+    if (wxFileName::IsCaseSensitive()) {
+        GTEST_SKIP() << "Names that differ in case are different files here.";
+    }
+    auto project = makePersistent();
+    fs::create_directory(rootDir() / "src");
+    { std::ofstream { rootDir() / "src" / "main.bas" } << "x"; }
+    { std::ofstream { rootDir() / "src" / "util.bas" } << "x"; }
+
+    const auto upper = [](const fs::path& path) { return toFsPath(toWxString(path).Upper()); };
+    auto* main = project.addExisting(upper(rootDir()) / "SRC" / "MAIN.BAS").value();
+    EXPECT_EQ(main->path, rootDir() / "src" / "main.bas"); // as on disk
+    EXPECT_EQ(project.addExisting(main->path).value(), main);
+    EXPECT_EQ(project.addExisting(rootDir() / "Src" / "Main.bas").value(), main);
+    EXPECT_EQ(project.findByPath(upper(main->path)), main);
+    EXPECT_EQ(project.addExisting(rootDir() / "SRC" / "util.bas").value()->parent, main->parent);
+    EXPECT_EQ(project.getRoot()->getFolder()->children.size(), 1U);
+}
+
+TEST_F(ProjectTest, AddExistingResolvesDots) {
+    auto project = makePersistent();
+    fs::create_directory(rootDir() / "src");
+    { std::ofstream { rootDir() / "a.bas" } << "x"; }
+    const auto* node = project.addExisting(rootDir() / "src" / ".." / "." / "a.bas").value();
+    EXPECT_EQ(node->path, rootDir() / "a.bas");
+    EXPECT_EQ(node->parent, project.getRoot());
+    EXPECT_EQ(project.addExisting(rootDir() / "src" / ".." / ".." / "a.bas").error(), Project::Error::OutOfTree);
+}
+
 // --- findNode / findByPath -------------------------------------------------
 
 TEST_F(ProjectTest, FindNodeReturnsAddedNode) {
@@ -792,6 +821,17 @@ TEST_F(ProjectTest, IsUnderRootTrueForChild) {
 TEST_F(ProjectTest, IsUnderRootFalseForOutside) {
     const auto project = makePersistent();
     EXPECT_FALSE(project.isUnderRoot(fs::path { "/totally/elsewhere/a.bas" }));
+    EXPECT_FALSE(project.isUnderRoot(rootDir() / ".." / "a.bas"));
+    EXPECT_FALSE(project.isUnderRoot(rootDir() / "sub" / ".." / ".." / "a.bas"));
+    EXPECT_FALSE(project.isUnderRoot(fs::path { rootDir() } += "2/a.bas"));
+}
+
+TEST_F(ProjectTest, IsUnderRootAcceptsNamesThatStartWithDots) {
+    auto project = makePersistent();
+    EXPECT_TRUE(project.isUnderRoot(rootDir() / "..config"));
+    EXPECT_TRUE(project.isUnderRoot(rootDir() / "..." / "a.bas"));
+    { std::ofstream { rootDir() / "..config" } << "x"; }
+    EXPECT_TRUE(project.addExisting(rootDir() / "..config").has_value());
 }
 
 TEST_F(ProjectTest, IsUnderRootEphemeralAcceptsEverything) {
@@ -1112,10 +1152,18 @@ TEST_F(ProjectFileTest, SessionFileMustBeInsideTheProject) {
         expectError("format=1\nname=demo\nsession=" + path + "\n", Kind::InvalidEntry, "session=" + path);
     }
 #ifdef __WXMSW__
-    for (const wxString path : { "C:/session.ini", "C:session.ini", "//server/share/session.ini", "..\\session.ini" }) {
+    for (const wxString path : { "C:/session.ini", "C:session.ini", "//server/share/session.ini", "..\\session.ini", "DEMO.FBP" }) {
         expectError("format=1\nname=demo\nsession=" + path + "\n", Kind::InvalidEntry, "session=" + path);
     }
 #endif
+}
+
+TEST_F(ProjectFileTest, NamesThatDifferInCaseAreOneFileWhereCaseIsIgnored) {
+    const auto project = load(header() + "[folders]\naZ3kP9q=src\nb5Tn2Xe=SRC\n"
+                                         "[files/aZ3kP9q]\nd4Rb9nW=main.bas\n"
+                                         "[files/b5Tn2Xe]\ne8Tz3kP=MAIN.BAS\n");
+    ASSERT_TRUE(project.has_value());
+    EXPECT_EQ((*project)->getDocuments().size(), wxFileName::IsCaseSensitive() ? 2U : 1U);
 }
 
 TEST_F(ProjectFileTest, OnlyChangesAreSaved) {

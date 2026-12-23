@@ -151,7 +151,10 @@ void WorkspaceManager::openFile() {
     }
 }
 
-auto WorkspaceManager::loadProject(const std::filesystem::path& path) -> Project* {
+auto WorkspaceManager::loadProject(const std::filesystem::path& projectFile) -> Project* {
+    // The paths of documents are canonical too, and must be under the project.
+    const auto path = canonicalizePath(projectFile);
+
     // Re-opening the already-open project: keep it, no prompt.
     if (m_project != nullptr && m_project->getProjectFile() == path) {
         return m_project;
@@ -250,7 +253,7 @@ auto WorkspaceManager::newProject() -> Project* {
     if (dlg.ShowModal() != wxID_OK) {
         return nullptr;
     }
-    const auto projectFile = toFsPath(dlg.GetPath());
+    const auto projectFile = canonicalizePath(toFsPath(dlg.GetPath()));
 
     // Everything the user can cancel comes before the file is written, which may
     // replace that of the current project.

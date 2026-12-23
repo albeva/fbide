@@ -67,7 +67,7 @@ public:
     /// project is a no-op that returns it. Returns the loaded project, or
     /// nullptr when it can't be loaded or the user cancels or chooses a new
     /// window; the open project stays open then.
-    auto loadProject(const std::filesystem::path& path) -> Project*;
+    auto loadProject(const std::filesystem::path& projectFile) -> Project*;
 
     /// Create a brand-new empty project: prompt for the `.fbp` save location,
     /// write the empty project file, and open it in place of the project that is

@@ -10,7 +10,7 @@
 #include "Project.hpp"
 #include "config/Version.hpp"
 #include "document/Document.hpp"
-#include "utils/PathConversions.hpp"
+#include "document/DocumentPath.hpp"
 
 using namespace fbide;
 
@@ -232,7 +232,7 @@ auto ProjectFile::read(const std::filesystem::path& path, Project& project) -> s
     }
     if (const auto session = cfg.Read("/session", wxEmptyString); !session.empty()) {
         // Never let a project overwrite itself or anything outside its folder.
-        if (!project.setSessionFile(session) || project.getSessionPath() == path) {
+        if (!project.setSessionFile(session) || samePath(project.getSessionPath(), path)) {
             return std::unexpected(Error { .kind = Error::Kind::InvalidEntry, .where = "session=" + session });
         }
     }

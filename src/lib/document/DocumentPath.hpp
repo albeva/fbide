@@ -30,6 +30,10 @@ namespace fbide {
 /// unchanged.
 [[nodiscard]] auto canonicalizePath(const std::filesystem::path& path) -> std::filesystem::path;
 
+/// The same text for paths that `samePath` calls the same. Doesn't access the
+/// disk, so it can't tell that a link or `..` leads to the same file.
+[[nodiscard]] auto spellingKey(const std::filesystem::path& path) -> wxString;
+
 /// Whether two paths are spelled the same, ignoring case where file names do.
 /// Unlike `std::filesystem::equivalent` this works for paths that no longer
 /// exist, such as the old path of a file that was just renamed or deleted.

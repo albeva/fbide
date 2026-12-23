@@ -110,7 +110,7 @@ void Project::createRoot(fs::path rootDir) {
     });
     m_root = m_nodes.emplace(id, std::move(root)).first->second.get();
     if (!m_root->path.empty()) {
-        m_pathMap.emplace(m_root->path, m_root);
+        m_pathMap.emplace(spellingKey(m_root->path), m_root);
     }
 }
 
@@ -128,7 +128,7 @@ auto Project::attachNode(Node* parent, const Node::Id id, fs::path path, Node::E
     auto* ptr = node.get();
     m_nodes.emplace(ptr->id, std::move(node));
     if (!ptr->path.empty()) {
-        m_pathMap.emplace(ptr->path, ptr);
+        m_pathMap.emplace(spellingKey(ptr->path), ptr);
     }
     // A file node owns an editor-less document, bound to the node.
     if (auto* file = ptr->getFile()) {
@@ -200,24 +200,24 @@ auto Project::addFile(Node* parent, const wxString& name) -> std::expected<Node*
 }
 
 auto Project::ensureFolderChain(const fs::path& dir) -> std::expected<Node*, Error> {
-    if (dir == m_root->path) {
+    if (samePath(dir, m_root->path)) {
         return m_root;
     }
     if (!isUnderRoot(dir)) {
         return std::unexpected(Error::OutOfTree);
     }
-    if (const auto it = m_pathMap.find(dir); it != m_pathMap.end()) {
-        if (!it->second->isFolder()) {
+    if (auto* node = findByPath(dir)) {
+        if (!node->isFolder()) {
             return std::unexpected(Error::Clash);
         }
-        return it->second;
+        return node;
     }
 
     auto parent = ensureFolderChain(dir.parent_path());
     if (!parent) {
         return std::unexpected(parent.error());
     }
-    auto* node = attachNode(*parent, dir, Node::Folder {});
+    auto* node = attachNode(*parent, (*parent)->path / dir.filename(), Node::Folder {});
     sortChildren(*parent);
     return node;
 }
@@ -247,12 +247,18 @@ auto Project::addExisting(const std::vector<fs::path>& paths) -> AddResult {
     return result;
 }
 
-auto Project::attachExisting(const fs::path& path) -> std::expected<Node*, Error> {
+auto Project::attachExisting(const fs::path& existing) -> std::expected<Node*, Error> {
+    // Use the names on disk: another system may tell "Main.bas" and "main.bas"
+    // apart. A link in the project that leads out of it is used as it is.
+    auto path = canonicalizePath(existing);
     if (!isUnderRoot(path)) {
-        return std::unexpected(Error::OutOfTree);
+        path = existing.lexically_normal();
+        if (!isUnderRoot(path)) {
+            return std::unexpected(Error::OutOfTree);
+        }
     }
-    if (const auto it = m_pathMap.find(path); it != m_pathMap.end()) {
-        return it->second; // already part of the project
+    if (auto* node = findByPath(path)) {
+        return node; // already part of the project
     }
 
     std::error_code ec;
@@ -261,7 +267,10 @@ auto Project::attachExisting(const fs::path& path) -> std::expected<Node*, Error
     if (!parent) {
         return std::unexpected(parent.error());
     }
-    auto* node = attachNode(*parent, path, isDir ? Node::Entry { Node::Folder {} } : Node::Entry { Node::File {} });
+    auto* node = attachNode(
+        *parent, (*parent)->path / path.filename(),
+        isDir ? Node::Entry { Node::Folder {} } : Node::Entry { Node::File {} }
+    );
     sortChildren(*parent);
     return node;
 }
@@ -374,7 +383,7 @@ auto Project::findNode(const Node::Id id) const -> const Node* {
 }
 
 auto Project::findByPath(const fs::path& path) -> Node* {
-    const auto it = m_pathMap.find(path);
+    const auto it = m_pathMap.find(spellingKey(path));
     return it != m_pathMap.end() ? it->second : nullptr;
 }
 
@@ -392,7 +401,7 @@ auto Project::setFilePath(Node* file, const fs::path& newPath) -> std::expected<
         assertNoOpenEditor(replaced);
         detachNode(replaced);
     }
-    relocate(file, *parent, newPath);
+    relocate(file, *parent, (*parent)->path / newPath.filename());
     changed();
     return {};
 }
@@ -414,12 +423,12 @@ void Project::adoptDocument(Node* file, std::unique_ptr<Document> doc) {
 void Project::setNodePath(Node* node, const fs::path& newPath) {
     assert(node != nullptr);
     if (!node->path.empty()) {
-        m_pathMap.erase(node->path);
+        m_pathMap.erase(spellingKey(node->path));
     }
     node->path = newPath;
     if (!newPath.empty()) {
-        assert(!m_pathMap.contains(newPath) && "duplicate path in project node index");
-        m_pathMap.emplace(newPath, node);
+        [[maybe_unused]] const auto added = m_pathMap.emplace(spellingKey(newPath), node).second;
+        assert(added && "duplicate path in project node index");
     }
     if (const auto* folder = node->getFolder()) {
         for (auto* child : folder->children) {
@@ -432,7 +441,7 @@ void Project::setNodePath(Node* node, const fs::path& newPath) {
 
 auto Project::isTaken(const fs::path& path, const Node* self) const -> bool {
     // A member may be missing on disk.
-    if (const auto it = m_pathMap.find(path); it != m_pathMap.end() && it->second != self) {
+    if (const auto it = m_pathMap.find(spellingKey(path)); it != m_pathMap.end() && it->second != self) {
         return true;
     }
     // Where case doesn't matter, "a.bas" is found under its new name "A.bas".
@@ -469,7 +478,7 @@ void Project::destroySubtree(Node* node) {
         m_session->forget(node->id);
     }
     if (!node->path.empty()) {
-        m_pathMap.erase(node->path);
+        m_pathMap.erase(spellingKey(node->path));
     }
     m_nodes.erase(node->id);
 }
@@ -497,9 +506,8 @@ auto Project::isUnderRoot(const fs::path& candidate) const -> bool {
     }
     // Lexical comparison only — symlink resolution would require a
     // canonicalisation step that can fail on paths that don't exist yet.
-    const auto rel = candidate.lexically_relative(m_root->path);
-    static constexpr std::filesystem::path::value_type kParent[] = { '.', '.', '\0' };
-    return !rel.empty() && !rel.native().starts_with(kParent);
+    const auto path = candidate.lexically_normal();
+    return samePath(path, m_root->path) || underPath(path, m_root->path);
 }
 
 auto Project::getDocuments() const -> std::vector<Document*> {

@@ -6,17 +6,6 @@
 //
 #include "DocumentPath.hpp"
 
-namespace {
-/// Spelling of `path` to compare by.
-auto normForCompare(const std::filesystem::path& path) -> wxString {
-    wxString str = fbide::toWxString(path);
-    while (str.length() > 1 && (str.Last() == '\\' || str.Last() == '/')) {
-        str.RemoveLast();
-    }
-    return wxFileName::IsCaseSensitive() ? str : str.Lower();
-}
-} // namespace
-
 namespace fbide {
 
 auto canonicalizePath(const std::filesystem::path& path) -> std::filesystem::path {
@@ -34,18 +23,31 @@ auto canonicalizePath(const std::filesystem::path& path) -> std::filesystem::pat
     return canonical;
 }
 
+auto spellingKey(const std::filesystem::path& path) -> wxString {
+    wxString str = toWxString(std::filesystem::path { path }.make_preferred());
+    while (str.length() > 1 && str.Last() == wxFILE_SEP_PATH) {
+        str.RemoveLast();
+    }
+    return wxFileName::IsCaseSensitive() ? str : str.Lower();
+}
+
 auto samePath(const std::filesystem::path& lhs, const std::filesystem::path& rhs) -> bool {
-    return normForCompare(lhs) == normForCompare(rhs);
+    return spellingKey(lhs) == spellingKey(rhs);
 }
 
 auto underPath(const std::filesystem::path& child, const std::filesystem::path& parent) -> bool {
-    // Strictly nested: child begins with "parent<sep>". normForCompare yields
-    // native separators, so a single wxFILE_SEP_PATH check suffices.
-    return normForCompare(child).StartsWith(normForCompare(parent) + wxFILE_SEP_PATH);
+    // Strictly nested: child begins with "parent<sep>". Only the root folder "/"
+    // ends with a separator already.
+    auto prefix = spellingKey(parent);
+    if (!prefix.EndsWith(wxFILE_SEP_PATH)) {
+        prefix += wxFILE_SEP_PATH;
+    }
+    const auto key = spellingKey(child);
+    return key.length() > prefix.length() && key.StartsWith(prefix);
 }
 
 auto pathKey(const std::filesystem::path& path) -> wxString {
-    return normForCompare(canonicalizePath(path));
+    return spellingKey(canonicalizePath(path));
 }
 
 auto rebasePath(const std::filesystem::path& path, const std::filesystem::path& from, const std::filesystem::path& to)
@@ -57,7 +59,7 @@ auto rebasePath(const std::filesystem::path& path, const std::filesystem::path& 
         return std::nullopt;
     }
     // Keep the rest of the path with its original case.
-    return toFsPath(toWxString(to) + toWxString(path).Mid(normForCompare(from).length()));
+    return toFsPath(toWxString(to) + toWxString(path).Mid(spellingKey(from).length()));
 }
 
 } // namespace fbide

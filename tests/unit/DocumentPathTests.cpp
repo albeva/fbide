@@ -68,6 +68,19 @@ TEST_F(DocumentPathTests, KeyIsTheSameForEverySpelling) {
     }
 }
 
+TEST_F(DocumentPathTests, UnderPathIsStrictlyBelow) {
+    const auto root = fs::path { "/work" }.make_preferred();
+    EXPECT_TRUE(underPath(root / "demo" / "a.bas", root / "demo"));
+    EXPECT_TRUE(underPath("/work/demo/a.bas", root / "demo/")); // either separator
+    EXPECT_FALSE(underPath(root / "demo", root / "demo"));
+    EXPECT_FALSE(underPath(root / "demo/", root / "demo"));
+    EXPECT_FALSE(underPath(root / "demo2" / "a.bas", root / "demo"));
+    EXPECT_TRUE(underPath(root, "/"));
+    EXPECT_FALSE(underPath("/", "/"));
+    EXPECT_TRUE(samePath("/work/demo/", root / "demo"));
+    EXPECT_EQ(samePath(root / "Demo", root / "demo"), !wxFileName::IsCaseSensitive());
+}
+
 TEST_F(DocumentPathTests, RebaseFollowsARename) {
     const auto root = fs::path { "/work" }.make_preferred();
     const auto rebase = [&](const fs::path& path) { return rebasePath(root / path, root / "demo", root / "game"); };

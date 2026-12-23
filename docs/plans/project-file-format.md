@@ -87,6 +87,9 @@ A name is a single path component, never a path. It is taken literally: `$` and
 `%` do not expand environment variables. Files and folders without children have
 no section. The tree is rebuilt from the root down with one lookup per folder.
 
+Files added from disk get the name they have there. Where file names ignore case,
+as on Windows, items whose names differ in case only are read as one item.
+
 | Change in the tree | Lines changed |
 |---|---|
 | Rename a file or folder | its own line |
