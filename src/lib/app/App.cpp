@@ -25,6 +25,7 @@
 #include "ui/UIManager.hpp"
 #include "update/UpdateManager.hpp"
 #include "utils/ConsoleOutput.hpp"
+#include "utils/PathConversions.hpp"
 #include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
 
@@ -232,7 +233,7 @@ auto App::OnInit() -> bool {
     const auto logPath = resolveLogPath(cli.logPath);
     // `wxLogStream` borrows the stream without owning it, so App keeps it
     // alive and tears it down in OnExit after detaching the log target.
-    m_logStream = std::make_unique<std::ofstream>(logPath.ToStdString(), std::ios::app);
+    m_logStream = std::make_unique<std::ofstream>(toFsPath(logPath), std::ios::app);
     *m_logStream << std::unitbuf;
     wxLog::SetRepetitionCounting(false);
     wxLog::SetActiveTarget(new wxLogStream(m_logStream.get()));

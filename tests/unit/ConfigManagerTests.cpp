@@ -345,6 +345,24 @@ TEST_F(ConfigManagerTests, GetAllThemesUserDirWinsOnBasenameCollision) {
     EXPECT_EQ(wxFileName(themes.at(0)).GetPath(), normDir(tmp.path() + "/userdata/themes"));
 }
 
+TEST_F(ConfigManagerTests, GetAllThemesKeepsNamesOutsideTheCodePage) {
+    // Japanese + Cyrillic names, and a Japanese extension that must be skipped.
+    const auto japanese = wxString::FromUTF8("\xE6\x97\xA5");
+    const auto cyrillic = wxString::FromUTF8("\xD0\xBA");
+    const TempDir tmp;
+    const auto ideDir = seedBundle(tmp, "\n", /*readOnly=*/true);
+    tmp.write("ide/themes/" + japanese + ".ini", "[Default]\n");
+    tmp.write("ide/themes/dark." + japanese, "[Default]\n");
+    tmp.write("userdata/themes/" + cyrillic + ".ini", "[Default]\n");
+
+    const ConfigManager cm(tmp.path(), ideDir, "", tmp.path() + "/userdata");
+
+    const auto themes = cm.getAllThemes();
+    ASSERT_EQ(themes.size(), 2);
+    EXPECT_EQ(wxFileName(themes.at(0)).GetFullName(), cyrillic + ".ini");
+    EXPECT_EQ(wxFileName(themes.at(1)).GetFullName(), japanese + ".ini");
+}
+
 TEST_F(ConfigManagerTests, ThemePathReadOnlyPrefersUserOverride) {
     const TempDir tmp;
     const auto ideDir = seedBundle(tmp, "\n", /*readOnly=*/true);

@@ -9,6 +9,8 @@
 - Fixed the formatter splitting `#define` lines at a `:` (e.g. `#define MAX(a, b) (a) > (b) ? (a) : (b)`) (#139).
 - Fixed `Select Case` blocks not folding as a whole when `Case` lines are at the same indent as `Select` (#139).
 - Fixed the symbol browser not opening types declared in an included file (#139).
+- Fixed a crash on Windows when opening a file whose path has characters outside the system code page (e.g. Japanese on a Western system).
+- Fixed the log file not being written on Windows when its path has such characters.
 
 # Changes since 0.5.1
 

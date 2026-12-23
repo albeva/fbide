@@ -10,7 +10,7 @@ using namespace fbide;
 
 void FileHistory::load(const std::filesystem::path& path) {
     m_path = path;
-    wxLogVerbose("file history: %s", path.string());
+    wxLogVerbose("file history: %s", toWxString(path));
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) {
         return;
