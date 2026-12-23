@@ -52,6 +52,22 @@ TEST_F(DocumentPathTests, EmptyInputReturnsEmpty) {
     EXPECT_TRUE(canonicalizePath(fs::path {}).empty());
 }
 
+TEST_F(DocumentPathTests, KeyIsTheSameForEverySpelling) {
+    const TempDir dir;
+    const auto file = dir.touch("Hello.bas");
+    fs::create_directories(dir.path() / "sub");
+    EXPECT_EQ(pathKey(dir.path() / "sub" / ".." / "Hello.bas"), pathKey(file));
+    EXPECT_NE(pathKey(dir.touch("Other.bas")), pathKey(file));
+    if (!wxFileName::IsCaseSensitive()) {
+        EXPECT_EQ(pathKey(dir.path() / "hELLO.BAS"), pathKey(file));
+    }
+    std::error_code ec;
+    fs::create_symlink(file, dir.path() / "link.bas", ec);
+    if (!ec) { // needs special rights on Windows
+        EXPECT_EQ(pathKey(dir.path() / "link.bas"), pathKey(file));
+    }
+}
+
 TEST_F(DocumentPathTests, RebaseFollowsARename) {
     const auto root = fs::path { "/work" }.make_preferred();
     const auto rebase = [&](const fs::path& path) { return rebasePath(root / path, root / "demo", root / "game"); };

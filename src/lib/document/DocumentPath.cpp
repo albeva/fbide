@@ -44,6 +44,10 @@ auto underPath(const std::filesystem::path& child, const std::filesystem::path& 
     return normForCompare(child).StartsWith(normForCompare(parent) + wxFILE_SEP_PATH);
 }
 
+auto pathKey(const std::filesystem::path& path) -> wxString {
+    return normForCompare(canonicalizePath(path));
+}
+
 auto rebasePath(const std::filesystem::path& path, const std::filesystem::path& from, const std::filesystem::path& to)
     -> std::optional<std::filesystem::path> {
     if (samePath(path, from)) {

@@ -614,6 +614,29 @@ TEST_F(ProjectTreeTests, ClosingKeepsAProjectChangedOutside) {
     EXPECT_EQ(m_ctx->getWorkspaceManager().getProject(), nullptr);
 }
 
+TEST_F(ProjectTreeTests, ChangedIncludeWithoutTabIsReadAgain) {
+    write("util.bi", "Sub first()\nEnd Sub\n");
+    write("main.bas", "#include \"util.bi\"\n");
+    ASSERT_TRUE(m_project->addExisting(m_root / "util.bi").has_value());
+    m_ctx->getConfigManager().config()["editor"]["autoReload"] = true;
+    documents().refreshAutoReload();
+
+    auto* doc = m_ctx->getWorkspaceManager().openFile(m_root / "main.bas");
+    ASSERT_NE(doc, nullptr);
+    const auto knows = [&](const char* name) {
+        const auto table = doc->getSymbolTable();
+        return table != nullptr && table->findDefinition(name, doc->getImportedTables()).has_value();
+    };
+    ASSERT_TRUE(pumpUntil([&] { return knows("first"); }));
+    pump(50); // the list of includes to watch comes right after the symbols
+
+    write("util.bi", "Sub secondOne()\nEnd Sub\n");
+    wxActivateEvent event(wxEVT_ACTIVATE_APP, true); // looks for changes now
+    wxTheApp->ProcessEvent(event);
+    EXPECT_TRUE(pumpUntil([&] { return knows("secondOne"); }));
+    EXPECT_FALSE(knows("first"));
+}
+
 TEST_F(ProjectTreeTests, UnreadableFileIsNotOpened) {
     // An empty tab would wipe the file when it is saved. A folder can't be read
     // as a file on any platform.

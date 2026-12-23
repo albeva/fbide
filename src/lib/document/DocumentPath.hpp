@@ -39,6 +39,12 @@ namespace fbide {
 /// like `samePath`.
 [[nodiscard]] auto underPath(const std::filesystem::path& child, const std::filesystem::path& parent) -> bool;
 
+/// The same text for every path to one file: symbolic links are resolved, and
+/// case doesn't count where file names ignore it. Accesses the disk once, so to
+/// find files in a list, compare keys instead of asking
+/// `std::filesystem::equivalent` about each pair.
+[[nodiscard]] auto pathKey(const std::filesystem::path& path) -> wxString;
+
 /// Where `path` is after `from` was renamed to `to`. `nullopt` when `path` is
 /// neither `from` nor below it, so the rename doesn't affect it.
 [[nodiscard]] auto rebasePath(

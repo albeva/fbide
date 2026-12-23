@@ -970,17 +970,20 @@ void DocumentManager::goToLocation(const std::filesystem::path& path, const int 
 }
 
 void DocumentManager::onIntellisenseTrackedFiles(wxThreadEvent& event) {
-    if (m_watcher == nullptr) {
-        return;
+    if (m_watcher == nullptr || !m_watcher->isEnabled()) {
+        return; // refreshAutoReload asks for the paths again
     }
-    auto paths = event.GetPayload<std::vector<std::filesystem::path>>();
     // An include also open in a tab follows the open-document reload path; drop
     // it here so the closed-include watch never double-handles it.
     // A project member without a tab is closed as far as watching is concerned.
-    std::erase_if(paths, [this](const std::filesystem::path& path) {
-        const auto* doc = findByPath(path);
-        return doc != nullptr && doc->hasView();
-    });
+    std::unordered_set<wxString> open;
+    for (const auto* doc : documentsInTabOrder()) {
+        if (!doc->isNew()) {
+            open.insert(pathKey(doc->getFilePath()));
+        }
+    }
+    auto paths = event.GetPayload<std::vector<std::filesystem::path>>();
+    std::erase_if(paths, [&open](const std::filesystem::path& path) { return open.contains(pathKey(path)); });
     m_watcher->setIncludeWatches(std::move(paths));
 }
 
