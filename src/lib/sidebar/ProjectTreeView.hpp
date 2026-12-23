@@ -35,6 +35,7 @@ class DragLabel;
 class ProjectTreeView final : public wxTreeCtrl {
 public:
     NO_COPY_AND_MOVE(ProjectTreeView)
+    using Node = Project::Node;
 
     /// Build the tree for `project`, parented to the sidebar notebook.
     ProjectTreeView(wxWindow* parent, Context& ctx, Project& project);
@@ -49,6 +50,9 @@ public:
     /// session.
     void captureSession();
 
+    /// The document of `node` was saved, so a file that was missing exists again.
+    void onFileSaved(const Node& node);
+
 #ifdef __WXMSW__
 protected:
     /// Give the label editor the colours of the theme. wxWidgets leaves it black
@@ -57,7 +61,6 @@ protected:
 #endif
 
 private:
-    using Node = Project::Node;
     using Action = Project::Action;
 
     /// A new file or folder that the user is naming.
@@ -85,6 +88,10 @@ private:
     void syncChildren(const wxTreeItemId& item, const Node& folder);
     /// Show the current label and icon of `node` on `item`.
     void updateItem(const wxTreeItemId& item, const Node& node);
+    /// Look at the disk again, and mark what is missing now.
+    void updateMissing();
+    /// The user came back to FBIde, maybe after deleting or restoring files.
+    void onActivateApp(wxActivateEvent& event);
     /// Delete `item` and everything below it from the tree.
     void removeItem(const wxTreeItemId& item);
     /// Forget which nodes `item` and the items below it stand for.
@@ -107,6 +114,8 @@ private:
     // Context menu + actions ----------------------------------------------
     /// Double-click / Enter on a file node opens (or focuses) its editor.
     void onItemActivated(wxTreeEvent& event);
+    /// Open the file of `node`, or tell the user that it is missing.
+    void openFile(const Node& node);
     void onItemMenu(wxTreeEvent& event);
     /// EVT_MENU_RANGE handler for the context-menu items, which act on the
     /// selected node.
@@ -168,6 +177,7 @@ private:
     FileActions m_actions;                                         ///< Menu entries shared with the file browser.
     std::unordered_map<wxTreeItemId::Type, Node::Id> m_itemToNode; ///< Tree item → node.
     std::unordered_map<Node::Id, wxTreeItemId> m_nodeToItem;       ///< Node → tree item.
+    std::unordered_set<Node::Id> m_missing;                        ///< Nodes that were not on disk last time.
     std::optional<Draft> m_draft;                                  ///< New item being named, if any.
     std::optional<Drag> m_drag;                                    ///< What the user is dragging, if anything.
     wxTimer m_dragTimer;                                           ///< Runs while dragging.

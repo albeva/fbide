@@ -536,6 +536,39 @@ TEST_F(ProjectTest, CountsFilesInAFolderThatAreNotInTheProject) {
     EXPECT_EQ(project.countOtherFiles(folder), 3U);
 }
 
+TEST_F(ProjectTest, FindMissingLooksAtTheDisk) {
+    auto project = makePersistent();
+    auto* src = project.addFolder(nullptr, "src").value();
+    auto* net = project.addFolder(src, "net").value();
+    auto* socket = project.addFile(net, "socket.bas").value();
+    auto* util = project.addFile(src, "util.bas").value();
+    auto* main = project.addFile(nullptr, "main.bas").value();
+    using Ids = std::unordered_set<Project::Node::Id>;
+    EXPECT_EQ(project.findMissing(), Ids {});
+
+    fs::remove(main->path);
+    EXPECT_EQ(project.findMissing(), Ids { main->id });
+    fs::create_directory(main->path); // a folder is not the file
+    EXPECT_EQ(project.findMissing(), Ids { main->id });
+    fs::remove(main->path);
+    { std::ofstream { main->path } << "x"; }
+
+    fs::remove_all(net->path); // with what is in it
+    EXPECT_EQ(project.findMissing(), (Ids { net->id, socket->id }));
+    fs::remove_all(src->path);
+    EXPECT_EQ(project.findMissing(), (Ids { src->id, net->id, socket->id, util->id }));
+}
+
+TEST_F(ProjectTest, FindMissingAcceptsAnotherCase) {
+    if (wxFileName::IsCaseSensitive()) {
+        GTEST_SKIP() << "Names that differ in case are different files here.";
+    }
+    auto project = makePersistent();
+    const auto* file = project.addFile(nullptr, "main.bas").value();
+    fs::rename(file->path, rootDir() / "Main.bas");
+    EXPECT_TRUE(project.findMissing().empty());
+}
+
 // --- moveNode --------------------------------------------------------------
 
 TEST_F(ProjectTest, MoveReparentsAndMovesOnDisk) {

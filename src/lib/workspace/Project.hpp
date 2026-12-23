@@ -199,6 +199,10 @@ public:
     /// are not in the project. Deleting the folder deletes them too.
     [[nodiscard]] auto countOtherFiles(const Node* node) const -> std::size_t;
 
+    /// The files and folders in the tree that are not on disk. Everything in a
+    /// missing folder is missing too. Looks at the disk, so don't call it often.
+    [[nodiscard]] auto findMissing() const -> std::unordered_set<Node::Id>;
+
     /// Reparent `node` under `newParent` (a folder): renames the artifact on
     /// disk and rewrites descendant paths. `Error::Clash` if the destination
     /// already holds something with that name. Destination stays name-sorted.

@@ -11,6 +11,25 @@
 #endif
 using namespace fbide;
 
+namespace {
+constexpr auto kMissingFile = R"(<svg viewBox="0 0 16 16">
+<path d="M3.5 1.5h6l3 3v10h-9z" fill="#fff" stroke="#d32f2f"/>
+<path d="M6 7l4 4M10 7l-4 4" stroke="#d32f2f" stroke-width="2" stroke-linecap="round"/>
+</svg>)";
+constexpr auto kMissingFolder = R"(<svg viewBox="0 0 16 16">
+<path d="M1.5 3.5h4.5l1.5 2h7v8h-13z" fill="#fff" stroke="#d32f2f"/>
+<path d="M6 7.5l4 4M10 7.5l-4 4" stroke="#d32f2f" stroke-width="2" stroke-linecap="round"/>
+</svg>)";
+
+// Add a drawing to the image list, at the size of the icons in it.
+auto addDrawing(const char* svg) -> int {
+    auto* images = FileIcons::images();
+    wxSize size(16, 16);
+    images->GetSize(0, size.x, size.y);
+    return images->Add(wxBitmapBundle::FromSVG(svg, size).GetBitmap(size));
+}
+} // namespace
+
 #ifdef __WXOSX__
 namespace {
 // wxWidgets draws generic glyphs on macOS, so add the native (NSWorkspace) icons
@@ -54,4 +73,10 @@ auto FileIcons::file(const wxString& name) -> int {
     }
 #endif
     return ext.empty() ? static_cast<int>(wxFileIconsTable::file) : wxTheFileIconsTable->GetIconID(ext);
+}
+
+auto FileIcons::missing(const bool folder) -> int {
+    static const int file = addDrawing(kMissingFile);
+    static const int directory = addDrawing(kMissingFolder);
+    return folder ? directory : file;
 }

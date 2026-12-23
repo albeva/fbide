@@ -984,6 +984,67 @@ TEST_F(ProjectTreeTests, ProjectOpenedThroughALinkIsTheSame) {
     fs::remove(link); // only the link
 }
 
+TEST_F(ProjectTreeTests, MissingFilesAndFoldersAreMarked) {
+    const auto comeBack = [] { // the user was in another program
+        wxActivateEvent event(wxEVT_ACTIVATE_APP, true);
+        wxTheApp->ProcessEvent(event);
+    };
+    const auto isMarked = [&](const wxString& path) {
+        const auto node = item(path);
+        const bool folder = !path.Contains(".");
+        const bool icon = m_tree->GetItemImage(node) == FileIcons::missing(folder);
+        EXPECT_EQ(m_tree->GetItemTextColour(node).IsOk(), icon) << path;
+        EXPECT_EQ(m_tree->GetItemImage(node, wxTreeItemIcon_Expanded) == FileIcons::missing(true), icon && folder) << path;
+        return icon;
+    };
+    fs::remove(m_root / "main.bas");
+    fs::rename(m_root / "src" / "net", m_dir / "net");
+    comeBack();
+    EXPECT_TRUE(isMarked("main.bas"));
+    EXPECT_TRUE(isMarked("src/net"));
+    EXPECT_TRUE(isMarked("src/net/socket.bas"));
+    EXPECT_FALSE(isMarked("src"));
+    EXPECT_FALSE(isMarked("src/util.bas"));
+
+    fs::rename(m_dir / "net", m_root / "src" / "net");
+    comeBack();
+    EXPECT_FALSE(isMarked("src/net"));
+    EXPECT_FALSE(isMarked("src/net/socket.bas"));
+    ASSERT_TRUE(m_project->addFile(nullptr, "new.bas").has_value()); // any change checks too
+    EXPECT_TRUE(isMarked("main.bas"));
+    EXPECT_FALSE(isMarked("new.bas"));
+}
+
+TEST_F(ProjectTreeTests, OpeningAMissingFileSaysSo) {
+    const auto doubleClick = [this](const wxString& path) {
+        wxTreeEvent event(wxEVT_TREE_ITEM_ACTIVATED, m_tree, item(path));
+        m_tree->ProcessWindowEvent(event);
+    };
+    const DialogAnswer ok(wxID_OK);
+    fs::remove(m_root / "main.bas");
+    doubleClick("main.bas");
+    EXPECT_EQ(ok.count(), 1);
+    EXPECT_TRUE(ok.text().Contains("main.bas")) << ok.text();
+    EXPECT_EQ(m_tree->GetItemImage(item("main.bas")), FileIcons::missing(false));
+    choose(item("main.bas"), FileActions::Open);
+    EXPECT_EQ(ok.count(), 2);
+    EXPECT_EQ(documents().getCount(), 0U);
+
+    // An open document still has the text, and saving it brings the file back.
+    doubleClick("src/util.bas");
+    auto* util = documents().getActive();
+    ASSERT_NE(util, nullptr);
+    documents().newFile();
+    fs::remove(m_root / "src" / "util.bas");
+    doubleClick("src/util.bas");
+    EXPECT_EQ(documents().getActive(), util);
+    EXPECT_EQ(m_tree->GetItemImage(item("src/util.bas")), FileIcons::missing(false));
+    util->setModified(true);
+    EXPECT_TRUE(documents().saveFile(*util));
+    EXPECT_NE(m_tree->GetItemImage(item("src/util.bas")), FileIcons::missing(false));
+    EXPECT_EQ(ok.count(), 2);
+}
+
 TEST_F(ProjectTreeTests, ChangedIncludeWithoutTabIsReadAgain) {
     write("util.bi", "Sub first()\nEnd Sub\n");
     write("main.bas", "#include \"util.bi\"\n");

@@ -25,6 +25,9 @@ public:
 
     /// Index of the icon for the type of the file named `name` (a path will do).
     [[nodiscard]] static auto file(const wxString& name) -> int;
+
+    /// Index of the red icon for a file or folder that is not on disk.
+    [[nodiscard]] static auto missing(bool folder) -> int;
 };
 
 } // namespace fbide

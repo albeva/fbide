@@ -406,6 +406,7 @@ void WorkspaceManager::captureDocumentSession(Document& doc) {
 void WorkspaceManager::persistProjectFile(Document& doc) {
     if (doc.getNode() != nullptr) { // persistent-project member
         std::ignore = static_cast<Project*>(doc.getProject())->save();
+        m_ctx.getSideBarManager().projectFileSaved(doc);
         // Also saves the caret and scroll position of the document, and reports
         // when the project could not be saved.
         scheduleProjectSave();

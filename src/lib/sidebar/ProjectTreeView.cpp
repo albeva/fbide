@@ -34,9 +34,24 @@ constexpr int kDragTickMs = 100;
 /// How long the mouse must rest on a closed folder to open it.
 constexpr int kOpenFolderTicks = 7;
 
+/// Colours for the names of missing files, on a light and on a dark background.
+constexpr unsigned long kMissingOnLight = 0x2828C8; // 0xBBGGRR
+constexpr unsigned long kMissingOnDark = 0x7878FF;
+
 /// Extension that a file gets when the user didn't type one.
 auto extensionFor(const Project::Action kind) -> wxString {
     return kind == Project::Action::AddHeaderFile ? ".bi" : ".bas";
+}
+
+/// Leave only what works on a file or folder that is not on disk: Remove, and
+/// the submenu that copies its path.
+void disableDiskItems(const wxMenu& menu) {
+    constexpr int kRemove = kMenuActionBase + static_cast<int>(Project::Action::Remove);
+    for (auto* item : menu.GetMenuItems()) {
+        if (!item->IsSeparator() && !item->IsSubMenu() && item->GetId() != kRemove) {
+            item->Enable(false);
+        }
+    }
 }
 } // namespace
 
@@ -69,12 +84,14 @@ ProjectTreeView::ProjectTreeView(wxWindow* parent, Context& ctx, Project& projec
 , m_actions(ctx, this) {
     SetImageList(FileIcons::images());
     m_dragTimer.Bind(wxEVT_TIMER, &ProjectTreeView::onDragTimer, this);
+    wxTheApp->Bind(wxEVT_ACTIVATE_APP, &ProjectTreeView::onActivateApp, this);
     sync();
     Expand(GetRootItem());
     restoreSession();
 }
 
 ProjectTreeView::~ProjectTreeView() {
+    wxTheApp->Unbind(wxEVT_ACTIVATE_APP, &ProjectTreeView::onActivateApp, this);
     endDrag(); // a window must not be destroyed while it has the mouse
 }
 
@@ -117,6 +134,7 @@ void ProjectTreeView::sync() {
     std::vector<Node::Id> expanded;
     collectExpanded(root, expanded);
     const auto* selected = nodeFor(GetSelection());
+    m_missing = m_project.findMissing();
 
     const FreezeLock freeze { this };
     if (!GetRootItem().IsOk()) {
@@ -178,10 +196,41 @@ void ProjectTreeView::updateItem(const wxTreeItemId& item, const Node& node) {
         SetItemText(item, label);
     }
     if (const auto icon = iconFor(node); GetItemImage(item) != icon) {
+        const bool missing = m_missing.contains(node.id);
         SetItemImage(item, icon);
         if (node.isFolder() && node.parent != nullptr) {
-            SetItemImage(item, FileIcons::folder(true), wxTreeItemIcon_Expanded);
+            SetItemImage(item, missing ? icon : FileIcons::folder(true), wxTreeItemIcon_Expanded);
         }
+        if (missing) {
+            const bool isDark = GetBackgroundColour().GetLuminance() < 0.5;
+            SetItemTextColour(item, wxColour(isDark ? kMissingOnDark : kMissingOnLight));
+        } else if (GetItemTextColour(item).IsOk()) {
+            SetItemTextColour(item, wxNullColour);
+        }
+    }
+}
+
+void ProjectTreeView::updateMissing() {
+    const auto previous = std::exchange(m_missing, m_project.findMissing());
+    for (const auto* ids : { &previous, &std::as_const(m_missing) }) {
+        for (const auto id : *ids) {
+            if (const auto it = m_nodeToItem.find(id); it != m_nodeToItem.end()) {
+                updateItem(it->second, *m_project.findNode(id));
+            }
+        }
+    }
+}
+
+void ProjectTreeView::onFileSaved(const Node& node) {
+    if (m_missing.contains(node.id)) {
+        updateMissing();
+    }
+}
+
+void ProjectTreeView::onActivateApp(wxActivateEvent& event) {
+    event.Skip();
+    if (event.GetActive()) {
+        updateMissing();
     }
 }
 
@@ -222,6 +271,9 @@ void ProjectTreeView::reveal(const Node& node) {
 auto ProjectTreeView::iconFor(const Node& node) const -> int {
     if (&node == m_project.getRoot()) {
         return FileIcons::file("project.fbp");
+    }
+    if (m_missing.contains(node.id)) {
+        return FileIcons::missing(node.isFolder());
     }
     return node.isFolder() ? FileIcons::folder() : FileIcons::file(node.name());
 }
@@ -273,7 +325,20 @@ void ProjectTreeView::onItemActivated(wxTreeEvent& event) {
         event.Skip(); // let folders expand / collapse
         return;
     }
-    m_actions.open(pathOf(*node));
+    openFile(*node);
+}
+
+void ProjectTreeView::openFile(const Node& node) {
+    if (std::error_code ec; std::filesystem::exists(node.path, ec)) {
+        m_actions.open(pathOf(node));
+        return;
+    }
+    updateMissing();
+    if (auto* doc = node.document(); doc->hasView()) { // its text is still there
+        m_ctx.getDocumentManager().openEditorFor(*doc);
+    } else {
+        showProjectError("project.error.fileMissing", pathOf(node));
+    }
 }
 
 void ProjectTreeView::onItemMenu(wxTreeEvent& event) {
@@ -307,6 +372,9 @@ void ProjectTreeView::onItemMenu(wxTreeEvent& event) {
         menu.AppendSeparator();
         append({ Action::Settings });
     }
+    if (m_missing.contains(node->id)) {
+        disableDiskItems(menu);
+    }
     PopupMenu(&menu);
 }
 
@@ -315,8 +383,12 @@ void ProjectTreeView::onMenuAction(wxCommandEvent& event) {
     if (node == nullptr) {
         return;
     }
-    // A terminal opens in a folder, also for the root, which else is a file.
     const int id = event.GetId();
+    if (id == FileActions::Open) {
+        openFile(*node);
+        return;
+    }
+    // A terminal opens in a folder, also for the root, which else is a file.
     if (!m_actions.run(id, id == FileActions::Terminal ? toWxString(node->path) : pathOf(*node))) {
         runAction(static_cast<Action>(id - kMenuActionBase), node);
     }

@@ -13,6 +13,7 @@
 #include "command/CommandEntry.hpp"
 #include "command/CommandId.hpp"
 #include "command/CommandManager.hpp"
+#include "document/Document.hpp"
 #include "document/FileSession.hpp"
 #include "workspace/Project.hpp"
 using namespace fbide;
@@ -100,6 +101,12 @@ void SideBarManager::hideProjectTree() {
 void SideBarManager::refreshProjectTree() {
     if (m_projectTree != nullptr) {
         m_projectTree->sync();
+    }
+}
+
+void SideBarManager::projectFileSaved(const Document& doc) {
+    if (m_projectTree != nullptr) {
+        m_projectTree->onFileSaved(*doc.getNode());
     }
 }
 

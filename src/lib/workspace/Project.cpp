@@ -41,6 +41,49 @@ void assertNoOpenEditor(const Project::Node* node) {
     }
 }
 
+// Add everything in `folder` to `ids`.
+void collectContents(const Project::Node& folder, std::unordered_set<Project::Node::Id>& ids) {
+    for (const auto* child : folder.getFolder()->children) {
+        ids.insert(child->id);
+        if (child->isFolder()) {
+            collectContents(*child, ids);
+        }
+    }
+}
+
+// Add what is in `folder` but not on disk to `ids`.
+void collectMissing(const Project::Node& folder, std::unordered_set<Project::Node::Id>& ids) {
+    std::error_code ec;
+    fs::directory_iterator it(folder.path, ec);
+    if (ec && !fs::is_directory(folder.path, ec)) {
+        collectContents(folder, ids);
+        return;
+    }
+    // Listing the folder is much faster than asking about each file in it.
+    std::unordered_map<wxString, const Project::Node*> unseen;
+    for (const auto* child : folder.getFolder()->children) {
+        unseen.emplace(spellingKey(child->path.filename()), child);
+    }
+    for (const fs::directory_iterator end; it != end && !unseen.empty(); it.increment(ec)) {
+        const auto found = unseen.find(spellingKey(it->path().filename()));
+        if (std::error_code typeError; found != unseen.end() && it->is_directory(typeError) == found->second->isFolder()) {
+            unseen.erase(found);
+        }
+    }
+    // The system may still know the others by another spelling of the name.
+    for (const auto* child : unseen | std::views::values) {
+        const auto status = fs::status(child->path, ec);
+        if (!fs::exists(status) || fs::is_directory(status) != child->isFolder()) {
+            ids.insert(child->id);
+        }
+    }
+    for (const auto* child : folder.getFolder()->children) {
+        if (child->isFolder()) {
+            collectMissing(*child, ids);
+        }
+    }
+}
+
 } // namespace
 
 Project::Project(CompilerConfigCatalog& catalog, ConfigManager& config, wxString name, fs::path rootDir)
@@ -289,6 +332,12 @@ auto Project::countOtherFiles(const Node* node) const -> std::size_t {
         }
     }
     return onDisk - std::min(onDisk, members.size());
+}
+
+auto Project::findMissing() const -> std::unordered_set<Node::Id> {
+    std::unordered_set<Node::Id> ids;
+    collectMissing(*m_root, ids);
+    return ids;
 }
 
 auto Project::moveNode(Node* node, Node* newParent) -> std::expected<void, Error> {
