@@ -56,7 +56,7 @@ enum class SessionScope : std::uint8_t {
     /// persistence.
     Ephemeral,
     /// Per-user runtime UI state only — scroll, caret, folds. Lives in the
-    /// project's `.fbide/session.ini` (safe to delete / gitignore).
+    /// project's session file (safe to delete / gitignore).
     Session,
     /// Project-meaningful, version-controlled state — encoding, EOL, and the
     /// type override. Lives in the `.fbp` so the project builds without the
@@ -290,7 +290,7 @@ public:
     /// project-scope writes encoding / EOL (when not the default, which for the
     /// `.fbp` is `ProjectFile::kDefaultEncoding`) and the type override;
     /// runtime-scope writes scroll / caret / folds. Shared by the `.fbs` session,
-    /// the `.fbide/session.ini`, and the `.fbp`.
+    /// the project's session file, and the `.fbp`.
     void setSessionAttributes(wxConfigBase& cfg, SessionScope scope);
 
     /// Read + apply the `scope` slice of attributes previously written by

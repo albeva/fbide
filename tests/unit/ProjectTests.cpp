@@ -1218,7 +1218,7 @@ TEST_F(ProjectFileTest, SessionFileHasADefault) {
 
 TEST_F(ProjectFileTest, SessionFileMustBeInsideTheProject) {
     // A project from someone else must not make FBIde write elsewhere.
-    for (const wxString path : { "../session.ini", "a/../../session.ini", "/session.ini", ".", "sub/", "demo.fbp", "./demo.fbp" }) {
+    for (const wxString path : { "../session.ini", "a/../../session.ini", "/session.ini", ".", "sub/", "demo.fbp", "./demo.fbp", "a\"b.ini" }) {
         expectError("format=1\nname=demo\nsession=" + path + "\n", Kind::InvalidEntry, "session=" + path);
     }
 #ifdef __WXMSW__

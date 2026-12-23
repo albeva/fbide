@@ -262,10 +262,11 @@ auto WorkspaceManager::newProject() -> Project* {
     }
 
     // Write an empty project file, then open it like any other.
-    const Project draft(
-        m_ctx.getCompilerManager().catalog(), m_ctx.getConfigManager(),
-        toWxString(projectFile.stem()), projectFile.parent_path()
-    );
+    const auto name = toWxString(projectFile.stem());
+    Project draft(m_ctx.getCompilerManager().catalog(), m_ctx.getConfigManager(), name, projectFile.parent_path());
+    // Its own session, as other projects may be in the same folder. A name that
+    // can't be used for that leaves the default.
+    std::ignore = draft.setSessionFile(".fbide/" + name + ".session.ini");
     if (const auto saved = draft.saveTo(projectFile); !saved) {
         wxMessageBox(
             m_ctx.tr("project.error.saveFailed"),

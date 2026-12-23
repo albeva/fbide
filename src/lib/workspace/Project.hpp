@@ -72,8 +72,9 @@ public:
     [[nodiscard]] auto getSessionFile() const -> const wxString& { return m_sessionFile; }
     /// Absolute path of the session file.
     [[nodiscard]] auto getSessionPath() const -> std::filesystem::path;
-    /// Set the session file while loading. False when `file` is not a relative
-    /// path to something inside the project root.
+    /// Set the session file while loading or creating a project. False when `file`
+    /// is not a relative path to something inside the project root, or has
+    /// characters that the `.fbp` can't store.
     [[nodiscard]] auto setSessionFile(const wxString& file) -> bool;
 
     /// Call `listener` after each change to the project itself: its name, or the

@@ -107,6 +107,9 @@ auto Project::getSessionPath() const -> fs::path {
 }
 
 auto Project::setSessionFile(const wxString& file) -> bool {
+    if (file.find_first_of("\\\"\r\n\t") != wxString::npos) {
+        return false; // an INI file escapes these, and other tools don't expect that
+    }
     const auto path = toFsPath(file).lexically_normal();
     if (path.has_root_path() || !path.has_filename() || path == "." || !isUnderRoot(m_root->path / path)) {
         return false;

@@ -4,7 +4,7 @@
 
 Persist a Persistent project's tree to disk so it survives a restart and
 travels between machines via `git clone`. Two sibling files at the project
-root: one **committed** (`.fbp`) and one **per-user** (`.fbide/session.ini`).
+root: one **committed** (`.fbp`) and one **per-user** (the session file).
 
 ## File layout
 
@@ -12,7 +12,7 @@ root: one **committed** (`.fbp`) and one **per-user** (`.fbide/session.ini`).
 project-root/
 ├── snake.fbp                  # committed: project structure
 ├── .fbide/                    # IDE-state directory (users own their .gitignore)
-│   └── session.ini            # auto: per-user UI state
+│   └── snake.session.ini      # auto: per-user UI state
 ├── src/
 ├── docs/
 └── inc/
@@ -35,7 +35,7 @@ Read and written by `ProjectFile`
 format=1
 version=0.6.0
 name=snake game
-session=.fbide/session.ini
+session=.fbide/snake.session.ini
 [folders]
 aZ3kP9q=src
 b7Kt2mX=docs
@@ -64,7 +64,9 @@ empty `docs` folder.
 - `name` — project's display name. Distinct from the root folder's
   display name (which mirrors the on-disk dir basename).
 - `session` — file with the per-user state, relative to the project root and
-  inside it, with `/` as separator. `.fbide/session.ini` when missing or empty.
+  inside it, with `/` as separator. New projects use
+  `.fbide/<name of the .fbp>.session.ini`, so projects in one folder don't share a
+  session. `.fbide/session.ini` when missing or empty.
 
 ### Ids
 
@@ -124,7 +126,7 @@ are loaded before the file is opened, because they decide how it is read:
 A file's **encoding**, **line endings**, and **type override** are stored
 here (not in the session) because they affect how the file builds and must
 be versioned with the project. Per-user runtime UI state — caret, scroll,
-and folds — lives in `.fbide/session.ini` instead. The compiler
+and folds — lives in the session file instead. The compiler
 configuration selection is not persisted for project files.
 
 ### Saving
@@ -184,7 +186,7 @@ An item's on-disk path is **derived**, not stored: the project root, then the
 names of its parent folders, then its own name. All folders are real folders on
 disk.
 
-## `.fbide/session.ini` — per-user runtime state
+## Session file — per-user runtime state
 
 Auto-managed sidecar to the `.fbp`, which says where it is (`session`).
 Loaded when the project is opened. Saved half a second after a tab, the tree or

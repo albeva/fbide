@@ -939,6 +939,28 @@ TEST_F(ProjectTreeTests, NewProjectReplacesTheOpenOneOnceItIsWritten) {
     EXPECT_EQ(documents().getCount(), 0U);
 }
 
+TEST_F(ProjectTreeTests, NewProjectHasItsOwnSession) {
+    auto& workspace = m_ctx->getWorkspaceManager();
+    workspace.openFile(m_root / "main.bas");
+    {
+        const ChooseFile beside(m_root / "my game.fbp");
+        m_project = workspace.newProject();
+    }
+    ASSERT_NE(m_project, nullptr);
+    EXPECT_EQ(m_project->getSessionPath(), m_root / ".fbide" / "my game.session.ini");
+    EXPECT_NE(read("my game.fbp").find("session=.fbide/my game.session.ini\n"), std::string::npos);
+    ASSERT_TRUE(m_project->addExisting(m_root / "src" / "util.bas").has_value());
+    workspace.openFile(m_root / "src" / "util.bas");
+
+    // Each project gets its own tabs back.
+    const DialogAnswer yes(wxID_YES);
+    for (const auto& [project, file] : { std::pair { "demo.fbp", "main.bas" }, { "my game.fbp", "util.bas" } }) {
+        ASSERT_NE(workspace.loadProject(m_root / project), nullptr);
+        ASSERT_EQ(documents().getCount(), 1U) << project;
+        EXPECT_EQ(documents().getActive()->getFilePath().filename(), file);
+    }
+}
+
 TEST_F(ProjectTreeTests, UnfoldedCodeStaysUnfolded) {
     auto& workspace = m_ctx->getWorkspaceManager();
     m_ctx->getConfigManager().config()["editor"]["folderMargin"] = true;
