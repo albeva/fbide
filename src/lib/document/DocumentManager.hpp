@@ -111,6 +111,10 @@ public:
     /// in which case nothing was saved either, or when a save failed.
     auto confirmClose(const std::vector<Document*>& docs) -> bool;
 
+    /// Close `docs` once `confirmClose` agrees. Returns false if it doesn't, with
+    /// every tab still open.
+    auto closeFiles(const std::vector<Document*>& docs) -> bool;
+
     /// Close a document without asking. Its unsaved changes are lost.
     void discardFile(Document& doc);
 
@@ -303,9 +307,6 @@ private:
     /// Save those of `docs` that are modified. Returns false, leaving the rest
     /// unsaved, if a save fails or is cancelled.
     auto saveFiles(const std::vector<Document*>& docs) -> bool;
-
-    /// Close `docs` once `confirmClose` agrees. Returns false if it doesn't.
-    auto closeFiles(const std::vector<Document*>& docs) -> bool;
 
     /// Config-derived default encoding used for freshly opened files.
     [[nodiscard]] auto defaultEncoding() const -> TextEncoding;

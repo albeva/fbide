@@ -561,7 +561,7 @@ auto Project::getSources() const -> std::vector<Document*> {
     std::vector<Document*> result;
     for (const auto& node : m_nodes | std::views::values) {
         if (const auto* file = node->getFile(); file != nullptr && file->doc != nullptr) {
-            if (node->path.extension() == ".bas") {
+            if (toWxString(node->path.extension()).IsSameAs(".bas", false)) {
                 result.push_back(file->doc.get());
             }
         }

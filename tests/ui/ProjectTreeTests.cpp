@@ -547,6 +547,30 @@ TEST_F(ProjectTreeTests, RemovingAFileKeepsTheRestAsItWas) {
     EXPECT_TRUE(fs::exists(m_root / "src" / "util.bas"));
 }
 
+TEST_F(ProjectTreeTests, RemovingAFolderClosesTheTabsOfItsFiles) {
+    write("src/notes.txt", "x"); // not in the project
+    for (const char* name : { "main.bas", "src/net/socket.bas", "src/util.bas", "src/notes.txt" }) {
+        ASSERT_NE(m_ctx->getWorkspaceManager().openFile(m_root / name), nullptr);
+    }
+    const auto tabs = documents().documentsInTabOrder();
+    tabs[2]->getEditor()->SetText("changed");
+    {
+        const DialogAnswer cancelLater(wxID_YES, wxID_CANCEL);
+        choose(item("src"), Action::Remove);
+        EXPECT_EQ(cancelLater.count(), 2);
+        EXPECT_TRUE(cancelLater.text().Contains("util.bas")) << cancelLater.text();
+    }
+    EXPECT_EQ(documents().documentsInTabOrder(), tabs);
+    EXPECT_EQ(outline(), "lib src[net[socket.bas] util.bas] main.bas") << outline();
+
+    const DialogAnswer discard(wxID_YES, wxID_NO);
+    choose(item("src"), Action::Remove);
+    EXPECT_EQ(discard.count(), 2);
+    EXPECT_EQ(documents().documentsInTabOrder(), (std::vector { tabs[0], tabs[3] }));
+    EXPECT_EQ(outline(), "lib main.bas") << outline();
+    EXPECT_EQ(read("src/util.bas"), "print 2\n");
+}
+
 TEST_F(ProjectTreeTests, RenameAndDeleteInTheFileBrowserReachTheProject) {
     auto& workspace = m_ctx->getWorkspaceManager();
     ASSERT_TRUE(workspace.renamePath(m_root / "src", "source"));

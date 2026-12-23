@@ -134,9 +134,9 @@ private:
     /// Ask whether to add the already-existing item named `name`. `msgKey` is
     /// the localisation key for the "... already exists, add it?" message.
     [[nodiscard]] auto confirmAddExisting(const char* msgKey, const wxString& name) const -> bool;
-    /// Close any open documents bound in `node`'s subtree. Returns false if
-    /// the user cancelled a save (caller then aborts the removal).
-    [[nodiscard]] auto closeBoundDocuments(Node* node) -> bool;
+    /// Close the tabs of the files in `node`'s subtree. Returns false, with every
+    /// tab still open, if the user cancelled (caller then aborts the removal).
+    [[nodiscard]] auto closeTabs(const Node* node) -> bool;
     void showProjectError(const char* key, const wxString& name = {}) const;
 
     // Inline editing -------------------------------------------------------

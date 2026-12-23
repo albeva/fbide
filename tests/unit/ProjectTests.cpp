@@ -762,11 +762,13 @@ TEST_F(ProjectTest, GetDocumentsReflectsFileNodes) {
 
 TEST_F(ProjectTest, GetSourcesFiltersByExtension) {
     auto project = makePersistent();
-    project.addFile(project.getRoot(), "a.bas");
-    project.addFile(project.getRoot(), "notes.txt");
+    const auto* lower = project.addFile(nullptr, "a.bas").value();
+    const auto* upper = project.addFile(nullptr, "B.BAS").value();
+    for (const auto* name : { "notes.txt", "util.bi", "bas" }) {
+        ASSERT_TRUE(project.addFile(nullptr, name).has_value());
+    }
     const auto sources = project.getSources();
-    ASSERT_EQ(sources.size(), 1U);
-    EXPECT_EQ(sources.front()->getFilePath().filename(), "a.bas");
+    EXPECT_EQ((std::set<Document*> { sources.begin(), sources.end() }), (std::set { lower->document(), upper->document() }));
 }
 
 TEST_F(ProjectTest, AdoptDocumentReplacesTheNodesDocument) {

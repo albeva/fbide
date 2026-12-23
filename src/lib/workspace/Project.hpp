@@ -286,7 +286,7 @@ public:
     /// Every document in the tree (one per file node).
     [[nodiscard]] auto getDocuments() const -> std::vector<Document*> override;
 
-    /// The `.bas` documents in the tree.
+    /// The `.bas` documents in the tree, in whatever case that is written.
     [[nodiscard]] auto getSources() const -> std::vector<Document*> override;
 
     // Build configuration — stub (TBD).

@@ -515,7 +515,7 @@ void ProjectTreeView::removeNode(Node* node) {
         return;
     }
     // Close any open tabs in the subtree first so the model invariant holds.
-    if (closeBoundDocuments(node)) {
+    if (closeTabs(node)) {
         m_project.removeNode(node);
     }
 }
@@ -531,19 +531,17 @@ auto ProjectTreeView::deletionNote(const Node* node) const -> wxString {
     return note;
 }
 
-auto ProjectTreeView::closeBoundDocuments(Node* node) -> bool {
-    if (const auto* file = node->getFile()) {
-        if (file->doc != nullptr) {
-            return m_ctx.getDocumentManager().closeFile(*file->doc);
+auto ProjectTreeView::closeTabs(const Node* node) -> bool {
+    auto& docManager = m_ctx.getDocumentManager();
+    auto docs = docManager.documentsInTabOrder();
+    std::erase_if(docs, [node](const Document* doc) {
+        const auto* ancestor = doc->getNode();
+        while (ancestor != nullptr && ancestor != node) {
+            ancestor = ancestor->parent;
         }
-        return true;
-    }
-    for (auto* child : node->getFolder()->children) {
-        if (!closeBoundDocuments(child)) {
-            return false;
-        }
-    }
-    return true;
+        return ancestor == nullptr;
+    });
+    return docManager.closeFiles(docs);
 }
 
 // --- inline editing --------------------------------------------------------
