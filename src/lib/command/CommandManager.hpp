@@ -113,10 +113,11 @@ private:
     void onNewWindow(wxCommandEvent& event);
     /// `Quit` — close the main frame.
     void onQuit(wxCommandEvent& event);
-    /// `Session → Load` — show the session-load dialog.
-    void onSessionLoad(wxCommandEvent& event);
-    /// `Session → Save` — show the session-save dialog.
-    void onSessionSave(wxCommandEvent& event);
+    /// `New Session` — create a new active session from the open documents.
+    void onSessionNew(wxCommandEvent& event);
+    void onSessionSaveAs(wxCommandEvent& event);
+    /// `Close Session` — snapshot, close, and deactivate the active session.
+    void onSessionClose(wxCommandEvent& event);
     /// Recent-files menu handler — opens the selected slot.
     void onFileHistory(wxCommandEvent& event);
 
@@ -156,6 +157,9 @@ private:
     void onSettings(wxCommandEvent& event);
     /// `Format` — open the Format dialog for the active document.
     void onFormat(wxCommandEvent& event);
+    /// `Reformat` — reformat the active document (or its selection) in place,
+    /// using the saved format options, without opening the dialog.
+    void onReformat(wxCommandEvent& event);
     /// `Show Subs` (F2) — reveal the Sub/Function browser.
     void onSubs(wxCommandEvent& event);
     /// `Minimap` — toggle the per-document minimap on every open document.

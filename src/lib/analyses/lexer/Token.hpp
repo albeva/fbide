@@ -72,6 +72,7 @@ enum class KeywordKind {
     Select,
     Asm,
     Namespace,
+    Extern,
     // Block closers
     End,
     Loop,
@@ -99,6 +100,16 @@ enum class KeywordKind {
     Private,
     Public,
     Protected,
+    // Procedure qualifiers — `Const` / `Static` / `Virtual` preceding a Sub /
+    // Function / ... (`Private Const Function Foo.Bar`, `Static Sub Main`).
+    // Transparent to block dispatch like the access modifiers (see
+    // `isTransparentPrefix`). On their own (`Const X = 1`, `Static x As
+    // Integer`) the next word is not a structural keyword, so the line stays a
+    // plain statement. `Abstract` is deliberately absent: abstract methods have
+    // no body, so `Abstract Function` must never open a block.
+    Const,
+    Static,
+    Virtual,
     // Early-exit statements (prevent following block keyword from opening a scope)
     Exit,
     Continue,
@@ -117,6 +128,7 @@ enum class KeywordKind {
     PpElseIfNDef,
     // Preprocessor non-block
     PpInclude,
+    PpDefine,
     PpOther,
     // A keyword not structurally significant
     Other,
@@ -129,6 +141,20 @@ constexpr auto isAccessModifier(const KeywordKind kind) noexcept -> bool {
     return kind == KeywordKind::Private
         || kind == KeywordKind::Public
         || kind == KeywordKind::Protected;
+}
+
+/// True when `kind` is a procedure qualifier (`Const` / `Static` / `Virtual`).
+constexpr auto isProcedureQualifier(const KeywordKind kind) noexcept -> bool {
+    return kind == KeywordKind::Const
+        || kind == KeywordKind::Static
+        || kind == KeywordKind::Virtual;
+}
+
+/// True when `kind` is a transparent statement prefix — an access modifier or
+/// a procedure qualifier. Structural dispatch skips these so the following
+/// keyword decides (`Private Const Function Foo` opens a function block).
+constexpr auto isTransparentPrefix(const KeywordKind kind) noexcept -> bool {
+    return isAccessModifier(kind) || isProcedureQualifier(kind);
 }
 
 /// Classification of symbol operators for formatting.
@@ -155,6 +181,9 @@ enum class OperatorKind : std::uint8_t {
     Ellipsis3,    // ...
     Arrow,        // ->
     Question,     // ?
+    Hash,         // # (file-number sigil / macro stringize)
+    TokenPaste,   // ## (preprocessor argument concatenation)
+    TypeSuffix,   // % & ! # $ directly after a name (x%, y&, s$)
 
     // Assignment
     Assign, // =
@@ -172,8 +201,7 @@ enum class OperatorKind : std::uint8_t {
 
     /// Catch-all for operators the formatter does not branch on
     /// (`<`, `<=`, `<<`, `<<=`, `==`, `<>`, `>>`, `>>=`, `^`, `\`, `&`,
-    /// compound assignments, type suffixes, etc.). Token text carries the
-    /// literal.
+    /// compound assignments, etc.). Token text carries the literal.
     Other,
 };
 
@@ -199,6 +227,10 @@ struct Token final {
     /// the emitted tokens and increments on Newline. Default 0 for callers
     /// that construct tokens by hand (tests).
     int line = 0;
+    /// 0-based byte offset of the token's start in the original source.
+    /// Equals the Scintilla document position (UTF-8). Stamped by
+    /// `StyleLexer::tokenise`; default 0 for hand-built tokens (tests).
+    int pos = 0;
 };
 
 } // namespace fbide::lexer

@@ -155,3 +155,42 @@ TEST_F(ThemeTests, SaveMigratesFbtToIni) {
     wxRemoveFile(dstFbt);
     wxRemoveFile(migrated.GetFullPath());
 }
+
+// #139 — themes without a [caretLine] section (every existing custom theme)
+// get a derived current-line background: a faint tint of the default
+// background toward the foreground, never the background itself.
+TEST_F(ThemeTests, CaretLineSeededWhenMissing) {
+    const auto expectSeeded = [](const Theme& theme) {
+        const auto& bg = theme.get(ThemeCategory::Default).colors.background;
+        const auto& caret = theme.getCaretLine().background;
+        ASSERT_TRUE(caret.IsOk());
+        EXPECT_NE(caret, bg);
+        // Faint: each channel within ~7% of the full fg/bg contrast range.
+        EXPECT_LE(std::abs(caret.Red() - bg.Red()), 20);
+        EXPECT_LE(std::abs(caret.Green() - bg.Green()), 20);
+        EXPECT_LE(std::abs(caret.Blue() - bg.Blue()), 20);
+    };
+
+    Theme defaults;
+    defaults.loadDefaults();
+    expectSeeded(defaults);
+
+    Theme legacy;
+    legacy.loadV4(testDataPath + "obsidian.fbt");
+    expectSeeded(legacy);
+}
+
+TEST_F(ThemeTests, CaretLineRoundTrips) {
+    const wxString tmpFile = wxFileName::CreateTempFileName("fbide_theme") + ".ini";
+
+    Theme theme;
+    theme.loadV4(testDataPath + "classic.fbt");
+    theme.setCaretLine({ .foreground = wxNullColour, .background = wxColour(1, 2, 3) });
+    theme.save(tmpFile);
+
+    Theme reloaded;
+    reloaded.load(tmpFile);
+    EXPECT_EQ(reloaded.getCaretLine().background, wxColour(1, 2, 3));
+
+    wxRemoveFile(tmpFile);
+}

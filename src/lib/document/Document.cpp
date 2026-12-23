@@ -92,7 +92,7 @@ void Document::setFilePath(const std::filesystem::path& path) {
     // Only re-derive type from the new path when the user hasn't
     // explicitly overridden it — Save As shouldn't stomp a manual choice.
     if (!m_typeOverridden) {
-        const auto newType = documentTypeFromPath(path);
+        const auto newType = m_config.documentTypeForPath(path);
         if (newType != m_type) {
             m_type = newType;
             if (m_editor != nullptr) {
@@ -246,6 +246,18 @@ void Document::showExternalBar(const ExternalChange kind) {
 void Document::hideExternalBar() {
     if (auto* panel = dynamic_cast<EditorPanel*>(m_view.get())) {
         panel->hideExternalBar();
+    }
+}
+
+void Document::showSaveError(const wxString& message) {
+    if (auto* panel = dynamic_cast<EditorPanel*>(m_view.get())) {
+        panel->showSaveError(message);
+    }
+}
+
+void Document::dismissSaveError() {
+    if (auto* panel = dynamic_cast<EditorPanel*>(m_view.get())) {
+        panel->dismissSaveError();
     }
 }
 

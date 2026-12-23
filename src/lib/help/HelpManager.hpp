@@ -12,12 +12,16 @@
 
 namespace fbide {
 class Context;
+#ifdef __WXMSW__
+class HtmlHelpSession;
+#endif
 
 /**
  * Help dispatcher: opens the FreeBASIC manual via CHM on Windows or
  * the web wiki on other platforms.
  *
- * **Owns:** the lazy `wxCHMHelpController` (Windows only).
+ * **Owns:** the lazy `wxCHMHelpController` and the `HtmlHelpSession` that
+ * runs HTML Help in single-threaded mode (Windows only).
  * **Owned by:** `Context`.
  * **Threading:** UI thread only.
  */
@@ -27,6 +31,7 @@ public:
 
     /// Construct without loading any help file.
     explicit HelpManager(Context& ctx);
+    ~HelpManager();
 
     /// Open help for keyword at cursor. Tries CHM on Windows, falls back to wiki.
     void open();
@@ -44,6 +49,9 @@ private:
     /// Open CHM help file. Returns false if CHM is unavailable.
     auto openChm(const wxString& query) -> bool;
 
+    /// Declared before `m_help` so the controller is destroyed first and the
+    /// session can still close the help windows and uninitialize HTML Help.
+    std::unique_ptr<HtmlHelpSession> m_session;  ///< Lazy single-threaded HTML Help session.
     std::unique_ptr<wxCHMHelpController> m_help; ///< Lazy CHM controller (Windows only).
 #endif
 

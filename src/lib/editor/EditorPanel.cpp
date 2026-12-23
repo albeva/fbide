@@ -112,6 +112,14 @@ void EditorPanel::hideExternalBar() {
     m_infoBar->dismiss();
 }
 
+void EditorPanel::showSaveError(const wxString& message) {
+    m_infoBar->showError(message);
+}
+
+void EditorPanel::dismissSaveError() {
+    m_infoBar->dismissError();
+}
+
 void EditorPanel::createMinimap() {
     if (m_minimap != nullptr) {
         return;

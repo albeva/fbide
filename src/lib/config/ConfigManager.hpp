@@ -10,6 +10,7 @@
 #include "Theme.hpp"
 #include "Value.hpp"
 #include "Version.hpp"
+#include "document/DocumentType.hpp"
 
 namespace fbide {
 
@@ -118,6 +119,9 @@ public:
     /// expressed as a command-line prefix (currently macOS).
     [[nodiscard]] auto getTerminalLauncher() -> wxString;
 
+    /// Get active locale name. E.g. "en" or "et"
+    [[nodiscard]] auto getLocale() -> wxString;
+
     /// Platform default for `compiler.terminal` — used when the config
     /// key is missing or empty.
     [[nodiscard]] static auto getDefaultTerminalLauncher() -> wxString;
@@ -225,6 +229,22 @@ public:
     /// Raw glob fragment for a `[filePatterns]` key (e.g. `*.bas;*.bi`); "" if
     /// absent. Unlike `filePattern`, this is the bare glob, not a dialog filter.
     [[nodiscard]] auto fileGlob(const wxString& key) -> wxString;
+
+    /// True when `filename` matches a file type fbide opens itself — any
+    /// `kEditorFileTypeKeys` glob, the `.fbs` session glob, or the hidden
+    /// `plaintext` glob (extensionless README/LICENSE/… kept out of dialogs).
+    /// Matches the bare name against the lowercased globs, so it is
+    /// case-insensitive on every platform. Drives "open in fbide vs. hand to the
+    /// OS" in the file browser.
+    [[nodiscard]] auto isEditorFile(const wxString& filename) -> bool;
+
+    /// Derive a document type from `path`'s name by matching it against the
+    /// `[filePatterns]` globs. Every pattern key is considered except the
+    /// non-editor keys (`fbide` umbrella filter, `compiler` executables,
+    /// `session`, `help`); the first key whose glob matches and that maps to a
+    /// `DocumentType` wins. Falls back to `DocumentType::Text`. This is the
+    /// config-driven replacement for the old hard-coded extension table.
+    [[nodiscard]] auto documentTypeForPath(const std::filesystem::path& path) -> DocumentType;
 
     // -----------------------------------------------------------------------
     // Theme (owned directly, not part of Value tree)

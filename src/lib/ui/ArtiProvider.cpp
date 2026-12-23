@@ -41,7 +41,8 @@ ArtiProvider::ArtiProvider()
     { SymbolKind::Union, XPM::sym_union_xpm },
     { SymbolKind::Enum, XPM::sym_enum_xpm },
     { SymbolKind::Macro, XPM::sym_macro_xpm },
-    { SymbolKind::Include, XPM::sym_include_xpm }
+    { SymbolKind::Include, XPM::sym_include_xpm },
+    { SymbolKind::TypeAlias, XPM::sym_alias_xpm }
 }
 , m_projectIcons { { ProjectIcon::Root, XPM::project_root_xpm }, { ProjectIcon::Folder, XPM::project_folder_xpm }, { ProjectIcon::File, XPM::project_file_xpm } } {}
 

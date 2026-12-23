@@ -4,13 +4,18 @@ target_sources(fbide_lib
     PRIVATE
     about/AboutDialog.cpp
     analyses/intellisense/IntellisenseService.cpp
+    analyses/intellisense/SourceGraph.cpp
     analyses/lexer/KeywordTables.cpp
     analyses/lexer/MemoryDocument.cpp
     analyses/lexer/StyleLexer.cpp
     analyses/lexer/StyledSource.cpp
     analyses/lexer/VerbatimAnnotator.cpp
+    analyses/parser/TreeBuilder.cpp
+    analyses/parser/TreeParser.cpp
+    analyses/symbols/PpConditional.cpp
     analyses/symbols/SymbolTable.cpp
     app/App.cpp
+    app/Appearance.cpp
     app/Context.cpp
     app/FileAssociations.cpp
     app/FileAssociationsLinux.cpp
@@ -20,6 +25,7 @@ target_sources(fbide_lib
     compiler/AsyncProcess.cpp
     compiler/BuildTask.cpp
     compiler/CompileCommand.cpp
+    compiler/FbcDefines.cpp
     compiler/CompilerConfigCatalog.cpp
     compiler/CompilerManager.cpp
     compiler/FbcAutoDetect.cpp
@@ -49,14 +55,18 @@ target_sources(fbide_lib
     editor/EditorSearchService.cpp
     editor/LineHistory.cpp
     editor/lexilla/FBSciLexer.cpp
+    format/FormatCheck.cpp
+    format/FormatCommand.cpp
+    format/FormatIO.cpp
     format/FormatDialog.cpp
+    format/FormatSettings.cpp
+    format/QuickFormat.cpp
     format/renderers/HtmlRenderer.cpp
     format/renderers/PlainTextRenderer.cpp
     format/renderers/Renderer.cpp
     format/transformers/case/CaseTransform.cpp
     format/transformers/reformat/ReFormatter.cpp
     format/transformers/reformat/Renderer.cpp
-    format/transformers/reformat/TreeBuilder.cpp
     help/HelpManager.cpp
     markdown/CodeFence.cpp
     markdown/CodeHighlighter.cpp
@@ -72,6 +82,7 @@ target_sources(fbide_lib
     settings/panels/KeywordsPage.cpp
     settings/panels/ThemePage.cpp
     sidebar/FileBrowser.cpp
+    sidebar/FocusableDirCtrl.cpp
     sidebar/ProjectTreeView.cpp
     sidebar/SideBarManager.cpp
     sidebar/SymbolBrowser.cpp
@@ -90,6 +101,7 @@ target_sources(fbide_lib
     ui/utilities/FileDropTarget.cpp
     ui/utilities/SystemShell.cpp
     update/UpdateManager.cpp
+    utils/ConsoleOutput.cpp
     utils/Identifier.cpp
     utils/PlatformTrash.cpp
     workspace/EphemeralProject.cpp
@@ -103,14 +115,20 @@ target_sources(fbide_lib
     PUBLIC FILE_SET HEADERS FILES
     about/AboutDialog.hpp
     analyses/intellisense/IntellisenseService.hpp
+    analyses/intellisense/SourceGraph.hpp
     analyses/lexer/KeywordTables.hpp
     analyses/lexer/MemoryDocument.hpp
     analyses/lexer/StyleLexer.hpp
     analyses/lexer/StyledSource.hpp
     analyses/lexer/Token.hpp
     analyses/lexer/VerbatimAnnotator.hpp
+    analyses/parser/ProgramTree.hpp
+    analyses/parser/TreeBuilder.hpp
+    analyses/parser/TreeParser.hpp
+    analyses/symbols/PpConditional.hpp
     analyses/symbols/SymbolTable.hpp
     app/App.hpp
+    app/Appearance.hpp
     app/Context.hpp
     app/InstanceHandler.hpp
     command/CommandEntry.hpp
@@ -119,6 +137,7 @@ target_sources(fbide_lib
     compiler/AsyncProcess.hpp
     compiler/BuildTask.hpp
     compiler/CompileCommand.hpp
+    compiler/FbcDefines.hpp
     compiler/CompilerConfigCatalog.hpp
     compiler/CompilerManager.hpp
     compiler/FbcAutoDetect.hpp
@@ -150,16 +169,20 @@ target_sources(fbide_lib
     editor/LineHistory.hpp
     editor/lexilla/CharCategory.hpp
     editor/lexilla/FBSciLexer.hpp
+    format/FormatCheck.hpp
+    format/FormatCommand.hpp
+    format/FormatIO.hpp
     format/FormatDialog.hpp
+    format/FormatSettings.hpp
+    format/QuickFormat.hpp
     format/renderers/HtmlRenderer.hpp
     format/renderers/PlainTextRenderer.hpp
     format/renderers/Renderer.hpp
     format/transformers/Transform.hpp
     format/transformers/case/CaseTransform.hpp
-    format/transformers/reformat/FormatTree.hpp
+    format/transformers/reformat/FormatOptions.hpp
     format/transformers/reformat/ReFormatter.hpp
     format/transformers/reformat/Renderer.hpp
-    format/transformers/reformat/TreeBuilder.hpp
     help/HelpManager.hpp
     markdown/CodeFence.hpp
     markdown/CodeHighlighter.hpp
@@ -176,6 +199,8 @@ target_sources(fbide_lib
     settings/panels/SettingsCategory.hpp
     settings/panels/ThemePage.hpp
     sidebar/FileBrowser.hpp
+    sidebar/FocusableDirCtrl.hpp
+    sidebar/MacFileIcons.hpp
     sidebar/ProjectTreeView.hpp
     sidebar/SideBarManager.hpp
     sidebar/SymbolBrowser.hpp
@@ -196,6 +221,7 @@ target_sources(fbide_lib
     ui/utilities/FileDropTarget.hpp
     ui/utilities/SystemShell.hpp
     update/UpdateManager.hpp
+    utils/ConsoleOutput.hpp
     workspace/EphemeralProject.hpp
     workspace/Project.hpp
     workspace/ProjectBase.hpp
@@ -220,6 +246,18 @@ target_link_libraries(fbide_lib
     PUBLIC Boost::uuid
 )
 linkWxWidgets(fbide_lib)
+
+# macOS: native file-browser icons (NSWorkspace). Obj-C++ source, compiled
+# without the C++ PCH and with ARC; needs the UniformTypeIdentifiers framework
+# (AppKit comes via wxWidgets, but list it for clarity).
+if (APPLE)
+    target_sources(fbide_lib PRIVATE sidebar/MacFileIcons.mm)
+    set_source_files_properties(sidebar/MacFileIcons.mm PROPERTIES
+        SKIP_PRECOMPILE_HEADERS ON
+        COMPILE_OPTIONS "-fobjc-arc"
+    )
+    target_link_libraries(fbide_lib PUBLIC "-framework AppKit" "-framework UniformTypeIdentifiers")
+endif ()
 
 # nlohmann/json — header-only; added as a SYSTEM include so its headers are
 # exempt from the project's -Werror / /WX warning level.

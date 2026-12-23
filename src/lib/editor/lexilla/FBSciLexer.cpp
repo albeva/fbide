@@ -361,16 +361,20 @@ void FBSciLexer::lexDefault() noexcept {
             }
         } else {
             m_sc->SetState(+Operator);
-            m_fieldAccess = true;
+            // Not field access when an operator follows: `.(` etc. is not member
+            // access (issue #112). Anything non-operator (identifier, whitespace,
+            // `_`) still arms it, so continuation/comment tracking via
+            // canAccessMember is unchanged.
+            m_fieldAccess = !isOperator(m_sc->chNext);
             return; // short circuit!
         }
     }
     // ->
     else if (m_sc->ch == '-' && m_sc->chNext == '>') {
         m_sc->SetState(+Operator);
-        m_sc->Forward();
-        m_fieldAccess = true;
-        return; // short circuit!
+        m_sc->Forward();                           // consume '>'; chNext is now the char after "->"
+        m_fieldAccess = !isOperator(m_sc->chNext); // see the `.` case (issue #112)
+        return;                                    // short circuit!
     }
     // Numbers
     else if (isDigit(m_sc->ch)) {
@@ -602,9 +606,20 @@ void FBSciLexer::lexStringOpen() noexcept {
     }
 }
 
+auto FBSciLexer::currentIsKeyword() noexcept -> bool {
+    m_sc->GetCurrentLowered(m_identBuffer.data(), m_identBuffer.size());
+    const bool asmContext = m_asmState != AsmState::None;
+    const KeywordTable::KeywordMap& map = asmContext ? KeywordTable::kAssembly : KeywordTable::kFreeBasic;
+    return map.contains(std::string_view { m_identBuffer.data() });
+}
+
 void FBSciLexer::lexIdentifier() noexcept {
     if (!isIdentifier(m_sc->ch)) {
-        if (m_sc->ch == ':' && m_isFirst) {
+        // `name:` at the start of a line is a goto label. A label can never be
+        // a keyword, so `Public:` / `Private:` / `Protected:` — the visibility
+        // labels of a Type body — keep keyword styling and let `:` style as an
+        // operator.
+        if (m_sc->ch == ':' && m_isFirst && !currentIsKeyword()) {
             m_sc->Forward();
             m_sc->ChangeState(+ThemeCategory::Label);
         } else if (m_fieldAccess) {
@@ -683,7 +698,13 @@ void FBSciLexer::lexOperator() noexcept {
     const auto lcn = fastUnsafeLowerCase(m_sc->chNext);
     const bool startsNumber = (m_sc->ch == '&' && (lcn == 'h' || lcn == 'o' || lcn == 'b'))
                            || (m_sc->ch == '.' && isDigit(m_sc->chNext));
-    if (!isOperator(m_sc->ch) || startsNumber) {
+    // `!` / `$` immediately before a quote are string-literal prefixes
+    // (!"escaped", $"non-escaped"), not operators. Without breaking the run the
+    // sigil merges into the preceding operator (e.g. `(!"x"`) and is later split
+    // off the string (`( ! "x"`) by the formatter (issue #128). Like the number
+    // case there is always a lookahead char, so the re-dispatch below is safe.
+    const bool startsString = (m_sc->ch == '!' || m_sc->ch == '$') && m_sc->chNext == '"';
+    if (!isOperator(m_sc->ch) || startsNumber || startsString) {
         if (m_inPpBody) {
             m_sc->ChangeState(+ThemeCategory::OperatorPP);
         }
@@ -702,10 +723,14 @@ void FBSciLexer::lexPreprocessor() noexcept {
         return;
     }
 
-    // continuation `_`
+    // continuation `_` — but not a `##_##` token-paste operand, where the
+    // underscore is a literal identifier character being concatenated
+    // (`A##_##B` → `A_B`), not a line continuation (issue #115).
     if (m_sc->ch == '_'
         && not isIdentifier(m_sc->chPrev)
-        && not isIdentifier(m_sc->chNext)) {
+        && not isIdentifier(m_sc->chNext)
+        && not(m_sc->chPrev == '#' && m_sc->GetRelative(-2) == '#'
+               && m_sc->chNext == '#' && m_sc->GetRelative(2) == '#')) {
         m_lineState.continuePP = true;
         m_sc->SetState(+Comment);
         return;
@@ -858,6 +883,20 @@ void FBSciLexer::lexPreprocessor() noexcept {
         return;
     }
 
+    // `.` / `..` / `...` — member access and ellipsis. `.` has no character
+    // class, so without this it would stay Preprocessor-styled and read as
+    // body whitespace downstream (issue #136).
+    if (m_sc->ch == '.') {
+        m_sc->SetState(+Operator);
+        if (m_sc->chNext == '.') {
+            m_sc->Forward();
+            if (m_sc->chNext == '.') {
+                m_sc->Forward();
+            }
+        }
+        return;
+    }
+
     // operator / punctuation
     if (isOperator(m_sc->ch)) {
         m_sc->SetState(+Operator);
@@ -899,6 +938,40 @@ auto lineIndent(Lexilla::LexAccessor& styler, const Sci_Position line) -> int {
         }
     }
     return -1; // ran to end of document with no content
+}
+
+// True when the first word of `line` is the `Case` keyword (any letter case).
+// Comment-covered lines never get here (handled before plain folding), and a
+// `'` / `Rem` comment can't start with the word `case`, so text alone decides.
+auto lineStartsWithCase(Lexilla::LexAccessor& styler, const Sci_Position line) -> bool {
+    Sci_Position pos = styler.LineStart(line);
+    const Sci_Position end = styler.LineStart(line + 1);
+    while (pos < end && (styler.SafeGetCharAt(pos) == ' ' || styler.SafeGetCharAt(pos) == '\t')) {
+        pos++;
+    }
+    static constexpr std::string_view kCase = "case";
+    for (const char expected : kCase) {
+        if (pos >= end || std::tolower(static_cast<unsigned char>(styler.SafeGetCharAt(pos))) != expected) {
+            return false;
+        }
+        pos++;
+    }
+    const auto next = static_cast<unsigned char>(styler.SafeGetCharAt(pos));
+    return std::isalnum(next) == 0 && next != '_';
+}
+
+// Indentation used for fold levels. `Case` lines count one column deeper than
+// they are written: formatted code keeps `Case` at its `Select`'s indent, so
+// without this the `Select` line never becomes a fold header and the block
+// can't be folded as a whole — only its individual cases. The extra column
+// makes `Select` a header over its cases, each `Case` still a header over its
+// deeper body, and `End Select` (at the `Select` indent) closes the fold.
+auto foldIndent(Lexilla::LexAccessor& styler, const Sci_Position line) -> int {
+    const int indent = lineIndent(styler, line);
+    if (indent < 0 || !lineStartsWithCase(styler, line)) {
+        return indent;
+    }
+    return std::min(indent + 1, kMaxFoldIndent);
 }
 
 // `/'` nesting depth at the end of `line`, read back from the per-line state
@@ -1077,7 +1150,7 @@ void SCI_METHOD FBSciLexer::Fold(
         }
 
         // --- Plain indentation folding -------------------------------------
-        const int indent = lineIndent(styler, line);
+        const int indent = foldIndent(styler, line);
         if (indent < 0) {
             // Mark the start of a blank run if we aren't already in one.
             // Level resolution is deferred to the next code line via

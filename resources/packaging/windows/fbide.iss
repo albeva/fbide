@@ -131,7 +131,12 @@ Source: "{#FBIDE_STAGE_DIR}\ide\*"; DestDir: "{app}\ide"; Flags: ignoreversion r
 ; installer builds (unlike the portable zip) so the bundle mirrors to the user
 ; data dir on launch.
 #ifdef FBIDE_FBC_DIR
-Source: "{#FBIDE_FBC_DIR}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: WantFbc
+Source: "{#FBIDE_FBC_DIR}\*"; DestDir: "{app}"; Excludes: "FB-manual-*.chm"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: WantFbc
+; The bundled FreeBASIC manual (CHM) installs regardless of the compiler
+; choice — F1 help should work even when the user skips installing fbc. Kept
+; out of the compiler glob above (Excludes) so it isn't copied twice when the
+; compiler *is* installed.
+Source: "{#FBIDE_FBC_DIR}\FB-manual-*.chm"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 ; FreeBASIC licence text shown on its own wizard page. dontcopy = bundled with
 ; Setup and extracted to {tmp} for display, never installed.
 Source: "{#FBIDE_SRC_ROOT}\resources\packaging\windows\freebasic-license.txt"; Flags: dontcopy
@@ -143,6 +148,11 @@ Name: "{group}\{cm:UninstallProgram,FBIde}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\FBIde"; Filename: "{app}\fbide.exe"; Check: WantDesktop
 
 [Registry]
+; Marker telling the installed build that the installer owns the file
+; associations (registered below). FileAssociations.cpp checks this and skips
+; runtime self-registration, so a type the user opted out of in the wizard is
+; never re-asserted on launch. Written regardless of the association choices.
+Root: HKA; Subkey: "Software\FBIde"; ValueType: dword; ValueName: "Installed"; ValueData: 1; Flags: uninsdeletekey
 ; Per-type ProgIDs matching the runtime registration (FileAssociations.cpp).
 ; The icons are the document icons embedded in fbide.exe (app.rc): index 1 = bas,
 ; 2 = bi, 3 = fbs (0 is the app icon).
@@ -273,10 +283,39 @@ begin
   end;
 end;
 
+#ifdef FBIDE_FBC_DIR
+// Strip the Mark-of-the-Web (the Zone.Identifier alternate data stream) from
+// the bundled CHM manual(s) so Windows doesn't block help topics. Files an
+// installer writes normally carry no MOTW, so this is belt-and-suspenders;
+// DeleteFile on a "<file>:<stream>" path removes just the stream and no-ops
+// when it isn't there.
+procedure StripChmMotw;
+var
+  AppDir: string;
+  FindRec: TFindRec;
+begin
+  AppDir := ExpandConstant('{app}');
+  if FindFirst(AppDir + '\FB-manual-*.chm', FindRec) then
+  try
+    repeat
+      DeleteFile(AppDir + '\' + FindRec.Name + ':Zone.Identifier');
+    until not FindNext(FindRec);
+  finally
+    FindClose(FindRec);
+  end;
+end;
+#endif
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if (CurStep = ssPostInstall) and WantAddPath then
     EnvAddPath(ExpandConstant('{app}'));
+#ifdef FBIDE_FBC_DIR
+  // The manual is always installed (independent of the compiler choice), so
+  // strip its MOTW unconditionally. No-op when no CHM is present.
+  if CurStep = ssPostInstall then
+    StripChmMotw;
+#endif
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

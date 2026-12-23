@@ -15,6 +15,7 @@ class ConfigManager;
 class Document;
 class DocumentTypeChangedEvent;
 class Editor;
+class SymbolTable;
 
 /// Fired by `Document::setType` after the type transition is committed
 /// and the view (if any) has been updated. The event carries the
@@ -246,11 +247,36 @@ public:
     /// Hide the external-change info bar. No-op when the document is view-less.
     void hideExternalBar();
 
+    /// Show a save-failure message in this page's notification bar.
+    void showSaveError(const wxString& message);
+    /// Clear the save-failure bar (e.g. after a later successful save). No-op
+    /// unless an error is currently shown.
+    void dismissSaveError();
+
     /// Resolve any pending external-change notification: re-baseline to the
     /// current on-disk state (so it won't immediately re-trigger) and hide the
     /// bar. Called when the user edits or saves — they've implicitly chosen to
     /// keep working on their version. No-op when nothing is pending.
     void dismissExternalNotification();
+
+    /// This document's own symbol table, produced by IntellisenseService.
+    /// May be null until the first parse completes, or while the document has
+    /// no open editor.
+    [[nodiscard]] auto getSymbolTable() const
+        -> std::shared_ptr<const SymbolTable> { return m_symbolTable; }
+
+    /// Symbol tables of this document's transitive `#include` closure (flattened),
+    /// combined with the own table for cross-file completion / go-to-definition.
+    [[nodiscard]] auto getImportedTables() const
+        -> const std::vector<std::shared_ptr<const SymbolTable>>& { return m_importedTables; }
+
+    /// Set the latest own table + include closure. Called by DocumentManager
+    /// from the IntellisenseService result handler on the UI thread.
+    void setSymbols(std::shared_ptr<const SymbolTable> own,
+        std::vector<std::shared_ptr<const SymbolTable>> imported) {
+        m_symbolTable = std::move(own);
+        m_importedTables = std::move(imported);
+    }
 
     /// Update document controls settings. Forwards to the view when
     /// the view is an `EditorPanel`; no-op for other view kinds.
@@ -284,23 +310,25 @@ public:
     void bindToProject(ProjectBase* project, Project::Node* node = nullptr);
 
 private:
-    ConfigManager& m_config;                   ///< Source of encoding/EOL defaults and the locale table.
-    Source m_source;                           ///< Path (unbound) or node ID (project-bound); see `Source`.
-    ProjectBase* m_project = nullptr;          ///< Owning project; non-null iff `m_source` holds `ProjectBase::Node*`.
-    DocumentType m_type;                       ///< Document type — drives lexer + theme dispatch.
-    bool m_typeOverridden = false;             ///< True when the user explicitly picked the type.
-    Unowned<wxWindow> m_view;                  ///< Generic view back-link — wx-parented to the notebook.
-    Unowned<Editor> m_editor;                  ///< Typed editor pointer when the view hosts one; null otherwise.
-    std::filesystem::file_time_type m_modTime; ///< Last on-disk mtime — backs `checkExternalChange`.
-    std::uintmax_t m_size = 0;                  ///< Last on-disk size — paired with mtime for change detection.
-    TextEncoding m_encoding;                   ///< Bytes-to-text codec used on save.
-    EolMode m_eolMode;                         ///< Line-ending convention applied on save.
+    ConfigManager& m_config;                                 ///< Source of encoding/EOL defaults and the locale table.
+    Source m_source;                                         ///< Path (unbound) or node ID (project-bound); see `Source`.
+    ProjectBase* m_project = nullptr;                        ///< Owning project; non-null iff `m_source` holds `ProjectBase::Node*`.
+    DocumentType m_type;                                     ///< Document type — drives lexer + theme dispatch.
+    bool m_typeOverridden = false;                           ///< True when the user explicitly picked the type.
+    Unowned<wxWindow> m_view;                                ///< Generic view back-link — wx-parented to the notebook.
+    Unowned<Editor> m_editor;                                ///< Typed editor pointer when the view hosts one; null otherwise.
+    std::filesystem::file_time_type m_modTime;               ///< Last on-disk mtime — backs `checkExternalChange`.
+    std::uintmax_t m_size = 0;                               ///< Last on-disk size — paired with mtime for change detection.
+    TextEncoding m_encoding;                                 ///< Bytes-to-text codec used on save.
+    EolMode m_eolMode;                                       ///< Line-ending convention applied on save.
     ExternalChange m_pendingExternal = ExternalChange::None; ///< Unresolved external change awaiting the user.
     /// Set when encoding is changed; cleared on save. OR'd with the
     /// view's modify flag in isModified() so encoding-only edits still
     /// show as dirty.
     bool m_metaModified = false;
-    wxEvtHandler* m_sink = nullptr; ///< Sink for `EVT_DOCUMENT_TYPE_CHANGED`; null = no observer.
+    wxEvtHandler* m_sink = nullptr;                                   ///< Sink for `EVT_DOCUMENT_TYPE_CHANGED`; null = no observer.
+    std::shared_ptr<const SymbolTable> m_symbolTable;                 ///< This document's own symbols.
+    std::vector<std::shared_ptr<const SymbolTable>> m_importedTables; ///< Flattened `#include` closure.
 };
 
 } // namespace fbide

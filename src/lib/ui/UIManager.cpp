@@ -21,6 +21,7 @@
 #include "document/DocumentNotebook.hpp"
 #include "document/DocumentPath.hpp"
 #include "document/DocumentTypeMenu.hpp"
+#include "document/FileSession.hpp"
 #include "editor/Editor.hpp"
 #include "sidebar/SideBarManager.hpp"
 #include "utilities/FileDropTarget.hpp"
@@ -357,6 +358,10 @@ void UIManager::configureMenuItems(wxMenu* menu, const wxString& id, const bool 
                 tool = make_unowned<wxMenuItem>(menu, entry->id, name, help, kind, submenu);
                 entry->binds.push_back(tool);
                 menu->Append(tool);
+                // Apply the entry's initial broad-enabled gate (e.g. a command
+                // declared `.enabled = false`). A fresh wxMenuItem is enabled by
+                // default, so without this such a command would start clickable.
+                tool->Enable(entry->isEnabled());
             }
 
             // traverse subfolder?
@@ -666,26 +671,41 @@ auto UIManager::freeze() -> FreezeLock {
     return FreezeLock { m_frame };
 }
 
-void UIManager::setTitle(const wxString& title) {
-    if (title.empty()) {
-        m_frame->SetTitle(appName);
-    } else {
-        m_frame->SetTitle(wxString::Format("%s - %s", appName, title));
+void UIManager::updateTitle() {
+    // "FBIde[ - <session>][ - <document>]", assembled from the live active
+    // session and the active document.
+    const auto& docManager = m_ctx.getDocumentManager();
+
+    // the session name
+    wxString sessionName;
+    if (const auto* session = docManager.getSession()) {
+        sessionName = session->getName();
     }
+
+    // active document
+    wxString docName;
+    if (const auto* doc = docManager.getActive()) {
+        docName = doc->getFrameTitle(); // carries the owning project's name
+    }
+
+    wxString full = appName;
+    if (not sessionName.empty()) {
+        if (not docName.empty()) {
+            full += wxString::Format(" - <%s> %s", sessionName, docName);
+        } else {
+            full += wxString::Format(" - <%s>", sessionName);
+        }
+    } else if (not docName.empty()) {
+        full += wxString::Format(" - %s", docName);
+    }
+
+    m_frame->SetTitle(full);
 }
 
 void UIManager::clearDocumentStatus() {
-    // Field 0 (welcome / status message) belongs to the IDE, not to a
-    // document — left alone. Fields 1..4 are the per-document strip
-    // populated by `Editor::updateStatusBar` (line:col / type / EOL /
-    // encoding); they're stale once the last document closes.
-    auto* bar = m_frame->GetStatusBar();
-    if (bar == nullptr) {
-        return;
-    }
-    for (int field = 1; field <= 4; field++) {
-        bar->SetStatusText(wxEmptyString, field);
-    }
+    // Through the handler rather than hardcoded field indices — the
+    // configuration-in-status-bar layout shifts the cells.
+    m_statusBar.clearDocumentFields();
 }
 
 void UIManager::setEnabled(const CommandId id, const bool enabled) const {
@@ -703,6 +723,10 @@ void UIManager::updateSettings() {
     // Rebuild the shared FB keyword tables from the updated settings before
     // re-applying to editors — their recolour then sees the new keywords.
     lexer::setFbKeywords(m_ctx.getConfigManager().keywords().at("groups"));
+
+    // Keyword completions are global, not per-editor — rebuild once here rather
+    // than once per editor in the loop below.
+    m_ctx.getDocumentManager().rebuildKeywordCompletions();
 
     // Reapply settings to all open editors
     for (auto* doc : m_ctx.getWorkspaceManager().documents()) {

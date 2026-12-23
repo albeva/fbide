@@ -16,6 +16,7 @@ class Renderer;
 class Transform;
 class Document;
 class CaseMode;
+struct FormatSettings;
 
 /// Format dialog — pipeline-driven preview of `Reformat`, `CaseTransform`,
 /// and `HtmlRenderer` transforms applied to the document.
@@ -50,6 +51,9 @@ private:
     /// Rebuild `m_transforms` and `m_renderer` from the current checkbox state.
     void rebuildTransforms();
 
+    /// The transform toggles as currently checked, as a persistable settings set.
+    [[nodiscard]] auto currentSettings() const -> FormatSettings;
+
     /// True when at least one transform is active.
     [[nodiscard]] auto isTransforming() const -> bool;
 
@@ -59,6 +63,7 @@ private:
     std::vector<lexer::Token> m_tokens;                   ///< Lexed tokens, fed into the transform chain.
     std::vector<std::unique_ptr<Transform>> m_transforms; ///< Active transforms, in pipeline order.
     std::unique_ptr<Renderer> m_renderer;                 ///< Active renderer (text or HTML).
+    bool m_resultFailed = false;                          ///< Transformed text failed `isSafeFormatResult`.
 
     Unowned<wxCheckBox> m_reindentCheck = nullptr;  ///< "Re-indent" toggle.
     Unowned<wxCheckBox> m_reformatCheck = nullptr;  ///< "Re-format" toggle.

@@ -16,7 +16,7 @@ protected:
     static inline const wxString testDataPath = FBIDE_TEST_DATA_DIR;
 
     void SetUp() override {
-        m_lexer = tests::createFbLexer(testDataPath + "fbfull.lng");
+        m_lexer = tests::createFbLexer(testDataPath + "resources/ide/keywords.ini");
     }
 
     void TearDown() override {
@@ -213,6 +213,17 @@ TEST_F(AutoIndentTests, AccessModifiersTransparentForBlockOpeners) {
     EXPECT_TRUE(opener("Private Operator MyType.Cast() As Integer"));
     EXPECT_TRUE(opener("Public Type MyType"));
     EXPECT_TRUE(opener("Public Enum Color"));
+}
+
+// Procedure qualifiers (Const/Static/Virtual) are transparent prefixes (#139).
+TEST_F(AutoIndentTests, ProcedureQualifiersTransparentForBlockOpeners) {
+    EXPECT_TRUE(opener("Private Const Function Foo.GetX() As Integer"));
+    EXPECT_TRUE(opener("Private Virtual Function Foo.Draw() As Integer"));
+    EXPECT_TRUE(opener("Const Sub Foo.Bar()"));
+    EXPECT_TRUE(opener("Static Sub Main()"));
+    EXPECT_TRUE(neutral("Const X = 1"));
+    EXPECT_TRUE(neutral("Static y As Integer"));
+    EXPECT_TRUE(neutral("Declare Abstract Function Area() As Double"));
 }
 
 TEST_F(AutoIndentTests, PublicTypeAliasDoesNotOpen) {

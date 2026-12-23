@@ -45,7 +45,7 @@ public:
 
     /// The single front door for opening a path. Canonicalises, then
     /// dispatches by extension:
-    ///   - `.fbs` → load a session (`FileSession::load`); returns nullptr.
+    ///   - `.fbs` → activate a session (`DocumentManager::startSession`); returns nullptr.
     ///   - `.fbp` → load a persistent project (`loadProject`); returns nullptr.
     ///   - otherwise → an ordinary document: opens (or focuses) it. A path
     ///     that belongs to the open persistent project opens under that

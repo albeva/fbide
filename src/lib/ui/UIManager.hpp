@@ -137,8 +137,9 @@ public:
     /// Freeze main window, returning object which will thaw when it goes out of scope
     [[nodiscard]] auto freeze() -> FreezeLock;
 
-    /// Set window title. This is prefixed with "FBIde - ", when non empty.
-    void setTitle(const wxString& title);
+    /// Rebuild the window title from the current state — the active session and
+    /// the active document. Call after either changes.
+    void updateTitle();
 
     /// Wipe every document-scoped status-bar field (line:col, type, EOL,
     /// encoding). The field-index schema lives in `createStatusBar` and
@@ -227,7 +228,6 @@ private:
         CommandId::Find,
         CommandId::Replace,
         CommandId::SaveAll,
-        CommandId::SessionSave,
         CommandId::CloseAll,
         CommandId::SelectLine,
         CommandId::IndentIncrease,
@@ -238,6 +238,7 @@ private:
         CommandId::FindPrevious,
         CommandId::GotoLine,
         CommandId::Format,
+        CommandId::Reformat,
         // CommandId::Result,
         CommandId::CompilerLog,
         CommandId::Subs,
@@ -252,6 +253,7 @@ private:
         CommandId::Comment,
         CommandId::Uncomment,
         CommandId::Format,
+        CommandId::Reformat,
         CommandId::Subs,
     };
 

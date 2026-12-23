@@ -5,6 +5,7 @@
 // https://github.com/albeva/fbide
 //
 #include "App.hpp"
+#include "Appearance.hpp"
 #include "Context.hpp"
 #include "FileAssociations.hpp"
 #include "FileAssociationsLinux.hpp"
@@ -18,17 +19,38 @@
 #include "document/DocumentManager.hpp"
 #include "document/DocumentPath.hpp"
 #include "document/FileSession.hpp"
+#include "format/FormatCommand.hpp"
+#include "format/FormatIO.hpp"
+#include "format/FormatSettings.hpp"
 #include "ui/UIManager.hpp"
 #include "update/UpdateManager.hpp"
+#include "utils/ConsoleOutput.hpp"
 #include "workspace/WorkspaceManager.hpp"
-#ifdef __WXMSW__
-#include <windows.h>
-#endif
 using namespace fbide;
 
 namespace {
 
 constexpr auto kHelpText = R"(Usage: fbide [options] [files...]
+       fbide format [format-options] <file>
+
+Commands:
+  format <file>       Format <file> and write the result to stdout. With none of
+                      the options below, the settings saved from the Format
+                      dialog are used. Format options:
+                        --reindent        re-indent lines to block depth
+                        --reformat        re-flow intra-line spacing
+                        --align-pp        anchor preprocessor directives
+                                          (only with --reindent)
+                        --apply-case      normalise keyword case
+                        --html            render as HTML instead of code
+                        -o, --output <f>  write to <f> instead of stdout
+                        --encoding <name> read <file> in <name> instead of
+                                          detecting it; output keeps the same
+                                          encoding (HTML is always UTF-8).
+                                          Names: UTF-8, UTF-8-BOM, UTF-16-LE,
+                                          UTF-16-BE, Windows-1252, Windows-1250,
+                                          Windows-1251, CP437, CP850,
+                                          ISO-8859-1, System (platform default)
 
 Options:
   --config <path>     Use the specified config file.
@@ -48,7 +70,10 @@ Options:
                         --cfg=*                # all keys in config
                         --cfg=editor/          # all keys under editor
                         --cfg=locale:dialogs.*
-  --load-session <p>  Load the .fbs session at <p> on startup.
+  --restore-state-from <p>
+                      Restore editor state from the snapshot at <p> on startup,
+                      then delete it. Used internally to carry documents across
+                      a restart.
   --wait-for-pid <id> Block startup (before any config is loaded) until the
                       process with id <id> has exited.
   --new-window        Open a new window even if another instance is running.
@@ -57,64 +82,8 @@ Options:
   --help              Show this help and exit.
 )";
 
-#ifdef __WXMSW__
-/// Inject a synthetic Enter into the parent console's input queue. Workaround
-/// for the `/SUBSYSTEM:WINDOWS` UX wart: the shell doesn't wait for a GUI
-/// child, so it prints its next prompt immediately and our AttachConsole +
-/// WriteFile output prints on top of it. Posting Enter makes the shell consume
-/// the (empty) line and redraw a fresh prompt below our text. Skipped when
-/// stdin isn't a console (e.g. piped/redirected).
-void pokeParentConsole() {
-    const HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
-    if (hIn == nullptr || hIn == INVALID_HANDLE_VALUE) {
-        return;
-    }
-    if (GetFileType(hIn) != FILE_TYPE_CHAR) {
-        return;
-    }
-    INPUT_RECORD events[2] = {};
-    events[0].EventType = KEY_EVENT;
-    events[0].Event.KeyEvent.bKeyDown = TRUE;
-    events[0].Event.KeyEvent.wRepeatCount = 1;
-    events[0].Event.KeyEvent.wVirtualKeyCode = VK_RETURN;
-    events[0].Event.KeyEvent.uChar.AsciiChar = '\r';
-    events[1] = events[0];
-    events[1].Event.KeyEvent.bKeyDown = FALSE;
-    DWORD written = 0;
-    WriteConsoleInput(hIn, events, 2, &written);
-}
-#endif
-
-/// Write `text` followed by a newline to the host's stdout/stderr. Goes
-/// through the raw OS handle on Windows because `/SUBSYSTEM:WINDOWS` builds
-/// don't have CRT-bound streams even when the shell redirects. If no handle
-/// is attached (Explorer launch with no parent console), attach to the
-/// parent and retry, then poke an Enter so the shell redraws its prompt.
-void writeLineTo(const wxString& text, const bool toStderr) {
-    const auto utf8 = text.ToStdString(wxConvUTF8) + '\n';
-#ifdef __WXMSW__
-    const DWORD stdHandle = toStderr ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE;
-    auto write = [&](const HANDLE h) {
-        DWORD written = 0;
-        return h != nullptr && h != INVALID_HANDLE_VALUE
-            && WriteFile(h, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr) != 0;
-    };
-    if (write(GetStdHandle(stdHandle))) {
-        return;
-    }
-    if (AttachConsole(ATTACH_PARENT_PROCESS) != 0) {
-        write(GetStdHandle(stdHandle));
-        pokeParentConsole();
-    }
-#else
-    auto& stream = toStderr ? std::cerr : std::cout;
-    stream << utf8;
-    stream.flush();
-#endif
-}
-
-void writeLine(const wxString& text) { writeLineTo(text, /*toStderr=*/false); }
-void writeErrLine(const wxString& text) { writeLineTo(text, /*toStderr=*/true); }
+void writeLine(const wxString& text) { ConsoleOutput::writeLine(text); }
+void writeErrLine(const wxString& text) { ConsoleOutput::writeError(text); }
 
 /// Resolve the application log file path. Honours `--log-path` when set,
 /// otherwise falls back to `<user-data-dir>/logs/fbide_<version>.log` so
@@ -136,7 +105,7 @@ auto resolveLogPath(const wxString& cliLogPath) -> wxString {
 }
 
 /// True when `path` lives anywhere under the platform's temp directory.
-/// Used by the `--load-session` cleanup branch so we only delete files
+/// Used by the `--restore-state-from` cleanup branch so we only delete files
 /// FBIde itself dropped into temp space (the language-restart flow);
 /// user-supplied `.fbs` files passed on the command line stay put.
 auto isInsideTempDir(const wxString& path) -> bool {
@@ -192,24 +161,18 @@ void App::initAppearance() {
     // never repaint. SetAppearance(Dark) returns AppearanceResult; log
     // when it fails so misbehaving installs leave a breadcrumb in the
     // log.
-    const auto appearance = m_context->getConfigManager().config().get_or("appearance", "").Lower();
+    const auto appearance = m_context->getConfigManager().config().get_or("appearance", "");
     if (appearance.IsEmpty()) {
         return;
     }
 
-    auto target = Appearance::System;
-    if (appearance == "dark") {
-        target = Appearance::Dark;
-    } else if (appearance == "light") {
-        target = Appearance::Light;
-    } else if (appearance == "system") {
-        target = Appearance::System;
-    } else {
+    const auto target = parseAppearance(appearance);
+    if (!target.has_value()) {
         wxLogWarning("Unknown 'appearance' value '%s' — expected light/dark/system", appearance);
         return;
     }
 
-    const auto result = SetAppearance(target);
+    const auto result = SetAppearance(*target);
     if (result != AppearanceResult::Ok) {
         const wxString reason = (result == AppearanceResult::CannotChange)
                                   ? "appearance can no longer be changed (already shown windows)"
@@ -241,6 +204,9 @@ auto App::OnInit() -> bool {
     m_logPath = cli.logPath;
     if (cli.verbose) {
         wxLog::SetVerbose(true);
+    }
+    if (cli.ignoredEncoding.has_value()) {
+        wxLogVerbose("--encoding '%s' ignored: it only applies to the format command", *cli.ignoredEncoding);
     }
 
     // If asked, block until the predecessor process has exited. The
@@ -282,6 +248,32 @@ auto App::OnInit() -> bool {
         std::exit(EXIT_SUCCESS);
     }
 
+    // `format [options] <file>`: format the file, emit, exit. Headless too.
+    if (cli.formatRequested) {
+        // With no transform flag on the command line, fall back to the options
+        // last saved from the Format dialog. The output format (code vs HTML)
+        // stays a command-line-only choice and is never taken from config.
+        FormatSettings settings {
+            .reIndent = cli.formatReindent,
+            .reFormat = cli.formatReformat,
+            .alignPP = cli.formatAlignPP,
+            .applyCase = cli.formatApplyCase,
+        };
+        if (!cli.formatReindent && !cli.formatReformat && !cli.formatApplyCase) {
+            settings = FormatSettings::load(m_context->getConfigManager());
+        }
+        std::exit(FormatCommand(*m_context, FormatCommand::Options {
+                                                .reIndent = settings.reIndent,
+                                                .reFormat = settings.reFormat,
+                                                .alignPP = settings.alignPP,
+                                                .applyCase = settings.applyCase,
+                                                .html = cli.formatHtml,
+                                                .outputPath = cli.formatOutput,
+                                                .encoding = cli.formatEncoding,
+                                            })
+                .run(cli.formatInput));
+    }
+
     // Single instance: if another FBIde is running, forward files and exit
     if (!m_newWindow) {
         m_instanceHandler = std::make_unique<InstanceHandler>(*m_context);
@@ -308,45 +300,135 @@ auto App::OnInit() -> bool {
 #endif
 
     m_context->getUIManager().createMainFrame();
+    // Make the main frame the app's top window. wxMSW parents its internal
+    // child-process wait-loop keep-alive dialog to GetTopWindow(); without this
+    // that resolves to the transient splash, and a synchronous subprocess whose
+    // nested loop straddles the splash's 1s timeout tears the splash (and that
+    // dialog) down mid-wait — a use-after-free that silently closes the app on
+    // first run (issue #127). Also fixes the default parent for dialogs.
+    SetTopWindow(m_context->getUIManager().getMainFrame());
 #ifdef __WXMSW__
-    // Portable (zip) builds self-register per-user associations so .bas/.bi/.fbs
-    // show FBIde's icons and open with FBIde. Installed builds carry the READONLY
-    // sentinel and let the installer own associations (honouring the user's
-    // per-type choices in the setup wizard), so skip runtime registration there —
-    // otherwise it would re-assert .bas/.bi every launch and undo an opt-out.
-    if (!configManager.isReadOnlyIde()) {
-        FileAssociations::ensureRegistered();
-    }
+    // Register per-user associations so .bas/.bi/.fbs show FBIde's icons and open
+    // with FBIde. ensureRegistered() self-skips on installed builds (the installer
+    // records a marker under Software\FBIde and owns the associations, honouring
+    // the user's per-type choices in the setup wizard); portable (zip) builds
+    // carry no marker and register.
+    FileAssociations::ensureRegistered();
 #elifdef __WXGTK__
     // AppImage self-integration: publish the desktop entry, MIME types and
     // icons into ~/.local/share so .bas/.bi/.fbs associate with FBIde.
     FileAssociationsLinux::ensureRegistered();
 #endif
-    openFiles(cli.files);
-    if (!cli.loadSession.IsEmpty()) {
-        const auto isTemp = isInsideTempDir(cli.loadSession);
-        m_context->getFileSession().load(toFsPath(cli.loadSession), not isTemp);
-        if (isTemp) {
-            wxRemoveFile(cli.loadSession);
-        }
-    }
-    // First launch (no config overlay yet): try to locate a bundled or
-    // PATH fbc silently so the IDE works out of the box — installers ship
-    // fbc next to fbide.exe. Only when that finds nothing do we fall back
-    // to the interactive "compiler missing" prompt. Later launches go
-    // straight to the prompt-if-missing check.
-    auto& compilerManager = m_context->getCompilerManager();
-    const bool firstRunConfigured = configManager.isFirstRun() && compilerManager.detectCompilerOnFirstRun();
-    if (!firstRunConfigured) {
-        compilerManager.checkCompilerOnStartup();
-    }
+    // Wire up the bundled FreeBASIC manual when no help file is set yet — the
+    // installer ships FB-manual-*.chm next to fbide.exe. Pure filesystem, cheap,
+    // runs every launch.
+    m_context->getCompilerManager().linkBundledHelpFile();
     m_context->getUpdateManager().checkOnStartup();
+
+    // Everything below spawns fbc or touches the notebook, so defer it until the
+    // main event loop is running: OnInit has returned, the frame is up, and the
+    // splash times out harmlessly under the real loop. Compiler detection and
+    // the built-in-defines probe run ASYNCHRONOUSLY (AsyncProcess) so startup
+    // never spins a nested event loop (issue #127). Ordered strictly —
+    // detect (first run only) → prompt-if-missing → warm defines → open files /
+    // restore session — so intellisense's first parse sees the detected
+    // compiler's defines. A session restore also needs the loop live (its
+    // wxFileSystemWatcher asserts otherwise).
+    CallAfter([this, files = cli.files, restoreStateFrom = cli.restoreStateFrom] {
+        m_context->getCompilerManager().detectCompilerOnFirstRunAsync(
+            [this, files, restoreStateFrom](const bool configured) {
+                auto& compilerManager = m_context->getCompilerManager();
+                // Prompt when the configured compiler is missing — i.e. unless a
+                // first-run auto-detect just configured one.
+                if (!configured) {
+                    compilerManager.checkCompilerOnStartup();
+                }
+                compilerManager.warmBuiltinDefinesAsync([this, files, restoreStateFrom] {
+                    openFiles(files);
+                    if (!restoreStateFrom.IsEmpty()) {
+                        // A throwaway snapshot from a restart that had no active
+                        // session: load it as a session to reopen the documents,
+                        // close the session (leaving them loose), delete the temp.
+                        auto& docManager = m_context->getDocumentManager();
+                        docManager.startSession(restoreStateFrom);
+                        docManager.closeSession();
+                        if (isInsideTempDir(restoreStateFrom)) {
+                            wxRemoveFile(restoreStateFrom);
+                        }
+                    }
+                });
+            }
+        );
+    });
     return true;
 }
 
 auto App::parseCli() const -> CliOptions {
     CliOptions opts;
     auto args = argv.GetArguments();
+
+    // `format [options] <file>` subcommand: headless formatter, run + exit in
+    // OnInit. Must be the first argument.
+    if (args.GetCount() >= 2 && args[1] == "format") {
+        opts.formatRequested = true;
+        for (std::size_t index = 2; index < args.GetCount(); index++) {
+            const auto& arg = args[index];
+            if (arg == "--reindent") {
+                opts.formatReindent = true;
+            } else if (arg == "--reformat") {
+                opts.formatReformat = true;
+            } else if (arg == "--align-pp") {
+                opts.formatAlignPP = true;
+            } else if (arg == "--apply-case") {
+                opts.formatApplyCase = true;
+            } else if (arg == "--html") {
+                opts.formatHtml = true;
+            } else if (arg == "-o" || arg == "--output") {
+                index += 1;
+                if (index >= args.GetCount()) {
+                    writeErrLine("fbide: format --output requires a path argument");
+                    opts.parseFailed = true;
+                    return opts;
+                }
+                opts.formatOutput = args[index];
+            } else if (arg == "--encoding") {
+                index += 1;
+                if (index >= args.GetCount()) {
+                    writeErrLine("fbide: format --encoding requires an encoding name");
+                    opts.parseFailed = true;
+                    return opts;
+                }
+                opts.formatEncoding = parseEncodingName(args[index].ToStdString());
+                if (!opts.formatEncoding.has_value()) {
+                    writeErrLine(wxString::Format(
+                        "fbide: unknown encoding '%s'; expected one of: %s", args[index], wxString(encodingNames())
+                    ));
+                    opts.parseFailed = true;
+                    return opts;
+                }
+            } else if (arg.StartsWith("-")) {
+                writeErrLine(wxString::Format("fbide: unknown format option: %s", arg));
+                opts.parseFailed = true;
+                return opts;
+            } else if (opts.formatInput.IsEmpty()) {
+                wxFileName fileName(arg);
+                fileName.Normalize(wxPATH_NORM_ENV_VARS | wxPATH_NORM_DOTS | wxPATH_NORM_TILDE | wxPATH_NORM_ABSOLUTE);
+                opts.formatInput = fileName.GetAbsolutePath();
+            } else {
+                writeErrLine("fbide: format takes a single input file");
+                opts.parseFailed = true;
+                return opts;
+            }
+        }
+        if (opts.formatInput.IsEmpty()) {
+            writeErrLine("fbide: format requires an input file");
+            opts.parseFailed = true;
+            return opts;
+        }
+        // No transform flag → the saved format settings are applied where the
+        // command is built (parseCli has no config manager); left as-is here.
+        return opts;
+    }
 
     for (std::size_t index = 1; index < args.GetCount(); index++) {
         const auto& arg = args[index];
@@ -365,6 +447,13 @@ auto App::parseCli() const -> CliOptions {
         }
         if (arg == "--verbose") {
             opts.verbose = true;
+            continue;
+        }
+        // `--encoding <name>` only applies to `format`; elsewhere it is
+        // accepted and ignored, value included, so it is never opened as a file.
+        if (arg == "--encoding") {
+            index += 1;
+            opts.ignoredEncoding = index < args.GetCount() ? args[index] : wxString {};
             continue;
         }
         if (arg == "--config") {
@@ -406,14 +495,14 @@ auto App::parseCli() const -> CliOptions {
             }
             continue;
         }
-        if (arg == "--load-session") {
+        if (arg == "--restore-state-from") {
             index += 1;
             if (index >= args.GetCount()) {
-                writeErrLine("fbide: --load-session requires a path argument");
+                writeErrLine("fbide: --restore-state-from requires a path argument");
                 opts.parseFailed = true;
                 return opts;
             }
-            opts.loadSession = args[index];
+            opts.restoreStateFrom = args[index];
             continue;
         }
         if (arg == "--wait-for-pid") {
@@ -569,25 +658,25 @@ void App::MacOpenFiles(const wxArrayString& fileNames) {
 
 void App::scheduleRestart(std::function<void()> commitConfig) {
     CallAfter([this, commit = std::move(commitConfig)]() {
-        // Snapshot the open documents to an OS temp file. The new
-        // instance picks it up via `--load-session` and removes it on
-        // success. Using the platform temp dir (instead of the IDE
-        // resources dir) keeps the spec-compliant session lifecycle
-        // local to OS scratch space.
-        const auto sessionPath = wxFileName::CreateTempFileName("fbide_session");
-        if (!m_context->getFileSession().save(toFsPath(sessionPath))) {
-            // FileSession's own modified-file save loop was cancelled.
-            wxRemoveFile(sessionPath);
-            return;
+        auto& dm = m_context->getDocumentManager();
+
+        // Check for either active session, or create temporary one
+        const FileSession* session = dm.getSession();
+        const bool isTemporarySession = session == nullptr;
+        if (isTemporarySession) {
+            session = dm.startSession(wxFileName::CreateTempFileName("fbide_session"));
         }
+        const wxString sessionPath = session->getPath();
+
+        // Close session, will cause it to be saved
+        dm.closeSession();
 
         // Now ask the user to close every document. This raises the
         // standard "Save / Don't Save / Cancel" prompt for any still-
-        // modified buffer (notably untitled ones, which FileSession
+        // modified buffer (notably untitled ones, which the snapshot
         // skipped). A Cancel here aborts the restart entirely so the
-        // user keeps editing — drop the session file we just wrote.
-        if (!m_context->getDocumentManager().closeAllFiles()) {
-            wxRemoveFile(sessionPath);
+        // user keeps editing — drop the temp file we just wrote.
+        if (!dm.closeAllFiles()) {
             return;
         }
 
@@ -606,9 +695,17 @@ void App::scheduleRestart(std::function<void()> commitConfig) {
         // verbose logging if it was on).
         const auto exe = wxStandardPaths::Get().GetExecutablePath();
         wxString cmd = wxString::Format(
-            R"("%s" --new-window --wait-for-pid %d --load-session "%s")",
-            exe, static_cast<int>(wxGetProcessId()), sessionPath
+            R"("%s" --new-window --wait-for-pid %d)",
+            exe, static_cast<int>(wxGetProcessId())
         );
+
+        // append (restore) session args
+        if (isTemporarySession) {
+            cmd += " --restore-state-from";
+        }
+        cmd += wxString::Format(R"( "%s")", sessionPath);
+
+        // reload config
         if (!m_configPath.IsEmpty()) {
             cmd += wxString::Format(R"( --config "%s")", m_configPath);
         }
@@ -621,6 +718,7 @@ void App::scheduleRestart(std::function<void()> commitConfig) {
         if (m_verbose) {
             cmd += " --verbose";
         }
+
         wxExecute(cmd, wxEXEC_ASYNC);
 
         auto* frame = m_context->getUIManager().getMainFrame();

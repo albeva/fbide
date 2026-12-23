@@ -6,6 +6,7 @@
 //
 #include "Project.hpp"
 #include "ProjectSession.hpp"
+#include "config/ConfigManager.hpp"
 #include "config/Version.hpp"
 #include "document/Document.hpp"
 #include "document/DocumentType.hpp"
@@ -76,7 +77,7 @@ Project::Project(CompilerConfigCatalog& catalog, ConfigManager& config, wxString
 Project::~Project() = default;
 
 auto Project::makeDocument(const fs::path& path) const -> std::unique_ptr<Document> {
-    return std::make_unique<Document>(m_config, documentTypeFromPath(path), nullptr);
+    return std::make_unique<Document>(m_config, m_config.documentTypeForPath(path), nullptr);
 }
 
 auto Project::makeNodeId() const -> Node::Id {

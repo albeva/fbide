@@ -35,9 +35,13 @@ auto WorkspaceManager::openFile(const std::filesystem::path& path) -> Document* 
     }
     const auto canonical = canonicalizePath(path);
 
-    // Session files load through the session manager, not as a tab.
+    // Session files activate a session, however they were opened (Open dialog,
+    // recent files, browser, drop) — they are never a tab.
     if (canonical.extension() == ".fbs") {
-        m_ctx.getFileSession().load(canonical);
+        // startSession loads the session's documents; any previously active
+        // session is saved + dropped first. Open documents stay open.
+        m_ctx.getDocumentManager().startSession(toWxString(canonical));
+        m_ctx.getFileHistory().addFile(canonical);
         return nullptr;
     }
     // Project files load a persistent project, not a document tab.
@@ -66,10 +70,11 @@ void WorkspaceManager::openFile() {
         "",
         ".bas",
         m_ctx.getConfigManager().filePatterns(
-            { "fbproject", "freebasic", "properties", "markdown", "batch", "bash", "makefile", "json", "css", "all" }
+            { "fbide", "fbproject", "properties", "markdown", "batch", "bash", "makefile", "json", "css", "text", "all" }
         ),
         wxFD_FILE_MUST_EXIST | wxFD_MULTIPLE
     );
+    dlg.SetFilterIndex(0); // pre-select the FBIde group (first filter) as the default
 
     if (dlg.ShowModal() != wxID_OK) {
         return;

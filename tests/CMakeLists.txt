@@ -15,10 +15,12 @@ FetchContent_MakeAvailable(googletest)
 # Console-mode unit tests (wxAppConsole entry).
 add_executable(tests
     unit/main.cpp
+    unit/AppearanceTests.cpp
     unit/AutoIndentTests.cpp
     unit/BasicTests.cpp
     unit/CodeHighlighterTests.cpp
     unit/CompileCommandTests.cpp
+    unit/FbcDefinesTests.cpp
     unit/CompilerConfigCatalogTests.cpp
     unit/ConfigManagerTests.cpp
     unit/ConfigStrategyTests.cpp
@@ -34,13 +36,19 @@ add_executable(tests
     unit/MarkdownLayoutTests.cpp
     unit/MarkdownSelectionTests.cpp
     unit/MarkdownTests.cpp
+    unit/FormatCheckTests.cpp
+    unit/FormatIOTests.cpp
+    unit/FormatSettingsTests.cpp
     unit/ReFormatterTests.cpp
     unit/StyleLexerTests.cpp
     unit/RunCommandTests.cpp
     unit/SymbolBrowserFilterTests.cpp
+    unit/PpConditionalTests.cpp
+    unit/SourceGraphTests.cpp
     unit/SymbolTableTests.cpp
     unit/TextEncodingTests.cpp
     unit/ThemeTests.cpp
+    unit/TreeParserTests.cpp
     unit/ValueDiffTests.cpp
     unit/ValueMergeTests.cpp
     unit/VersionTests.cpp
@@ -65,6 +73,8 @@ include(GoogleTest)
 gtest_discover_tests(tests
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     DISCOVERY_MODE PRE_TEST
+    # Listing tests on a cold CI runner (notably macOS) can exceed the 5s default.
+    DISCOVERY_TIMEOUT 60
 )
 
 # UI tests — separate executable that runs under a real wxApp (with a hidden
@@ -105,5 +115,7 @@ target_precompile_headers(ui-tests REUSE_FROM fbide_lib)
 gtest_discover_tests(ui-tests
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     DISCOVERY_MODE PRE_TEST
+    # Listing tests on a cold CI runner (notably macOS) can exceed the 5s default.
+    DISCOVERY_TIMEOUT 60
     PROPERTIES LABELS "gui"
 )

@@ -15,7 +15,6 @@ class CompilerManager;
 class DocumentManager;
 class EditorSearchService;
 class FileHistory;
-class FileSession;
 class HelpManager;
 class SideBarManager;
 class UIManager;
@@ -103,11 +102,6 @@ public:
     /// Const overload of `getWorkspaceManager`.
     [[nodiscard]] auto getWorkspaceManager() const -> const WorkspaceManager& { return *m_workspaceManager; }
 
-    /// Access the session manager (`.fbs` load/save).
-    [[nodiscard]] auto getFileSession() -> FileSession& { return *m_fileSession; }
-    /// Const overload of `getFileSession`.
-    [[nodiscard]] auto getFileSession() const -> const FileSession& { return *m_fileSession; }
-
     /// Access the command manager (menu/toolbar dispatch).
     [[nodiscard]] auto getCommandManager() -> CommandManager& { return *m_commandManager; }
     /// Const overload of `getCommandManager`.
@@ -144,11 +138,9 @@ private:
     std::unique_ptr<SideBarManager> m_sideBarManager;   ///< Browser/Subs sidebar.
     std::unique_ptr<DocumentManager> m_documentManager; ///< Open documents + tabs.
     // WorkspaceManager is declared after DocumentManager so its destructor runs
-    // first. Once `IntellisenseService` moves in (Phase 3 of the project
-    // refactor), the worker must stop and join before the documents it may
-    // race with go away.
+    // first: the intellisense worker it owns must stop and join before its event
+    // sink (the DocumentManager) goes away.
     std::unique_ptr<WorkspaceManager> m_workspaceManager;       ///< Open projects + active-project tracking.
-    std::unique_ptr<FileSession> m_fileSession;                 ///< Session `.fbs` load/save.
     std::unique_ptr<CompilerManager> m_compilerManager;         ///< Compile/run lifecycle.
     std::unique_ptr<HelpManager> m_helpManager;                 ///< Help dispatcher.
     std::unique_ptr<EditorSearchService> m_editorSearchService; ///< Editor Find / Replace / Goto Line.

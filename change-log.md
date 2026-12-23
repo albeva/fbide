@@ -1,17 +1,66 @@
+# Changes since 0.5.2
+
+- Added current line highlight, with an option in General settings and a "Current line" colour in themes; existing themes get a matching default (#139).
+- Added a "Type aliases" group to the symbol browser for `Type NAME As ...` declarations, which were listed as types before (#139).
+- Updated wxWidgets to 3.4.0.
+- Changed the General settings tab layout: editor options are grouped by editing and display, and application options (splash screen, update check, status bar) moved to the FBIde section.
+- Fixed FBIde hanging when pressing F1 on a keyword with several help topics (e.g. `function`, `sub`, `for`) on Windows.
+- Fixed formatter and auto-indent not indenting the body of a `Const`, `Static` or `Virtual` sub/function (#139).
+- Fixed the formatter splitting `#define` lines at a `:` (e.g. `#define MAX(a, b) (a) > (b) ? (a) : (b)`) (#139).
+- Fixed `Select Case` blocks not folding as a whole when `Case` lines are at the same indent as `Select` (#139).
+- Fixed the symbol browser not opening types declared in an included file (#139).
+
+# Changes since 0.5.1
+
+- Added theme selector (system, dark, light) on systems that support it.
+- Added `--encoding` option to `fbide format`; file encoding is otherwise detected like in the editor.
+- Updated wxWidgets to 3.3.4.
+- Fixed various formatting issues (#136).
+- Fixed duplicate sub/function entries in the symbol browser when a symbol is both declared and defined.
+
+# Changes since 0.5.0
+
+- Updated wxWidgets to 3.3.3 (#130)
+- Added fbide now remembers formatting options (#132).
+- Added a "Reformat" that formats the whole document, or just the selected lines (#132).
+- Added a "Save Session As…" command to save the active session to a new file (#129).
+- Added FreeBASIC syntax highlighting for `.inc` include files (#128).
+- Fixed the formatter inserting stray spaces in `#n` file numbers, `=>`, and unary `*`/`@` before a parenthesis (#128).
+- Fixed a crash when pasting or dragging text over the last line of a FreeBASIC file (#131, #128).
+- Fixed `!"…"` / `$"…"` string-literal prefixes being split from their string (#128).
+- Fixed the Windows build being DPI-unaware, causing a blurry UI on high-DPI displays (#128).
+- Fixed FBIde sometimes closing or freezing after the first launch on Windows (#127).
+
 # Changes since 0.5.0-rc.6
 
-- Added a Windows installer and FreeBASIC bundle for x86
-- Added an arm64 (aarch64) Linux AppImage build alongside the existing x86_64 one.
-- Added an arm64 Windows build alongside the existing x64 and x86 ones.
-- Added auto-reload of externally modified documents
-- Added auto-refresh of the file browser when its selected folder changes on disk
-- Added a right-click context menu to the file browser (open, rename, delete to recycle bin, copy path/name, reveal in file manager, new file/folder, open terminal, properties)
-- Added auto-detect fbc compiler on first run (Windows only)
-- Added a new app icon and distinct document icons for .bas, .bi and .fbs files
-- Added .bas, .bi and .fbs file type associations and document icons to the Linux AppImage.
-- Redesigned the About dialog.
-- Statically linked the CRT into the x86/x64 Windows builds so they run without the VC++ redistributable.
-- Fixed an operator (e.g. `,`) before a `&h`/`&o`/`&b` number swallowing its prefix and mis-highlighting the number (#111).
+- Added a Windows installer with bundled FreeBASIC (x86).
+- Added an arm64 Windows build and an arm64 Linux AppImage.
+- Added file associations (.bas, .bi, .fbs).
+- Statistically linked the CRT into the Windows builds so they run without the VC++ redistributable.
+
+- Added auto-reload of externally modified files.
+- Added auto-refresh, context menus and a folder focus mode to the sidebar File Browser.
+- Changed sessions to stay active and auto-save on close or quit, restoring file-browser state.
+- Added a `fbide format <file>` command-line subcommand.
+- Added a new app icon, splash and distinct file icons for .bas, .bi and .fbs files.
+- Redesigned the About dialogue.
+- Fixed an operator before a `&h`/`&o`/`&b` number swallowing its prefix and mis-highlighting the number (#111).
+- Fixed source commands (Compile/Run/Format) staying disabled when FBIDE is launched by opening a file (#122).
+- Fixed Compile & Run / Quick Run on a configuration that builds no executable, now showing a clear alert (#116).
+- Fixed `_` in a `##_##` preprocessor token-paste being mis-lexed as a line continuation (#115).
+- Added opening common extensionless files (Makefile, README, LICENSE, …) from the file browser (#114).
+- Changed the Open dialogue to default to the FBIde filter (`*.bas`, `*.bi`, `*.fbs`); removed "Load Session".
+- Added native file/folder icons to the macOS file browser.
+- Fixed Comment/Uncomment changing the text selection (#113).
+- Fixed a keyword after `.`/`->` followed by a non-identifier losing its highlighting (#112).
+- Added an editor notification bar when a file fails to save.
+- Added highlighting of every occurrence of the identifier under the caret.
+- Added highlighting of matching scope keywords under the caret (For/Next, Sub/End Sub, If/Else/End If, …).
+- Added code completion as you type, including symbols from `#include`d files (Ctrl+Space).
+- Added Go to Definition / Go to Declaration, jumping across `#include`d files.
+- Added imported (`#include`d) symbols to the symbol browser, nested under each include.
+- Added preprocessor-aware intellisense — `#if` branches resolved against compiler defines; inactive code dimmed.
+- Fixed right-clicking a document tab closing it instead of showing the context menu on Linux.
 
 # Changes since 0.5.0-rc.5
 

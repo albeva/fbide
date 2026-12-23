@@ -12,6 +12,7 @@
 #include "config/ConfigManager.hpp"
 #include "config/Theme.hpp"
 #include "config/ThemeCategory.hpp"
+#include "document/DocumentType.hpp"
 
 using namespace fbide;
 
@@ -543,4 +544,86 @@ TEST_F(ConfigManagerTests, ExplicitConfigPathBypassesOverlay) {
     wxString value;
     EXPECT_TRUE(roundTrip.Read("editor/tabSize", &value));
     EXPECT_EQ(value, "16");
+}
+
+// ---------------------------------------------------------------------------
+// isEditorFile — "does fbide open this itself?" used by the file browser.
+// Matches the bare name against the editor-type globs, the `session` key, and the
+// hidden `plaintext` key — so `*.ext` globs and extensionless names (Makefile,
+// README) resolve. `plaintext` is matched here but never shown in file dialogs.
+// ---------------------------------------------------------------------------
+
+TEST_F(ConfigManagerTests, IsEditorFileMatchesExtensionsBareNamesAndSession) {
+    const TempDir tmp;
+    tmp.write("config.ini",
+        "version=0.5.0\n"
+        "[filePatterns]\n"
+        "freebasic=*.bas;*.bi\n"
+        "markdown=*.md\n"
+        "makefile=*.mk;Makefile;GNUmakefile\n"
+        "text=*.txt\n"
+        "plaintext=README;LICENSE\n"
+        "session=*.fbs\n");
+    ConfigManager cm(tmp.path(), tmp.path(), "config.ini");
+
+    // `*.ext` globs.
+    EXPECT_TRUE(cm.isEditorFile("main.bas"));
+    EXPECT_TRUE(cm.isEditorFile("notes.txt"));
+    EXPECT_TRUE(cm.isEditorFile("README.md")); // extended name → markdown glob
+    // Extensionless names via the hidden `plaintext` key.
+    EXPECT_TRUE(cm.isEditorFile("Makefile"));
+    EXPECT_TRUE(cm.isEditorFile("GNUmakefile"));
+    EXPECT_TRUE(cm.isEditorFile("README"));
+    EXPECT_TRUE(cm.isEditorFile("LICENSE"));
+    // Session files open in fbide too (matched outside kEditorFileTypeKeys).
+    EXPECT_TRUE(cm.isEditorFile("project.fbs"));
+    // Case-insensitive on every platform (globs are lowercased).
+    EXPECT_TRUE(cm.isEditorFile("readme"));
+    EXPECT_TRUE(cm.isEditorFile("MAIN.BAS"));
+    // A bare-name glob is exact — it must not match a longer name.
+    EXPECT_FALSE(cm.isEditorFile("Makefile.bak"));
+    // Unknown types hand off to the OS default app.
+    EXPECT_FALSE(cm.isEditorFile("photo.png"));
+    EXPECT_FALSE(cm.isEditorFile("archive.zip"));
+}
+
+// ---------------------------------------------------------------------------
+// documentTypeForPath — derive the editor document type from a file name by
+// matching it against the [filePatterns] globs. Every pattern key is consulted
+// except the non-editor keys (fbide / compiler / session / help), so those
+// globs never decide highlighting even when they overlap real extensions.
+// ---------------------------------------------------------------------------
+
+TEST_F(ConfigManagerTests, DocumentTypeForPathMatchesPatternGlobs) {
+    const TempDir tmp;
+    tmp.write("config.ini",
+        "version=0.5.0\n"
+        "[filePatterns]\n"
+        "fbide=*.bas;*.bi;*.inc;*.fbs\n" // umbrella filter — excluded from typing
+        "freebasic=*.bas;*.bi;*.inc\n"
+        "markdown=*.md;*.markdown\n"
+        "json=*.json;*.json5\n"
+        "text=*.txt\n"
+        "compiler=fbc.exe;*.exe\n" // excluded
+        "session=*.fbs\n"          // excluded
+        "help=*.chm\n");           // excluded
+    ConfigManager cm(tmp.path(), tmp.path(), "config.ini");
+
+    // FreeBASIC sources, including the .inc include files from issue #128.
+    EXPECT_EQ(cm.documentTypeForPath("main.bas"), DocumentType::FreeBASIC);
+    EXPECT_EQ(cm.documentTypeForPath("header.bi"), DocumentType::FreeBASIC);
+    EXPECT_EQ(cm.documentTypeForPath("physics.inc"), DocumentType::FreeBASIC);
+    // Other editor types.
+    EXPECT_EQ(cm.documentTypeForPath("notes.md"), DocumentType::Markdown);
+    EXPECT_EQ(cm.documentTypeForPath("data.json5"), DocumentType::Json);
+    EXPECT_EQ(cm.documentTypeForPath("readme.txt"), DocumentType::Text);
+    // Case-insensitive (globs are lower-cased).
+    EXPECT_EQ(cm.documentTypeForPath("PHYSICS.INC"), DocumentType::FreeBASIC);
+    // Excluded keys never decide the type: .exe (compiler), .chm (help), and
+    // .fbs (session/fbide) all fall through to Text.
+    EXPECT_EQ(cm.documentTypeForPath("fbc.exe"), DocumentType::Text);
+    EXPECT_EQ(cm.documentTypeForPath("manual.chm"), DocumentType::Text);
+    EXPECT_EQ(cm.documentTypeForPath("project.fbs"), DocumentType::Text);
+    // Unknown extension → Text.
+    EXPECT_EQ(cm.documentTypeForPath("photo.png"), DocumentType::Text);
 }

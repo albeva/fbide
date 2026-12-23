@@ -7,14 +7,14 @@
 #pragma once
 #include "pch.hpp"
 #include "ui/controls/Layout.hpp"
-#include <wx/fswatcher.h>
-#include <set>
 
-class wxGenericDirCtrl;
 class wxTreeEvent;
 
 namespace fbide {
 class Context;
+class FocusableDirCtrl;
+class FlatButton;
+class FileSession;
 
 /**
  * Browse Files tab: a directory tree that opens files on activation and
@@ -42,7 +42,27 @@ public:
     /// Reveal and select `path` in the tree.
     void locateFile(const wxString& path);
 
+    /// Write the browser's tree state (selection, expanded folders, focus) into
+    /// the session — using its config and its path mapping. The section and keys
+    /// live here; the session owns the file and the relative-path rule.
+    void store(FileSession& session) const;
+    /// Restore the state previously written by `store`.
+    void load(FileSession& session);
+
 private:
+    /// Restorable browser state — absolute filesystem paths. Empty fields mean
+    /// "nothing to restore". See @ref documents.
+    struct State {
+        wxString focus;                 ///< Focused folder root, or empty (full tree).
+        wxString selected;              ///< Selected node path, or empty.
+        std::vector<wxString> expanded; ///< Expanded folder paths.
+    };
+
+    /// Snapshot the current focus root, selection and expanded folders.
+    [[nodiscard]] auto captureState() const -> State;
+    /// Re-apply a captured state: re-root the focus, re-expand the folders, and
+    /// re-select the node. Missing paths are skipped; an all-empty state is a no-op.
+    void restoreState(const State& state);
     /// Panel shown/hidden (notebook tab switch) — start/stop watching to match.
     void onShow(wxShowEvent& event);
     /// Tree leaf activated (double-click / Enter) — open it like the
@@ -57,6 +77,10 @@ private:
     void onFsEvent(wxFileSystemWatcherEvent& event);
     /// Debounced refresh.
     void onRefreshTimer(wxTimerEvent& event);
+    /// Focus toolbar button — focus the selected folder, or unfocus.
+    void onFocusButton(wxCommandEvent& event);
+    /// Tree selection changed — refresh the focus button's state.
+    void onSelectionChanged(wxTreeEvent& event);
 
     /// Enable or disable filesystem watching (driven by panel visibility):
     /// enabling watches the currently-expanded folders, disabling drops them.
@@ -95,6 +119,9 @@ private:
     /// Open a file: in fbide when it is a supported document type, otherwise via
     /// the OS default application.
     void openNode(const wxString& path);
+    /// True when `path` is a file type fbide edits directly. Drives the default
+    /// open action and whether the explicit "Open in FBIde" override is offered.
+    [[nodiscard]] auto isSupportedFile(const wxString& path) const -> bool;
     /// Prompt for a new name and rename the file/dir (validates the name and
     /// confirms an extension change for files).
     void renameNode(const wxString& path);
@@ -109,6 +136,26 @@ private:
     void newEmptyFileIn(const wxString& dir);
     /// Open the configured terminal with its working directory at `dir`.
     static void openTerminalIn(const wxString& dir);
+    /// Show `dir` as the tree root (focused view).
+    void focusFolder(const wxString& dir);
+    /// Leave the focused view — restore the full tree, re-expanding the
+    /// previously focused folder and the subfolders that were open under it,
+    /// then scrolling the focused folder back into view.
+    void unfocus();
+    /// Sync the toolbar button's label + visibility to the current state:
+    /// "Unfocus" while focused; "Focus" (only when a folder is selected) while
+    /// showing the full tree.
+    void updateFocusButton();
+#ifdef __WXOSX__
+    /// macOS: replace the generic dir-ctrl tree icons with native (NSWorkspace)
+    /// file-type icons. `reiconTree` walks the whole visible tree; the others do
+    /// one node / item. Icons are cached per extension in `m_fileIconIndex`.
+    void reiconTree();
+    void reiconChildren(wxTreeItemId parent);
+    void reiconItem(wxTreeItemId item);
+    /// Image-list index for a native icon, creating and caching it on first use.
+    [[nodiscard]] auto nativeIconIndex(const wxString& ext, bool isDir) -> int;
+#endif
 
     /// Create `name` in `dir` as an empty file; returns its full path, or ""
     /// on an invalid/conflicting name or I/O failure (an error is shown).
@@ -130,12 +177,20 @@ private:
     static void copyToClipboard(const wxString& text);
 
     Context& m_ctx;
-    Unowned<wxGenericDirCtrl> m_dirCtrl;               ///< The directory tree (child of this panel).
+    Unowned<FocusableDirCtrl> m_dirCtrl;               ///< The directory tree (child of this panel).
+    Unowned<wxPanel> m_focusBar;                       ///< Toolbar above the tree (always shown).
+    Unowned<FlatButton> m_focusButton;                 ///< Focus / Unfocus button inside the toolbar.
     std::unique_ptr<wxFileSystemWatcher> m_fsWatcher;  ///< Non-null only while watching (panel visible).
     wxTimer m_refreshTimer;                            ///< Debounces filesystem-change refreshes.
     std::set<wxString> m_watchedDirs;                  ///< Folders currently watched (the expanded ones).
     std::set<wxString> m_pendingDirs;                  ///< Changed folders awaiting a debounced refresh.
     bool m_suppressWatch = false;                      ///< Ignore expand/collapse churn during a rebuild.
+#ifdef __WXOSX__
+    /// Cached native folder icon (image-list index); -1 until first built.
+    int m_folderIconIndex = -1;
+    /// Lowercased extension -> native file-icon image-list index.
+    std::unordered_map<wxString, int> m_fileIconIndex;
+#endif
 
     wxDECLARE_EVENT_TABLE();
 };

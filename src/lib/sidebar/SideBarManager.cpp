@@ -8,10 +8,12 @@
 #include "FileBrowser.hpp"
 #include "ProjectTreeView.hpp"
 #include "SymbolBrowserPanel.hpp"
+#include <wx/config.h>
 #include "app/Context.hpp"
 #include "command/CommandEntry.hpp"
 #include "command/CommandId.hpp"
 #include "command/CommandManager.hpp"
+#include "document/FileSession.hpp"
 #include "workspace/Project.hpp"
 using namespace fbide;
 
@@ -104,5 +106,61 @@ void SideBarManager::captureProjectSession() {
 void SideBarManager::showSymbolsFor(const Document* doc) {
     if (m_symbolPanel != nullptr) {
         m_symbolPanel->setSymbols(doc);
+    }
+}
+
+auto SideBarManager::activeTab() const -> wxString {
+    if (m_notebook == nullptr) {
+        return {};
+    }
+    // Look pages up by window: the project tab, when shown, shifts the indexes.
+    const int sel = m_notebook->GetSelection();
+    if (sel == wxNOT_FOUND) {
+        return {};
+    }
+    const auto* page = m_notebook->GetPage(static_cast<size_t>(sel));
+    if (page == m_symbolPanel.get()) {
+        return "subFunction";
+    }
+    if (page == m_fileBrowser.get()) {
+        return "browseFiles";
+    }
+    return {};
+}
+
+void SideBarManager::setActiveTab(const wxString& key) {
+    if (m_notebook == nullptr) {
+        return;
+    }
+    int page = wxNOT_FOUND;
+    if (key == "subFunction") {
+        page = m_notebook->GetPageIndex(m_symbolPanel);
+    } else if (key == "browseFiles") {
+        page = m_notebook->GetPageIndex(m_fileBrowser);
+    }
+    if (page != wxNOT_FOUND) {
+        m_notebook->SetSelection(static_cast<size_t>(page));
+    }
+}
+
+void SideBarManager::store(FileSession& session) const {
+    if (m_fileBrowser != nullptr) {
+        m_fileBrowser->store(session);
+    }
+    auto& config = session.getConfig();
+    config.SetPath("/sidebar");
+    config.Write("activeTab", activeTab());
+}
+
+void SideBarManager::load(FileSession& session) {
+    // Restore the browser tree first, then select the tab: switching to Browse
+    // Files re-establishes its filesystem watch on the restored expansion.
+    if (m_fileBrowser != nullptr) {
+        m_fileBrowser->load(session);
+    }
+    auto& config = session.getConfig();
+    config.SetPath("/sidebar");
+    if (wxString tab; config.Read("activeTab", &tab)) {
+        setActiveTab(tab);
     }
 }

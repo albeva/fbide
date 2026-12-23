@@ -16,18 +16,18 @@ class FBSciLexerTests : public testing::Test {
 protected:
     void SetUp() override {
         m_lexer = FBSciLexer::Create();
-        // Set up the shared keyword table matching fbfull.lng groups.
+        // Set up the shared keyword table matching keywords.ini groups.
         // Array order maps 1:1 to DEFINE_THEME_KEYWORD_GROUPS order.
         FBSciLexer::setKeywords({
-            "dim as if then else end sub function type asm",                   // Keywords
-            "integer string single double long byte",                          // KeywordTypes
-            "and or not mod xor",                                              // KeywordOperators
-            "__fb_version__",                                                  // KeywordConstants
-            "",                                                                // KeywordLibrary
-            "",                                                                // KeywordCustom
-            "if ifdef ifndef else elseif endif macro endmacro define include", // KeywordPP
-            "mov push pop ret jmp",                                            // KeywordAsm1
-            "eax ebx ecx edx",                                                 // KeywordAsm2
+            "dim as if then else end sub function type asm private public protected extern", // Keywords
+            "integer string single double long byte",                                        // KeywordTypes
+            "and or not mod xor",                                                            // KeywordOperators
+            "__fb_version__",                                                                // KeywordConstants
+            "",                                                                              // KeywordLibrary
+            "",                                                                              // KeywordCustom
+            "if ifdef ifndef else elseif endif macro endmacro define include",               // KeywordPP
+            "mov push pop ret jmp",                                                          // KeywordAsm1
+            "eax ebx ecx edx",                                                               // KeywordAsm2
         });
         m_lexer->PropertySet("fold", "1");
     }
@@ -495,6 +495,15 @@ TEST_F(FBSciLexerTests, Label) {
     expectStyles("myLabel: ", "LLLLLLLL ");
 }
 
+TEST_F(FBSciLexerTests, AccessModifierColonKeepsKeywordStyle) {
+    // `Public:` / `Private:` / `Protected:` are visibility labels inside a Type
+    // body. A goto label can never be a keyword, so a keyword before `:` keeps
+    // its keyword styling and the colon styles as an operator.
+    expectStyles("public: ", "111111P ");
+    expectStyles("protected: ", "111111111P ");
+    expectStyles("private: ", "1111111P ");
+}
+
 // endregion
 
 // region ---------- Preprocessor ----------
@@ -586,6 +595,22 @@ TEST_F(FBSciLexerTests, PreprocessorHexNumber) {
     );
 }
 
+TEST_F(FBSciLexerTests, PreprocessorMemberAccessDot) {
+    // Issue #136: `.` in a macro body is an operator, not Preprocessor-styled
+    // filler — otherwise the formatter treats it as whitespace and drops it.
+    expectStyles(
+        "#define X (a.b)\n",
+        "#kkkkkk#i#pipip "
+    );
+}
+
+TEST_F(FBSciLexerTests, PreprocessorEllipsis) {
+    expectStyles(
+        "#define V(a, ...) f(a)\n",
+        "#kkkkkk#ipip#pppp#ipip "
+    );
+}
+
 TEST_F(FBSciLexerTests, PreprocessorDoesNotBleedToNextLine) {
     // After a directive line ends, the next line must lex as regular code.
     // `dim` is in the Keywords wordlist — without proper PP-state reset
@@ -620,6 +645,17 @@ TEST_F(FBSciLexerTests, PreprocessorBlockBodyKeywordsHighlight) {
     );
 }
 
+TEST_F(FBSciLexerTests, PreprocessorTokenPasteUnderscore) {
+    // Issue #115: `_` inside a `##_##` token-paste is a literal identifier
+    // character being concatenated (`a##_##b` → `a_b`), not a line
+    // continuation. It must style as IdentifierPP, not a continuation comment,
+    // and must not bleed PP state onto the next line.
+    expectStyles(
+        "#define X a##_##b\n",
+        "#kkkkkk#i#ippippi "
+    );
+}
+
 // endregion
 
 // region ---------- Field Access ----------
@@ -635,6 +671,32 @@ TEST_F(FBSciLexerTests, ArrowAccessSuppressesKeyword) {
     expectStyles(
         "foo->dim ",
         "IIIPPIII "
+    );
+}
+
+TEST_F(FBSciLexerTests, ArrowAccessKeepsKeywordWhenNotIdentifier) {
+    // Issue #112: `->` followed by a non-identifier (here `(`) is not member
+    // access, so the keyword after it must still highlight.
+    expectStyles(
+        "a->(dim ",
+        "IPPP111 "
+    );
+}
+
+TEST_F(FBSciLexerTests, DotAccessKeepsKeywordWhenNotIdentifier) {
+    expectStyles(
+        "a.(dim ",
+        "IPP111 "
+    );
+}
+
+TEST_F(FBSciLexerTests, FieldAccessAcrossLineContinuation) {
+    // The member may sit on the next physical line, even with a space before the
+    // `_`: only an operator right after `.` disarms field access, so `dim` here
+    // stays suppressed (issue #112 must not regress continuation tracking).
+    expectStyles(
+        "foo. _\ndim ",
+        "IIIP C III "
     );
 }
 
@@ -737,6 +799,34 @@ TEST_F(FBSciLexerTests, FoldWorkedExample) {
         ),
         "0H|4|4W|4|4H|8|4|0"
     );
+}
+
+// `Case` lines fold one column deeper than written, so a `Select` whose cases
+// sit at its own indent still folds as a whole (#139).
+TEST_F(FBSciLexerTests, FoldSelectWithUnindentedCases) {
+    EXPECT_EQ(
+        fold("select case x\ncase 1\n    print 1\ncase else\n    print 2\nend select\n"),
+        "0H|1H|4|1H|4|0"
+    );
+}
+
+TEST_F(FBSciLexerTests, FoldSelectWithIndentedCases) {
+    EXPECT_EQ(
+        fold("select case x\n    case 1\n        print 1\nend select\n"),
+        "0H|5H|8|0"
+    );
+}
+
+TEST_F(FBSciLexerTests, FoldSingleLineCasesAreNotHeaders) {
+    EXPECT_EQ(
+        fold("select case x\nCASE 1: print 1\ncase 2: print 2\nend select\n"),
+        "0H|1|1|0"
+    );
+}
+
+TEST_F(FBSciLexerTests, FoldCaseWordPrefixIsNotCase) {
+    // An identifier merely starting with "case" is not the keyword.
+    EXPECT_EQ(fold("cases = 1\ncase_x = 2\n"), "0|0");
 }
 
 TEST_F(FBSciLexerTests, FoldIndentedRunWithoutOpenerDoesNotFold) {

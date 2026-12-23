@@ -83,7 +83,7 @@ private:
     void onBgDClick(wxAuiNotebookEvent& event);
     /// Right-click on a tab — activate it, then pop up the per-tab
     /// context menu (Close / Close Others / Show in Browser / etc).
-    void onTabRightDown(wxAuiNotebookEvent& event);
+    void onTabRightUp(wxAuiNotebookEvent& event);
 
     Context& m_ctx;
     wxDECLARE_EVENT_TABLE();

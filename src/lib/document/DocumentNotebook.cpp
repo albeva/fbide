@@ -50,7 +50,7 @@ wxBEGIN_EVENT_TABLE(DocumentNotebook, wxAuiNotebook)
     EVT_AUINOTEBOOK_PAGE_CLOSE(kNotebookId,     DocumentNotebook::onPageClose)
     EVT_AUINOTEBOOK_PAGE_CHANGED(kNotebookId,   DocumentNotebook::onPageChanged)
     EVT_AUINOTEBOOK_BG_DCLICK(kNotebookId,      DocumentNotebook::onBgDClick)
-    EVT_AUINOTEBOOK_TAB_RIGHT_DOWN(kNotebookId, DocumentNotebook::onTabRightDown)
+    EVT_AUINOTEBOOK_TAB_RIGHT_UP(kNotebookId,   DocumentNotebook::onTabRightUp)
 wxEND_EVENT_TABLE()
 // clang-format on
 
@@ -146,12 +146,12 @@ void DocumentNotebook::onPageChanged(wxAuiNotebookEvent& event) {
     m_ctx.getCompilerManager().onActiveDocumentChanged(doc);
     if (doc == nullptr) {
         m_ctx.getSideBarManager().showSymbolsFor(nullptr);
-        ui.setTitle(wxEmptyString);
+        ui.updateTitle();
         return;
     }
     doc->getEditor()->SetFocus();
     m_ctx.getSideBarManager().showSymbolsFor(doc);
-    ui.setTitle(doc->getFrameTitle());
+    ui.updateTitle();
     // A background tab that picked up an external change shows its deferred
     // info bar now that it is focused.
     m_ctx.getDocumentManager().flushExternalPending(*doc);
@@ -162,8 +162,12 @@ void DocumentNotebook::onBgDClick(wxAuiNotebookEvent& event) {
     m_ctx.getDocumentManager().newFile();
 }
 
-void DocumentNotebook::onTabRightDown(wxAuiNotebookEvent& event) {
-    event.Skip();
+void DocumentNotebook::onTabRightUp(wxAuiNotebookEvent& event) {
+    // Pop the menu on right-button *up*, not down: showing it on the down event
+    // leaves the paired button-up in flight, and wxGTK delivers that release into
+    // the freshly opened menu — dismissing it immediately (and, with the cursor
+    // over the first item, Close, taking the tab with it). By the up event the
+    // whole press/release cycle is complete, so the menu stays open. Don't Skip.
     const auto pageIdx = event.GetSelection();
     if (pageIdx == wxNOT_FOUND) {
         return;
@@ -216,6 +220,11 @@ void DocumentNotebook::onTabRightDown(wxAuiNotebookEvent& event) {
         ->Enable(entryEnabled(CommandId::Paste));
     menu.Append(+CommandId::SelectAll, m_ctx.tr("commands.selectAll.name"))
         ->Enable(entryEnabled(CommandId::SelectAll));
+
+    if (doc->getType() == DocumentType::FreeBASIC) {
+        menu.AppendSeparator();
+        menu.Append(+CommandId::Reformat, m_ctx.tr("commands.reformat.name"));
+    }
 
     menu.Bind(wxEVT_MENU, [&dm, doc](const wxCommandEvent&) { dm.closeOtherFiles(*doc); }, kTabCloseOthersId);
     menu.Bind(

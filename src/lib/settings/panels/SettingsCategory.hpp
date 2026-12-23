@@ -128,6 +128,10 @@ constexpr auto getSettingsCategoryLabelKey(const SettingsCategory cat) -> std::s
         return "lineNumbers";
     case SettingsCategory::Selection:
         return "selection";
+    case SettingsCategory::WordHighlight:
+        return "occurrences";
+    case SettingsCategory::CaretLine:
+        return "caretLine";
     case SettingsCategory::FoldMargin:
         return "fold";
     case SettingsCategory::Brace:
@@ -179,8 +183,12 @@ constexpr auto capabilityOf(const SettingsCategory category) -> SettingsCapabili
         return { .foreground = true, .background = true, .style = true, .font = true, .fontSize = true, .separator = true };
     case SettingsCategory::LineNumber:
     case SettingsCategory::Selection:
+    case SettingsCategory::WordHighlight:
     case SettingsCategory::FoldMargin:
         return { .foreground = true, .background = true, .style = false, .font = false, .fontSize = false, .separator = false };
+    case SettingsCategory::CaretLine:
+        // Background only — text on the current line keeps its syntax colours.
+        return { .foreground = false, .background = true, .style = false, .font = false, .fontSize = false, .separator = false };
     case SettingsCategory::Changes:
         // None of the standard pickers — ThemePage renders four
         // dedicated diff-state pickers in their place.
@@ -257,6 +265,8 @@ inline auto settingsCategoryTree() -> std::vector<SettingsTreeNode> {
                 { SC::Changes    },
             }},
             { SC::Selection },
+            { SC::WordHighlight },
+            { SC::CaretLine },
             { "brace", {
                 { SC::Brace    },
                 { SC::BadBrace },

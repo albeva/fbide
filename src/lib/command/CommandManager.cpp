@@ -16,14 +16,15 @@
 #include "document/Document.hpp"
 #include "document/DocumentManager.hpp"
 #include "document/DocumentPath.hpp"
-#include "document/FileSession.hpp"
 #include "editor/Editor.hpp"
 #include "editor/EditorSearchService.hpp"
 #include "format/FormatDialog.hpp"
+#include "format/QuickFormat.hpp"
 #include "help/HelpManager.hpp"
 #include "settings/SettingsDialog.hpp"
 #include "sidebar/SideBarManager.hpp"
 #include "ui/UIManager.hpp"
+#include "ui/utilities/SystemShell.hpp"
 #include "update/UpdateManager.hpp"
 #include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
@@ -44,8 +45,9 @@ wxBEGIN_EVENT_TABLE(CommandManager, wxEvtHandler)
     EVT_MENU(+CommandId::CloseProject, CommandManager::onCloseProject)
     EVT_MENU(+CommandId::NewWindow,    CommandManager::onNewWindow)
     EVT_MENU(+CommandId::Quit,         CommandManager::onQuit)
-    EVT_MENU(+CommandId::SessionLoad,  CommandManager::onSessionLoad)
-    EVT_MENU(+CommandId::SessionSave,  CommandManager::onSessionSave)
+    EVT_MENU(+CommandId::SessionNew,    CommandManager::onSessionNew)
+    EVT_MENU(+CommandId::SessionSaveAs, CommandManager::onSessionSaveAs)
+    EVT_MENU(+CommandId::SessionClose,  CommandManager::onSessionClose)
     EVT_MENU_RANGE(wxID_FILE1, wxID_FILE9, CommandManager::onFileHistory)
 
     // Edit
@@ -70,6 +72,7 @@ wxBEGIN_EVENT_TABLE(CommandManager, wxEvtHandler)
     // View
     EVT_MENU(+CommandId::Preferences, CommandManager::onSettings)
     EVT_MENU(+CommandId::Format,      CommandManager::onFormat)
+    EVT_MENU(+CommandId::Reformat,    CommandManager::onReformat)
     EVT_MENU(+CommandId::Subs,        CommandManager::onSubs)
     EVT_MENU(+CommandId::Minimap,     CommandManager::onMinimap)
     EVT_MENU(+CommandId::CompilerLog, CommandManager::onCompilerLog)
@@ -121,6 +124,7 @@ CommandManager::CommandManager(Context& ctx)
         CommandEntry { .id = +CommandId::FindNext,         .name="findNext" },
         CommandEntry { .id = +CommandId::FindPrevious,     .name="findPrevious" },
         CommandEntry { .id = +CommandId::Format,           .name="format" },
+        CommandEntry { .id = +CommandId::Reformat,         .name="reformat" },
         CommandEntry { .id = +CommandId::GotoLine,         .name="gotoLine" },
         CommandEntry { .id = +CommandId::Help,             .name="help"  },
         CommandEntry { .id = +CommandId::IndentDecrease,   .name="indentDec" },
@@ -148,8 +152,9 @@ CommandManager::CommandManager(Context& ctx)
         CommandEntry { .id = +CommandId::SaveAs,           .name="saveAs" },
         CommandEntry { .id = +CommandId::SelectAll,        .name="selectAll" },
         CommandEntry { .id = +CommandId::SelectLine,       .name="selectLine" },
-        CommandEntry { .id = +CommandId::SessionLoad,      .name="sessionLoad" },
-        CommandEntry { .id = +CommandId::SessionSave,      .name="sessionSave" },
+        CommandEntry { .id = +CommandId::SessionNew,       .name="sessionNew" },
+        CommandEntry { .id = +CommandId::SessionSaveAs,    .name="sessionSaveAs", .enabled = false },
+        CommandEntry { .id = +CommandId::SessionClose,     .name="sessionClose", .enabled = false },
         CommandEntry { .id = +CommandId::ShowExitCode,     .name="showExitCode", .kind = wxITEM_CHECK },
         CommandEntry { .id = +CommandId::Subs,             .name="viewSubs" },
         CommandEntry { .id = +CommandId::Uncomment,        .name="uncomment" },
@@ -287,12 +292,16 @@ void CommandManager::onQuit(wxCommandEvent&) {
     m_ctx.getUIManager().getMainFrame()->Close();
 }
 
-void CommandManager::onSessionLoad(wxCommandEvent&) {
-    m_ctx.getFileSession().showLoadDialog();
+void CommandManager::onSessionNew(wxCommandEvent&) {
+    m_ctx.getDocumentManager().newSession();
 }
 
-void CommandManager::onSessionSave(wxCommandEvent&) {
-    m_ctx.getFileSession().showSaveDialog();
+void CommandManager::onSessionSaveAs(wxCommandEvent&) {
+    m_ctx.getDocumentManager().saveSessionAs();
+}
+
+void CommandManager::onSessionClose(wxCommandEvent&) {
+    m_ctx.getDocumentManager().closeSession();
 }
 
 void CommandManager::onFileHistory(wxCommandEvent& event) {
@@ -398,6 +407,12 @@ void CommandManager::onFormat(wxCommandEvent&) {
     }
 }
 
+void CommandManager::onReformat(wxCommandEvent&) {
+    if (auto* doc = m_ctx.getDocumentManager().getActive(); doc != nullptr && doc->getEditor() != nullptr) {
+        QuickFormat(m_ctx).run(*doc->getEditor());
+    }
+}
+
 void CommandManager::onSubs(wxCommandEvent&) {
     m_ctx.getSideBarManager().showSymbolBrowser();
 }
@@ -431,13 +446,13 @@ void CommandManager::onKillProcess(wxCommandEvent&) {
 }
 
 void CommandManager::onCmdPrompt(wxCommandEvent&) {
-    wxExecuteEnv env;
     const auto* doc = m_ctx.getDocumentManager().getActive();
+    wxString dir;
     if (doc != nullptr && !doc->isNew()) {
         const auto parent = doc->getFilePath().parent_path();
         std::error_code ec;
         if (std::filesystem::is_directory(parent, ec)) {
-            env.cwd = toWxString(parent);
+            dir = toWxString(parent);
         }
     }
     // Resolve which configuration's terminal launcher to invoke: the
@@ -449,7 +464,7 @@ void CommandManager::onCmdPrompt(wxCommandEvent&) {
                         ? docProject->getCompilerConfig()
                         : m_ctx.getCompilerManager().catalog().resolveByPinnedSlug(std::nullopt);
     const auto terminal = cfg.terminal.IsEmpty() ? ConfigManager::getTerminal() : cfg.terminal;
-    wxExecute(terminal, wxEXEC_ASYNC, nullptr, &env);
+    SystemShell::openTerminal(dir, terminal);
 }
 
 void CommandManager::onParameters(wxCommandEvent&) {

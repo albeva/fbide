@@ -79,6 +79,12 @@ public:
     /// Hide the external-change info bar.
     void hideExternalBar();
 
+    /// Show a save-failure message in the info bar. Driven by
+    /// `Document::showSaveError`.
+    void showSaveError(const wxString& message);
+    /// Clear the save-failure message. No-op unless one is shown.
+    void dismissSaveError();
+
 private:
     /// Page resized — re-evaluate whether the minimap still fits.
     void onSize(wxSizeEvent& event);

@@ -7,6 +7,7 @@
 // ReSharper disable CppMemberFunctionMayBeConst
 #include "GeneralPage.hpp"
 #include "app/App.hpp"
+#include "app/Appearance.hpp"
 #include "app/Context.hpp"
 #include "config/ConfigManager.hpp"
 #include "document/TextEncoding.hpp"
@@ -31,6 +32,22 @@ auto eolModeChoices() -> wxArrayString {
         names.Add(wxString::FromUTF8(EolMode { value }.toString()));
     }
     return names;
+}
+
+/// Give stacked "label: dropdown" rows the width of their widest label so
+/// the dropdowns start at the same x. Null entries (hidden rows) are skipped.
+void alignLabels(const std::initializer_list<wxStaticText*> labels) {
+    int width = 0;
+    for (const auto* label : labels) {
+        if (label != nullptr) {
+            width = std::max(width, label->GetBestSize().x);
+        }
+    }
+    for (auto* label : labels) {
+        if (label != nullptr) {
+            label->SetMinSize(wxSize(width, -1));
+        }
+    }
 }
 
 /// One entry in the language dropdown: the file we persist back to
@@ -84,6 +101,9 @@ GeneralPage::GeneralPage(Context& ctx, wxWindow* parent)
     m_showWhiteSpaces = editor.get_or("whiteSpace", false);
     m_showLineEndings = editor.get_or("displayEOL", false);
     m_braceHighlight = editor.get_or("braceHighlight", true);
+    m_highlightOccurrences = editor.get_or("highlightOccurrences", true);
+    m_caretLine = editor.get_or("caretLine", true);
+    m_codeCompletion = editor.get_or("codeCompletion", true);
     m_syntaxHighlight = editor.get_or("syntaxHighlight", true);
     m_showLineNumbers = editor.get_or("lineNumbers", true);
     m_showRightMargin = editor.get_or("longLine", false);
@@ -98,22 +118,41 @@ GeneralPage::GeneralPage(Context& ctx, wxWindow* parent)
     m_configurationInStatusBar = cfg.get_or("commands.configurationInStatusBar", false);
     m_checkUpdatesOnLoad = cfg.get_or("update.checkOnStartup", true);
     m_language = currentLocaleFileName(cfg);
+    m_appearance = cfg.get_or("appearance", "");
 }
 
 void GeneralPage::create() {
+    // A "label: dropdown" row. Returns the label so stacked rows can be
+    // given a common label width (see alignLabels) and their dropdowns
+    // line up.
+    const auto choiceRow = [&](const wxString& labelText, const auto& addChoice) {
+        Unowned<wxStaticText> label;
+        hbox({ .alignment = SmartBoxSizer::Alignment::Center, .margin = false }, [&] {
+            label = text(labelText, { .expand = false });
+            addChoice()->SetMinSize(wxSize(160, -1));
+        });
+        return label;
+    };
+
+    // Editor settings. Left column: how text is edited and saved. Right
+    // column: what the editor displays. Both end with their value controls.
     hbox(tr("dialogs.settings.general.editorSettings"), { .margin = false }, [&] {
         vbox({ .proportion = 1, .margin = false }, [&] {
             checkBox(m_syntaxHighlight, tr("dialogs.settings.general.syntaxHighlight"));
-            checkBox(m_autoIndent, tr("dialogs.settings.general.autoIndent"));
             checkBox(m_transformKeywords, tr("dialogs.settings.general.transformKeywords"));
-            checkBox(m_indentGuide, tr("dialogs.settings.general.indentGuides"));
-            checkBox(m_showWhiteSpaces, tr("dialogs.settings.general.whitespace"));
-            checkBox(m_showLineEndings, tr("dialogs.settings.general.lineEndings"));
+            checkBox(m_autoIndent, tr("dialogs.settings.general.autoIndent"));
+            checkBox(m_codeCompletion, tr("dialogs.settings.general.codeCompletion"));
             checkBox(m_braceHighlight, tr("dialogs.settings.general.braceHighlight"));
-            spinCtrl(m_edgeColumn, tr("dialogs.settings.general.rightMarginWidth"), 1, 200, {});
-            hbox({ .alignment = SmartBoxSizer::Alignment::Center, .margin = false }, [&] {
-                text(tr("dialogs.settings.general.encoding"), { .expand = false });
-                choice(m_encoding, encodingChoices(), { .expand = false })->SetMinSize(wxSize(160, -1));
+            checkBox(m_highlightOccurrences, tr("dialogs.settings.general.highlightOccurrences"));
+            checkBox(m_caretLine, tr("dialogs.settings.general.caretLine"));
+            checkBox(m_autoReload, tr("dialogs.settings.general.autoReload"));
+            alignLabels({
+                choiceRow(tr("dialogs.settings.general.encoding"), [&] {
+                    return choice(m_encoding, encodingChoices(), { .expand = false });
+                }),
+                choiceRow(tr("dialogs.settings.general.eolMode"), [&] {
+                    return choice(m_eolMode, eolModeChoices(), { .expand = false });
+                }),
             });
         });
 
@@ -121,28 +160,47 @@ void GeneralPage::create() {
 
         vbox({ .proportion = 1, .margin = false }, [&] {
             checkBox(m_showLineNumbers, tr("dialogs.settings.general.lineNumbers"));
-            checkBox(m_showRightMargin, tr("dialogs.settings.general.rightMargin"));
             checkBox(m_foldMargin, tr("dialogs.settings.general.foldMargin"));
             checkBox(m_changeTracking, tr("dialogs.settings.general.changeTracking"));
-            checkBox(m_autoReload, tr("dialogs.settings.general.autoReload"));
-            checkBox(m_splashScreen, tr("dialogs.settings.general.splashScreen"));
-            checkBox(m_configurationInStatusBar, tr("dialogs.settings.general.configurationInStatusBar"));
-            checkBox(m_checkUpdatesOnLoad, tr("dialogs.settings.general.checkUpdatesOnLoad"));
+            checkBox(m_indentGuide, tr("dialogs.settings.general.indentGuides"));
+            checkBox(m_showWhiteSpaces, tr("dialogs.settings.general.whitespace"));
+            checkBox(m_showLineEndings, tr("dialogs.settings.general.lineEndings"));
+            checkBox(m_showRightMargin, tr("dialogs.settings.general.rightMargin"));
+            spinCtrl(m_edgeColumn, tr("dialogs.settings.general.rightMarginWidth"), 1, 200, {});
             spinCtrl(m_tabSize, tr("dialogs.settings.general.tabSize"), 1, 16, {});
-            hbox({ .alignment = SmartBoxSizer::Alignment::Center, .margin = false }, [&] {
-                text(tr("dialogs.settings.general.eolMode"), { .expand = false });
-                choice(m_eolMode, eolModeChoices(), { .expand = false })->SetMinSize(wxSize(160, -1));
-            });
         });
     });
 
-    // Language section. The dropdown shows each locale's `name=`
-    // header (falling back to the filename) sorted alphabetically;
-    // `m_language` keeps storing the filename so the on-disk config
-    // shape doesn't change.
-    vbox(tr("dialogs.settings.general.language"), { .margin = false }, [&] {
-        hbox({ .alignment = SmartBoxSizer::Alignment::Center, .margin = false }, [&] {
-            text(tr("dialogs.settings.general.languageSelect"), { .proportion = 1, .expand = false });
+    // FBIde settings. Left column: theme (light/dark) and language. Right
+    // column: application behaviour. Theme is hidden where wxWidgets can't
+    // switch it (e.g. Windows before 10 1903).
+    const bool showTheme = isAppearanceSupported();
+    const auto themeRow = [&] {
+        return choiceRow(tr("dialogs.settings.general.appearance"), [&] {
+            static constexpr std::array kOptions { wxApp::Appearance::System, wxApp::Appearance::Dark, wxApp::Appearance::Light };
+            wxArrayString names;
+            names.Add(tr("dialogs.settings.general.appearanceSystem"));
+            names.Add(tr("dialogs.settings.general.appearanceDark"));
+            names.Add(tr("dialogs.settings.general.appearanceLight"));
+
+            // An unset value shows as System.
+            const auto current = parseAppearance(m_appearance).value_or(wxApp::Appearance::System);
+            const auto ctrl = choice(names, { .expand = false });
+            ctrl->SetSelection(static_cast<int>(std::ranges::find(kOptions, current) - kOptions.begin()));
+            ctrl->Bind(wxEVT_CHOICE, [this](const wxCommandEvent& evt) {
+                const auto idx = evt.GetSelection();
+                if (idx >= 0 && static_cast<std::size_t>(idx) < kOptions.size()) {
+                    m_appearance = appearanceConfigKey(kOptions[static_cast<std::size_t>(idx)]);
+                }
+            });
+            return ctrl;
+        });
+    };
+    const auto languageRow = [&] {
+        // The dropdown shows each locale's `name=` header (falling back to
+        // the filename) sorted alphabetically; `m_language` keeps storing
+        // the filename so the on-disk config shape doesn't change.
+        return choiceRow(tr("dialogs.settings.general.language"), [&] {
             const auto languages = loadLanguageOptions(getContext());
 
             wxArrayString displayNames;
@@ -155,7 +213,6 @@ void GeneralPage::create() {
             }
 
             const auto ctrl = choice(displayNames, { .expand = false });
-            ctrl->SetMinSize(wxSize(200, -1));
             if (selected != wxNOT_FOUND) {
                 ctrl->SetSelection(selected);
             } else if (!displayNames.IsEmpty()) {
@@ -167,6 +224,22 @@ void GeneralPage::create() {
                     m_language = languages[static_cast<std::size_t>(idx)].fileName;
                 }
             });
+            return ctrl;
+        });
+    };
+
+    hbox(tr("dialogs.settings.general.ideSettings"), { .margin = false }, [&] {
+        vbox({ .proportion = 1, .margin = false }, [&] {
+            const Unowned<wxStaticText> themeLabel = showTheme ? themeRow() : nullptr;
+            alignLabels({ themeLabel, languageRow() });
+        });
+
+        separator();
+
+        vbox({ .proportion = 1, .margin = false }, [&] {
+            checkBox(m_splashScreen, tr("dialogs.settings.general.splashScreen"));
+            checkBox(m_checkUpdatesOnLoad, tr("dialogs.settings.general.checkUpdatesOnLoad"));
+            checkBox(m_configurationInStatusBar, tr("dialogs.settings.general.configurationInStatusBar"));
         });
     });
 
@@ -183,6 +256,9 @@ void GeneralPage::apply() {
     editor["whiteSpace"] = m_showWhiteSpaces;
     editor["displayEOL"] = m_showLineEndings;
     editor["braceHighlight"] = m_braceHighlight;
+    editor["highlightOccurrences"] = m_highlightOccurrences;
+    editor["caretLine"] = m_caretLine;
+    editor["codeCompletion"] = m_codeCompletion;
     editor["syntaxHighlight"] = m_syntaxHighlight;
     editor["lineNumbers"] = m_showLineNumbers;
     editor["longLine"] = m_showRightMargin;
@@ -197,35 +273,52 @@ void GeneralPage::apply() {
     cfg["commands"]["configurationInStatusBar"] = m_configurationInStatusBar;
     cfg["update"]["checkOnStartup"] = m_checkUpdatesOnLoad;
 
+    // Appearance is read once at startup (wx can't switch it once windows
+    // are shown), so a change is saved now and applies on the next start —
+    // the restart offered below just gets there sooner.
+    const bool appearanceChanged = m_appearance != cfg.get_or("appearance", "");
+    if (appearanceChanged) {
+        cfg["appearance"] = m_appearance;
+    }
+
     // Swap locale file if the user picked a different language. Live
     // refresh would have to update every menu/dialog/sidebar string in
     // place — too many small touch points to keep correct. Instead we
-    // confirm with the user, save the open documents to a temp session,
-    // and relaunch FBIde with `--load-session` so the new locale loads
-    // cleanly. Some editor undo state is lost; the trade-off is worth it
+    // confirm with the user, snapshot the open documents, and relaunch
+    // FBIde to restore them so the new locale loads cleanly. Some editor
+    // undo state is lost; the trade-off is worth it
     // for a rarely-changed setting.
-    if (!m_language.empty() && m_language != currentLocaleFileName(cfg)) {
-        const auto answer = wxMessageBox(
-            tr("dialogs.settings.general.languageRestart"),
-            tr("dialogs.settings.general.languageRestartTitle"),
-            wxYES_NO | wxICON_QUESTION,
-            this
-        );
-        if (answer != wxYES) {
-            // Revert the in-memory selection — config stays unchanged.
-            m_language = currentLocaleFileName(cfg);
-            return;
-        }
+    const bool languageChanged = !m_language.empty() && m_language != currentLocaleFileName(cfg);
+    if (!languageChanged && !appearanceChanged) {
+        return;
+    }
 
-        // Hand the restart over to App. The locale-path swap is
-        // committed inside the callback, which only fires after the
-        // session save succeeds — so a cancelled in-flight save
-        // leaves the language unchanged.
-        getContext().getApp().scheduleRestart([&ctx = getContext(), language = m_language]() {
+    // One prompt even when both changed: the language text covers it.
+    const auto answer = wxMessageBox(
+        tr(languageChanged ? "dialogs.settings.general.languageRestart" : "dialogs.settings.general.appearanceRestart"),
+        tr("dialogs.settings.general.languageRestartTitle"),
+        wxYES_NO | wxICON_QUESTION,
+        this
+    );
+    if (answer != wxYES) {
+        // Revert the in-memory language selection — the locale stays
+        // unchanged. A changed appearance stays saved for the next start.
+        m_language = currentLocaleFileName(cfg);
+        return;
+    }
+
+    // Hand the restart over to App. The locale-path swap is
+    // committed inside the callback, which only fires after the
+    // session save succeeds — so a cancelled in-flight save
+    // leaves the language unchanged.
+    std::function<void()> commit;
+    if (languageChanged) {
+        commit = [&ctx = getContext(), language = m_language]() {
             ctx.getConfigManager().setCategoryPath(
                 ConfigManager::Category::Locale,
                 "locales/" + language
             );
-        });
+        };
     }
+    getContext().getApp().scheduleRestart(std::move(commit));
 }

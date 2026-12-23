@@ -26,6 +26,7 @@ auto fbide::lexer::structuralKeywords() -> const std::unordered_map<std::string,
         { "select", KeywordKind::Select },
         { "asm", KeywordKind::Asm },
         { "namespace", KeywordKind::Namespace },
+        { "extern", KeywordKind::Extern },
         // Block closers
         { "end", KeywordKind::End },
         { "endif", KeywordKind::End },
@@ -48,6 +49,9 @@ auto fbide::lexer::structuralKeywords() -> const std::unordered_map<std::string,
         { "private", KeywordKind::Private },
         { "public", KeywordKind::Public },
         { "protected", KeywordKind::Protected },
+        { "const", KeywordKind::Const },
+        { "static", KeywordKind::Static },
+        { "virtual", KeywordKind::Virtual },
         // Early-exit (keeps following block keyword from opening a scope)
         { "exit", KeywordKind::Exit },
         { "continue", KeywordKind::Continue },
@@ -85,6 +89,7 @@ auto fbide::lexer::ppKeywords() -> const std::unordered_map<std::string, Keyword
         { "elseifndef", KeywordKind::PpElseIfNDef },
         // Non-block directives we care to classify
         { "include", KeywordKind::PpInclude },
+        { "define", KeywordKind::PpDefine },
     };
     return map;
 }
