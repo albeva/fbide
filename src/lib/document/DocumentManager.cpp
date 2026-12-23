@@ -806,13 +806,20 @@ void DocumentManager::onIntellisenseResult(wxThreadEvent& event) {
 
     // Dim the editor's inactive #if branches from this fresh parse (read the own
     // table before it is moved into the document).
-    if (auto* editor = doc->getEditor(); editor != nullptr) {
+    auto* editor = doc->getEditor();
+    if (editor != nullptr) {
         editor->applyInactiveRanges(
             result.own ? result.own->getInactiveRanges() : std::vector<std::pair<int, int>> {}
         );
     }
 
     doc->setSymbols(std::move(result.own), std::move(result.imported));
+
+    // The caret may already sit on a block keyword whose scope only this table
+    // knows, or whose highlight was painted from the previous one.
+    if (editor != nullptr) {
+        editor->updateKeywordMatch();
+    }
 
     // Push to the sidebar only when this document is the active one — the
     // tree always reflects the focused editor.

@@ -118,6 +118,14 @@ public:
     /// is delivered. Clears the dim when `ranges` is empty or the feature is off.
     void applyInactiveRanges(const std::vector<std::pair<int, int>>& ranges);
 
+    /// Highlight the matching opener/closer keyword when the caret is on a
+    /// block keyword (for/next, sub/end sub, ...), or the enclosing procedure
+    /// when the caret is on `Return`. Reads the document's SymbolTable scope tree,
+    /// so DocumentManager also calls it when a fresh table is delivered. Leaves the
+    /// indicators alone when the spans are already painted: changing them raises
+    /// another content update, which lands back here and would never settle.
+    void updateKeywordMatch();
+
     /// Worker-generated completion candidates arrived (routed by DocumentManager).
     /// Shown only if still wanted (`m_acceptAutoCompleteList`) and current (`seq`);
     /// otherwise discarded. Narrows the open popup as the user keeps typing.
@@ -128,6 +136,10 @@ public:
     /// state via `MarkerGet(line) & (1 << kAddedMarker)`.
     static constexpr int kAddedMarker = 0;
     static constexpr int kModifiedMarker = 1;
+
+    /// Scintilla indicator painted behind the keyword-match spans. Public so
+    /// tests can query it via `IndicatorValueAt`.
+    static constexpr int kKeywordMatchIndicator = wxSTC_INDIC_CONTAINER + 2;
 
 private:
     /// Selection captured before a line-prefix edit (comment/uncomment) so it
@@ -180,10 +192,8 @@ private:
     auto occurrenceWordAtCaret() -> wxString;
     /// Paint both occurrence indicators over every whole-word match of `word`.
     void fillOccurrences(const wxString& word);
-    /// Highlight the matching opener/closer keyword when the caret is on a
-    /// block keyword (for/next, sub/end sub, ...), or the enclosing procedure
-    /// when the caret is on `Return`. Reads the document's SymbolTable scope tree.
-    void updateKeywordMatch();
+    /// Spans the keyword match should cover at the current caret; empty for none.
+    auto keywordMatchSpans() -> std::vector<std::pair<int, int>>;
     /// Remove the keyword-match indicator.
     void clearKeywordMatch();
     /// Configure an indicator pair (background box + TEXTFORE) with the
@@ -284,6 +294,10 @@ private:
     bool m_callPostUpdate = false;        ///< Latch — triggers `postUpdateUI` on the next tick.
     wxString m_lastHighlightedWord;       ///< Identifier last painted by the occurrence highlighter; empty when none.
     bool m_matchSuppressed = false;       ///< Occurrence + keyword-match highlighting off after a text edit until the next navigation (arrow / click).
+    /// Spans last painted by the keyword match, so an unchanged match is not
+    /// repainted. `nullopt` when the indicators can no longer be trusted (text
+    /// edited, settings / theme / type reapplied) and must be painted afresh.
+    std::optional<std::vector<std::pair<int, int>>> m_keywordMatchSpans;
     /// Reusable space-joined list handed to AutoCompShow; rebuilt from each
     /// worker-delivered completion result (generation itself runs on the worker).
     wxString m_completionList;

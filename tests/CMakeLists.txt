@@ -83,6 +83,7 @@ gtest_discover_tests(tests
 add_executable(ui-tests
     ui/uimain.cpp
     ui/EditorChangeMarginTests.cpp
+    ui/EditorKeywordMatchTests.cpp
     ui/EditorTests.cpp
     ui/EditorPerfTests.cpp
 )
@@ -96,6 +97,7 @@ endif ()
 target_compile_definitions(ui-tests PRIVATE
     FBIDE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/"
     FBIDE_TEST_RESOURCES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/resources/"
+    FBIDE_SHIPPED_RESOURCES_DIR="${PROJECT_SOURCE_DIR}/resources/"
 )
 
 target_link_libraries(ui-tests PRIVATE fbide_lib compiler_options gtest)
