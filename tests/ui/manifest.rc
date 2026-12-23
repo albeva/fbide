@@ -7,3 +7,6 @@
 #ifdef __MINGW32__
 1 24 "cmake/app.manifest"
 #endif
+
+// Main frame icon — UIManager::createMainFrame loads it by name.
+appicon ICON "../../resources/images/fbide.ico"
