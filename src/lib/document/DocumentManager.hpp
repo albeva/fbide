@@ -106,10 +106,20 @@ public:
     /// Close a document. Returns false if user cancelled (unsaved changes).
     auto closeFile(Document& doc) -> bool;
 
-    /// Close all documents. Returns false if user cancelled.
+    /// Ask about the unsaved changes of each of `docs`, then save those that the
+    /// user wants to keep. Closes nothing. Returns false when the user cancelled,
+    /// in which case nothing was saved either, or when a save failed.
+    auto confirmClose(const std::vector<Document*>& docs) -> bool;
+
+    /// Close a document without asking. Its unsaved changes are lost.
+    void discardFile(Document& doc);
+
+    /// Close all documents. Returns false, with every tab still open, if the user
+    /// cancelled.
     auto closeAllFiles() -> bool;
 
-    /// Close every document except `keep`. Returns false if user cancelled.
+    /// Close every document except `keep`. Returns false, with every tab still
+    /// open, if the user cancelled.
     auto closeOtherFiles(const Document& keep) -> bool;
 
     /// Two-phase init — `UIManager::createLayout` calls this once the
@@ -289,6 +299,13 @@ public:
 private:
     /// The currently open documents (those with an editor/tab).
     [[nodiscard]] auto openDocuments() const -> std::vector<Document*>;
+
+    /// Save those of `docs` that are modified. Returns false, leaving the rest
+    /// unsaved, if a save fails or is cancelled.
+    auto saveFiles(const std::vector<Document*>& docs) -> bool;
+
+    /// Close `docs` once `confirmClose` agrees. Returns false if it doesn't.
+    auto closeFiles(const std::vector<Document*>& docs) -> bool;
 
     /// Config-derived default encoding used for freshly opened files.
     [[nodiscard]] auto defaultEncoding() const -> TextEncoding;

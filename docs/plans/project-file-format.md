@@ -137,8 +137,9 @@ last read or wrote, ignoring how the lines end. When another program changed it,
 such as `git pull`, nothing is written and the user chooses:
 
 - *Load from Disk* closes the project and opens it again. The latest change made in
-  FBIde is lost from the project; files on disk stay. When the project is being
-  closed anyway, the file is just left alone.
+  FBIde is lost from the project; files on disk stay. A file that can't be loaded,
+  for example because of merge conflicts, leaves the project open as it is. When the
+  project is being closed anyway, the file is just left alone.
 - *Overwrite* drops the changes made outside.
 
 A file that can't be written is reported once per change, and tried again with each

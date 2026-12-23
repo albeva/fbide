@@ -77,6 +77,26 @@ private:
     int m_count = 0;
 };
 
+/// Chooses a file in the dialog, and agrees to everything else.
+class ChooseFile final : public wxModalDialogHook {
+public:
+    explicit ChooseFile(const fs::path& path)
+    : m_path(toWxString(path)) {
+        Register();
+    }
+
+private:
+    auto Enter(wxDialog* dialog) -> int override {
+        auto* chooser = dynamic_cast<wxFileDialog*>(dialog);
+        if (chooser == nullptr) {
+            return wxID_YES;
+        }
+        chooser->SetPath(m_path);
+        return wxID_OK;
+    }
+    wxString m_path;
+};
+
 /// Works with the tree of an open project the way a user does.
 class ProjectTreeTests : public IdeTest {
 protected:
@@ -758,6 +778,165 @@ TEST_F(ProjectTreeTests, ClosingKeepsAProjectChangedOutside) {
     EXPECT_EQ(load.count(), 1);
     EXPECT_EQ(read("demo.fbp"), pulled);
     EXPECT_EQ(m_ctx->getWorkspaceManager().getProject(), nullptr);
+}
+
+TEST_F(ProjectTreeTests, BrokenProjectFileIsNotLoadedFromDisk) {
+    auto& workspace = m_ctx->getWorkspaceManager();
+    workspace.openFile(m_root / "main.bas");
+    write("demo.fbp", "format=1\nname=Demo\n[files]\n<<<<<<< HEAD\nd4Rb9nW=main.bas\n=======\n>>>>>>> other\n");
+    const auto conflict = read("demo.fbp");
+    ASSERT_TRUE(m_project->addFile(nullptr, "mine.bas").has_value());
+
+    const DialogAnswer load(wxID_NO, wxID_OK); // load from disk, then the error
+    EXPECT_TRUE(pumpUntil([&] { return load.count() == 2; }));
+    pump(700);
+    EXPECT_EQ(load.count(), 2);
+    EXPECT_EQ(workspace.getProject(), m_project);
+    EXPECT_NE(m_project->findByPath(m_root / "mine.bas"), nullptr);
+    EXPECT_EQ(documents().getCount(), 1U);
+    EXPECT_EQ(read("demo.fbp"), conflict);
+}
+
+// --- closing and switching ---------------------------------------------------
+
+TEST_F(ProjectTreeTests, CancelledCloseKeepsEveryTab) {
+    auto& workspace = m_ctx->getWorkspaceManager();
+    for (const char* name : { "main.bas", "src/util.bas", "src/net/socket.bas" }) {
+        workspace.openFile(m_root / name)->getEditor()->SetText("changed");
+    }
+    {
+        const DialogAnswer cancelLater(wxID_YES, wxID_CANCEL);
+        EXPECT_FALSE(workspace.closeProject(*m_project));
+        EXPECT_EQ(cancelLater.count(), 2);
+        EXPECT_TRUE(cancelLater.text().Contains("util.bas")) << cancelLater.text();
+    }
+    EXPECT_EQ(workspace.getProject(), m_project);
+    EXPECT_EQ(documents().getCount(), 3U);
+    EXPECT_EQ(documents().getModifiedCount(), 3U);
+    EXPECT_EQ(read("main.bas"), "print 1\n"); // not saved either
+    workspace.saveProjectSession();
+    EXPECT_NE(read(".fbide/session.ini").find("open=d4Rb9nW,e8Tz3kP,f2Yh7Qm"), std::string::npos) << read(".fbide/session.ini");
+
+    const DialogAnswer saveFirst(wxID_YES, wxID_NO);
+    EXPECT_TRUE(workspace.closeProject(*m_project));
+    EXPECT_EQ(saveFirst.count(), 3);
+    EXPECT_EQ(documents().getCount(), 0U);
+    EXPECT_EQ(read("main.bas"), "changed");
+    EXPECT_EQ(read("src/util.bas"), "print 2\n");
+    EXPECT_NE(read(".fbide/session.ini").find("open=d4Rb9nW,e8Tz3kP,f2Yh7Qm"), std::string::npos);
+}
+
+TEST_F(ProjectTreeTests, CancelledCloseAllKeepsEveryTab) {
+    auto& workspace = m_ctx->getWorkspaceManager();
+    std::ofstream(m_dir / "alone.bas") << "print 4\n";
+    for (const auto& path : { m_root / "main.bas", m_dir / "alone.bas", m_root / "src" / "util.bas" }) {
+        workspace.openFile(path)->getEditor()->SetText("changed");
+    }
+    const auto tabs = documents().documentsInTabOrder();
+    {
+        const DialogAnswer cancelLater(wxID_YES, wxID_CANCEL);
+        EXPECT_FALSE(documents().closeAllFiles());
+        EXPECT_EQ(cancelLater.count(), 2);
+        EXPECT_TRUE(cancelLater.text().Contains("alone.bas")) << cancelLater.text();
+    }
+    {
+        const DialogAnswer cancelLater(wxID_NO, wxID_CANCEL);
+        EXPECT_FALSE(documents().closeOtherFiles(*tabs[1]));
+        EXPECT_EQ(cancelLater.count(), 2);
+    }
+    EXPECT_EQ(documents().documentsInTabOrder(), tabs);
+    EXPECT_EQ(documents().getModifiedCount(), 3U);
+    EXPECT_EQ(read("main.bas"), "print 1\n"); // not saved either
+
+    const DialogAnswer saveFirst(wxID_YES, wxID_NO);
+    EXPECT_TRUE(documents().closeOtherFiles(*tabs[1]));
+    EXPECT_EQ(saveFirst.count(), 2);
+    EXPECT_EQ(documents().documentsInTabOrder(), std::vector { tabs[1] });
+    EXPECT_TRUE(tabs[1]->isModified());
+    EXPECT_EQ(read("main.bas"), "changed");
+    EXPECT_EQ(read("src/util.bas"), "print 2\n");
+    EXPECT_TRUE(documents().closeAllFiles());
+    EXPECT_EQ(documents().getCount(), 0U);
+}
+
+TEST_F(ProjectTreeTests, CloseAllCanSaveANewFileOverAnotherTab) {
+    std::ofstream(m_root / "alone.bas") << "print 4\n";
+    for (const char* name : { "alone.bas", "main.bas" }) { // standalone, and in the project
+        documents().newFile().getEditor()->SetText("new");
+        m_ctx->getWorkspaceManager().openFile(m_root / name)->getEditor()->SetText("changed");
+
+        const ChooseFile other(m_root / name);
+        EXPECT_TRUE(documents().closeAllFiles());
+        EXPECT_EQ(documents().getCount(), 0U);
+        EXPECT_EQ(read(name), "new");
+    }
+}
+
+TEST_F(ProjectTreeTests, SaveAllCanSaveANewFileOverAnotherTab) {
+    std::ofstream(m_root / "alone.bas") << "print 4\n";
+    for (const char* name : { "alone.bas", "main.bas" }) { // standalone, and in the project
+        auto& created = documents().newFile();
+        created.getEditor()->SetText("new");
+        m_ctx->getWorkspaceManager().openFile(m_root / name)->getEditor()->SetText("changed");
+
+        const ChooseFile other(m_root / name);
+        EXPECT_TRUE(documents().saveAllFiles());
+        EXPECT_EQ(documents().documentsInTabOrder(), std::vector { &created });
+        EXPECT_FALSE(created.isModified());
+        EXPECT_EQ(read(name), "new");
+        EXPECT_TRUE(documents().closeAllFiles());
+    }
+}
+
+TEST_F(ProjectTreeTests, FailedSwitchKeepsTheOpenProject) {
+    auto& workspace = m_ctx->getWorkspaceManager();
+    workspace.openFile(m_root / "main.bas")->getEditor()->SetText("changed");
+    const auto isUnchanged = [&] {
+        return workspace.getProject() == m_project && documents().getModifiedCount() == 1 && outline() == "lib src[net[socket.bas] util.bas] main.bas";
+    };
+    fs::create_directories(m_dir / "other");
+    std::ofstream(m_dir / "other" / "broken.fbp") << "nothing useful\n";
+    std::ofstream(m_dir / "other" / "good.fbp") << "format=1\nname=Other\n";
+    {
+        const DialogAnswer closeCurrent(wxID_YES, wxID_OK);
+        EXPECT_EQ(workspace.loadProject(m_dir / "other" / "broken.fbp"), nullptr);
+        EXPECT_EQ(closeCurrent.count(), 2) << closeCurrent.text(); // no question about unsaved files
+    }
+    EXPECT_TRUE(isUnchanged());
+    {
+        const DialogAnswer cancelSave(wxID_YES, wxID_CANCEL);
+        EXPECT_EQ(workspace.loadProject(m_dir / "other" / "good.fbp"), nullptr);
+        EXPECT_EQ(cancelSave.count(), 2);
+    }
+    EXPECT_TRUE(isUnchanged());
+
+    const DialogAnswer yes(wxID_YES);
+    const auto* other = workspace.loadProject(m_dir / "other" / "good.fbp");
+    ASSERT_NE(other, nullptr);
+    EXPECT_EQ(yes.count(), 2);
+    EXPECT_EQ(workspace.getProject(), other);
+    EXPECT_EQ(documents().getCount(), 0U);
+    EXPECT_EQ(read("main.bas"), "changed");
+}
+
+TEST_F(ProjectTreeTests, NewProjectReplacesTheOpenOneOnceItIsWritten) {
+    auto& workspace = m_ctx->getWorkspaceManager();
+    workspace.openFile(m_root / "main.bas");
+    {
+        const ChooseFile unwritable(m_root / "missing" / "new.fbp");
+        EXPECT_EQ(workspace.newProject(), nullptr);
+    }
+    EXPECT_EQ(workspace.getProject(), m_project);
+    EXPECT_EQ(documents().getCount(), 1U);
+
+    const ChooseFile same(m_root / "demo.fbp"); // replaces the open project
+    const auto* created = workspace.newProject();
+    ASSERT_NE(created, nullptr);
+    EXPECT_EQ(workspace.getProject(), created);
+    EXPECT_TRUE(created->getRoot()->getFolder()->children.empty());
+    EXPECT_EQ(read("demo.fbp").find("main.bas"), std::string::npos);
+    EXPECT_TRUE(fs::exists(m_root / "main.bas"));
+    EXPECT_EQ(documents().getCount(), 0U);
 }
 
 TEST_F(ProjectTreeTests, ChangedIncludeWithoutTabIsReadAgain) {

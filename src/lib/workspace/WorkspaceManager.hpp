@@ -65,13 +65,15 @@ public:
     /// project is already open, prompts the user to close it, open the new
     /// project in a separate window, or cancel. Re-opening the already-open
     /// project is a no-op that returns it. Returns the loaded project, or
-    /// nullptr when the user cancels or chooses a new window.
+    /// nullptr when it can't be loaded or the user cancels or chooses a new
+    /// window; the open project stays open then.
     auto loadProject(const std::filesystem::path& path) -> Project*;
 
     /// Create a brand-new empty project: prompt for the `.fbp` save location,
-    /// then (if a project is already open) confirm and close it first, write the
-    /// empty project file, and open it. Returns the new project, or nullptr when
-    /// the user cancels at any step.
+    /// write the empty project file, and open it in place of the project that is
+    /// already open, after asking about that. Returns the new project, or nullptr
+    /// when the user cancels at any step or the file can't be written; the open
+    /// project stays open then.
     auto newProject() -> Project*;
 
     /// The currently open persistent project, or nullptr when none is open.
@@ -107,8 +109,9 @@ public:
     /// Close a persistent project: prompt to save each open, modified member,
     /// tear down its editors/tabs, then drop the project (its nodes own the
     /// documents, so they are destroyed with it). Returns false — leaving the
-    /// project open — when the user cancels a save prompt. The shared ephemeral
-    /// project is permanent and never closed this way.
+    /// project open with all its tabs — when the user cancels a save prompt or a
+    /// save fails. The shared ephemeral project is permanent and never closed
+    /// this way.
     auto closeProject(Project& project) -> bool;
 
     /// Apply a document's saved per-project session state (scroll, caret,
@@ -182,6 +185,21 @@ private:
     /// restore the active tab. The tree's expanded/selected state is restored
     /// by `ProjectTreeView` on construction.
     void restoreProjectSession();
+
+    /// Read the project file at `path` without opening the project. Tells the
+    /// user why when that fails, and returns null.
+    [[nodiscard]] auto readProject(const std::filesystem::path& path) const -> std::unique_ptr<Project>;
+
+    /// Open `project`. Closes the one that is open without asking, so call
+    /// `confirmCloseProject` for that first.
+    auto installProject(std::unique_ptr<Project> project) -> Project*;
+
+    /// The first half of `closeProject`, which the user can cancel: ask about
+    /// unsaved files, and save the session.
+    auto confirmCloseProject(const Project& project) -> bool;
+
+    /// The second half of `closeProject`: close the tabs and drop the project.
+    void dropProject(Project& project);
 
     /// The open project changed its name or tree: bring the rest up to date.
     void onProjectChanged();

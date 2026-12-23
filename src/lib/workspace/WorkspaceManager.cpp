@@ -63,6 +63,13 @@ auto findMember(Project& project, const std::filesystem::path& path) -> Project:
     }
     return nullptr;
 }
+
+/// The documents of `project` that have a tab, in the order of the tabs.
+auto openMembers(const DocumentManager& docManager, const Project& project) -> std::vector<Document*> {
+    auto docs = docManager.documentsInTabOrder();
+    std::erase_if(docs, [&project](const Document* doc) { return doc->getProject() != &project; });
+    return docs;
+}
 } // namespace
 
 WorkspaceManager::WorkspaceManager(Context& ctx)
@@ -164,10 +171,7 @@ auto WorkspaceManager::loadProject(const std::filesystem::path& path) -> Project
             m_ctx.tr("project.switch.cancel")
         );
         switch (dlg.ShowModal()) {
-        case wxID_YES: // Close the current project, then open the new one below.
-            if (!closeProject(*m_project)) {
-                return nullptr; // user cancelled a save prompt — keep current project
-            }
+        case wxID_YES: // Open the new project in place of the current one, below.
             break;
         case wxID_NO: { // Open the new project in a separate window (process).
             const auto exe = wxStandardPaths::Get().GetExecutablePath();
@@ -179,6 +183,16 @@ auto WorkspaceManager::loadProject(const std::filesystem::path& path) -> Project
         }
     }
 
+    // Read it first: when that fails, or the user cancels, the current project
+    // stays open.
+    auto loaded = readProject(path);
+    if (loaded == nullptr || (m_project != nullptr && !confirmCloseProject(*m_project))) {
+        return nullptr;
+    }
+    return installProject(std::move(loaded));
+}
+
+auto WorkspaceManager::readProject(const std::filesystem::path& path) const -> std::unique_ptr<Project> {
     auto loaded = Project::loadFrom(path, m_ctx.getCompilerManager().catalog(), m_ctx.getConfigManager());
     if (!loaded) {
         wxMessageBox(
@@ -189,12 +203,20 @@ auto WorkspaceManager::loadProject(const std::filesystem::path& path) -> Project
         );
         return nullptr;
     }
-    m_project = loaded->get();
-    m_projects.emplace(m_project->getId(), std::move(*loaded));
+    return std::move(*loaded);
+}
+
+auto WorkspaceManager::installProject(std::unique_ptr<Project> project) -> Project* {
+    if (m_project != nullptr) {
+        dropProject(*m_project);
+    }
+    m_project = project.get();
+    m_projects.emplace(m_project->getId(), std::move(project));
+    m_project->session()->load(); // again, as closing the same project has written it
     m_project->onChange([this] { onProjectChanged(); });
     m_projectSaveProblemShown = false;
 
-    m_ctx.getFileHistory().addFile(path);
+    m_ctx.getFileHistory().addFile(m_project->getProjectFile());
     m_ctx.getSideBarManager().showProjectTree(*m_project);
     m_ctx.getUIManager().syncProjectCommands();
     claimOpenDocuments(); // before the session reopens the same files
@@ -230,15 +252,13 @@ auto WorkspaceManager::newProject() -> Project* {
     }
     const auto projectFile = toFsPath(dlg.GetPath());
 
-    // Close the current project first (prompts to save its members); abort the
-    // whole operation if the user cancels a save there.
-    if (m_project != nullptr && !closeProject(*m_project)) {
+    // Everything the user can cancel comes before the file is written, which may
+    // replace that of the current project.
+    if (m_project != nullptr && !confirmCloseProject(*m_project)) {
         return nullptr;
     }
 
-    // Write an empty project file, then open it through the normal load path
-    // (which registers it, shows the tree, records it in the recent files, and
-    // enables Close Project).
+    // Write an empty project file, then open it like any other.
     const Project draft(
         m_ctx.getCompilerManager().catalog(), m_ctx.getConfigManager(),
         toWxString(projectFile.stem()), projectFile.parent_path()
@@ -252,7 +272,8 @@ auto WorkspaceManager::newProject() -> Project* {
         );
         return nullptr;
     }
-    return loadProject(projectFile);
+    auto created = readProject(projectFile);
+    return created != nullptr ? installProject(std::move(created)) : nullptr;
 }
 
 auto WorkspaceManager::ephemeral() -> EphemeralProject& {
@@ -319,25 +340,34 @@ auto WorkspaceManager::documents() const -> std::vector<Document*> {
 }
 
 auto WorkspaceManager::closeProject(Project& project) -> bool {
+    if (!confirmCloseProject(project)) {
+        return false;
+    }
+    dropProject(project);
+    return true;
+}
+
+auto WorkspaceManager::confirmCloseProject(const Project& project) -> bool {
+    auto& docManager = m_ctx.getDocumentManager();
+    if (!docManager.confirmClose(openMembers(docManager, project))) {
+        return false;
+    }
     // Snapshot the session (open documents, active tab, tree state) while the
-    // editors and tree are still alive, before tearing anything down. When the
-    // user prefers a project file that was changed on disk, closing leaves it.
+    // editors and tree are still alive. When the user prefers a project file that
+    // was changed on disk, closing leaves it.
     if (&project == m_project) {
         saveProjectSession();
-        pauseProjectSave(true);
     }
-    // Run each open member through the full close pipeline so the user is
-    // prompted to save modified files; bail (leaving the project open) on
-    // cancel. closeFile keeps a persistent-project document alive (editor-less)
-    // under its node — the documents themselves are owned by the project's
-    // nodes and are destroyed with it on erase below. Iterates a snapshot, so
-    // the per-document teardown can't invalidate the loop.
+    return true;
+}
+
+void WorkspaceManager::dropProject(Project& project) {
+    pauseProjectSave(true); // not while only some of the documents are open
+    // This keeps a persistent-project document alive (editor-less) under its node;
+    // the documents are destroyed with the project below.
     auto& docManager = m_ctx.getDocumentManager();
-    for (auto* document : project.getDocuments()) {
-        if (document->hasView() && !docManager.closeFile(*document)) {
-            pauseProjectSave(false);
-            return false;
-        }
+    for (auto* document : openMembers(docManager, project)) {
+        docManager.discardFile(*document);
     }
     // Drop the cached handle + sidebar view *before* the owning unique_ptr is
     // erased (which would leave `project` dangling).
@@ -348,7 +378,6 @@ auto WorkspaceManager::closeProject(Project& project) -> bool {
     }
     m_projects.erase(project.getId());
     pauseProjectSave(false);
-    return true;
 }
 
 void WorkspaceManager::applyDocumentSession(Document& doc) {
@@ -458,9 +487,9 @@ void WorkspaceManager::onProjectSaveDue() {
         return;
     }
     if (!saveProjectSession()) {
-        const auto path = m_project->getProjectFile();
-        if (closeProject(*m_project)) {
-            loadProject(path);
+        auto loaded = readProject(m_project->getProjectFile());
+        if (loaded != nullptr && confirmCloseProject(*m_project)) {
+            installProject(std::move(loaded));
         }
     }
 }

@@ -591,38 +591,51 @@ void DocumentManager::promptRestartIfConfig(const std::filesystem::path& path) c
 }
 
 auto DocumentManager::saveAllFiles() -> bool {
-    for (auto* doc : m_ctx.getWorkspaceManager().documents()) {
-        if (doc->isModified()) {
-            if (!saveFile(*doc)) {
-                return false;
-            }
-        }
-    }
-    return true;
+    return saveFiles(documentsInTabOrder());
+}
+
+auto DocumentManager::saveFiles(const std::vector<Document*>& docs) -> bool {
+    return std::ranges::all_of(docs, [this](auto* doc) {
+        // Saving a new file over an open one closes the other, which may be next.
+        return !contains(doc) || !doc->isModified() || saveFile(*doc);
+    });
 }
 
 auto DocumentManager::closeFile(Document& doc) -> bool {
-    if (doc.isModified()) {
+    if (!confirmClose({ &doc })) {
+        return false;
+    }
+    discardFile(doc);
+    return true;
+}
+
+auto DocumentManager::confirmClose(const std::vector<Document*>& docs) -> bool {
+    std::vector<Document*> wanted;
+    for (auto* doc : docs) {
+        if (!doc->isModified()) {
+            continue;
+        }
+        wxString message = m_ctx.tr("messages.fileModifiedFormat");
+        message.Replace("{file}", doc->getTitle());
         const auto result = wxMessageBox(
-            wxString::Format(m_ctx.tr("messages.fileModifiedFormat"), doc.getTitle()),
+            message,
             m_ctx.tr("messages.fileModifiedTitle"),
             wxYES_NO | wxCANCEL | wxICON_EXCLAMATION,
             m_ctx.getUIManager().getMainFrame()
         );
-
         if (result == wxCANCEL) {
             return false;
         }
         if (result == wxYES) {
-            if (!saveFile(doc)) {
-                return false;
-            }
+            wanted.push_back(doc);
         }
     }
+    return saveFiles(wanted);
+}
 
-    // Past the Cancel/Save prompt — the close is committed now. Drop the
-    // intellisense graph entry + completion context here (not before the prompt,
-    // so a cancelled close doesn't evict them and lose completion until re-parse).
+void DocumentManager::discardFile(Document& doc) {
+    // Only now that the close is certain: a cancelled one would lose completion
+    // until the next parse.
     closeDocumentIntellisense(&doc);
 
     // Capture the document's session state before its editor is torn down —
@@ -655,25 +668,26 @@ auto DocumentManager::closeFile(Document& doc) -> bool {
         ui.updateTitle();
         ui.clearDocumentStatus();
     }
-
-    return true;
 }
 
 auto DocumentManager::closeAllFiles() -> bool {
-    // Snapshot the open tabs first — closeFile mutates ownership + notebook.
-    for (auto* doc : openDocuments()) {
-        if (!closeFile(*doc)) {
-            return false;
-        }
-    }
-    return true;
+    return closeFiles(documentsInTabOrder());
 }
 
 auto DocumentManager::closeOtherFiles(const Document& keep) -> bool {
-    // Snapshot first — closeFile mutates ownership + notebook.
-    for (auto* doc : openDocuments()) {
-        if (doc != &keep && !closeFile(*doc)) {
-            return false;
+    auto docs = documentsInTabOrder();
+    std::erase(docs, &keep);
+    return closeFiles(docs);
+}
+
+auto DocumentManager::closeFiles(const std::vector<Document*>& docs) -> bool {
+    if (!confirmClose(docs)) {
+        return false;
+    }
+    // Look at the tabs again: saving may have closed some of `docs`.
+    for (auto* doc : documentsInTabOrder()) {
+        if (std::ranges::find(docs, doc) != docs.end()) {
+            discardFile(*doc);
         }
     }
     return true;
@@ -1293,7 +1307,7 @@ auto DocumentManager::deletePath(const std::filesystem::path& path, const std::f
     if (!m_watcher->withoutWatching(erase)) {
         return false;
     }
-    // Collect first — closeFile mutates the open-document set.
+    // Collect first — discardFile mutates the open-document set.
     std::vector<Document*> victims;
     for (auto* doc : openDocuments()) {
         if (!doc->isNew() && (samePath(doc->getFilePath(), path) || underPath(doc->getFilePath(), path))) {
@@ -1301,8 +1315,7 @@ auto DocumentManager::deletePath(const std::filesystem::path& path, const std::f
         }
     }
     for (auto* doc : victims) {
-        doc->setModified(false); // the file is gone; close without prompting to save
-        closeFile(*doc);
+        discardFile(*doc);
     }
     return true;
 }
