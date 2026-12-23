@@ -7,7 +7,6 @@
 #include "Project.hpp"
 #include "ProjectSession.hpp"
 #include "config/ConfigManager.hpp"
-#include "config/Version.hpp"
 #include "document/Document.hpp"
 #include "document/DocumentType.hpp"
 #include "utils/PathConversions.hpp"
@@ -18,18 +17,15 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// A leaf name must be a single path component — non-empty, no separators.
-auto isValidLeafName(const wxString& name) -> bool {
-    return !name.empty() && !name.Contains("/") && !name.Contains("\\");
-}
-
 // Ordering for a folder's children: folders before files, then
-// case-insensitive by filename.
+// case-insensitive by filename. Names differing only by case still get a fixed
+// order, so the project file doesn't change between saves.
 auto nameLess(const Project::Node* lhs, const Project::Node* rhs) -> bool {
     if (lhs->isFolder() != rhs->isFolder()) {
         return lhs->isFolder(); // folders before files
     }
-    return lhs->name().CmpNoCase(rhs->name()) < 0;
+    const auto order = lhs->name().CmpNoCase(rhs->name());
+    return order != 0 ? order < 0 : lhs->name() < rhs->name();
 }
 
 // Validate that no file in the subtree still has an open editor/tab — its
@@ -42,16 +38,6 @@ void assertNoOpenEditor(const Project::Node* node) {
     }
     for (const auto* child : node->getFolder()->children) {
         assertNoOpenEditor(child);
-    }
-}
-
-// Parse a base-62 id string back to a node id; nullopt when malformed (the
-// `Node::Id` string constructor throws on bad input).
-auto parseNodeId(const wxString& text) -> std::optional<Project::Node::Id> {
-    try {
-        return Project::Node::Id { text };
-    } catch (...) {
-        return std::nullopt;
     }
 }
 
@@ -72,12 +58,26 @@ auto Project::makeDocument(const fs::path& path) const -> std::unique_ptr<Docume
 
 auto Project::makeNodeId() const -> Node::Id {
     // Random ids practically never collide, but guarantee uniqueness within the
-    // project by re-rolling on the rare clash with an existing node.
+    // project by re-rolling on the rare clash with an existing node. Ids that
+    // differ only by case clash too: they are INI keys, which ignore case.
+    const auto clashes = [this](const Node::Id id) {
+        const auto text = id.string();
+        return std::ranges::any_of(m_nodes | std::views::keys, [&text](const Node::Id other) {
+            return text.IsSameAs(other.string(), false);
+        });
+    };
     auto id = Node::Id::generate();
-    while (m_nodes.contains(id)) {
+    while (clashes(id)) {
         id = Node::Id::generate();
     }
     return id;
+}
+
+auto Project::isValidName(const wxString& name) -> bool {
+    if (name.empty() || name == "." || name == ".." || name.Contains("/") || name.Contains("\\")) {
+        return false;
+    }
+    return !toFsPath(name).has_root_name(); // "C:x" would replace the parent path
 }
 
 void Project::createRoot(fs::path rootDir) {
@@ -133,7 +133,7 @@ auto Project::addFolder(Node* parent, const wxString& name) -> std::expected<Nod
         parent = m_root;
     }
     assert(parent->isFolder() && "parent must be a folder");
-    if (!isValidLeafName(name)) {
+    if (!isValidName(name)) {
         return std::unexpected(Error::InvalidName);
     }
 
@@ -158,7 +158,7 @@ auto Project::addFile(Node* parent, const wxString& name) -> std::expected<Node*
         parent = m_root;
     }
     assert(parent->isFolder() && "parent must be a folder");
-    if (!isValidLeafName(name)) {
+    if (!isValidName(name)) {
         return std::unexpected(Error::InvalidName);
     }
 
@@ -286,7 +286,7 @@ auto Project::moveNode(Node* node, Node* newParent) -> std::expected<void, Error
 auto Project::renameNode(Node* node, const wxString& newName) -> std::expected<void, Error> {
     assert(node != nullptr);
     assert(node != m_root && "cannot rename the project root");
-    if (!isValidLeafName(newName)) {
+    if (!isValidName(newName)) {
         return std::unexpected(Error::InvalidName);
     }
 
@@ -461,161 +461,23 @@ void Project::sortTree(Node* folder) {
 }
 
 auto Project::saveTo(const fs::path& projectFile) const -> std::expected<void, Error> {
-    wxFileConfig cfg(wxEmptyString, wxEmptyString, wxEmptyString, wxEmptyString, 0);
-    cfg.Write("/format", 1L);
-    cfg.Write("/version", Version::fbide().asString());
-    cfg.Write("/name", m_name);
-
-    for (const auto& nodePtr : m_nodes | std::views::values) {
-        const Node* node = nodePtr.get();
-        if (node == m_root) {
-            continue;
-        }
-        const wxString idStr = node->id.string();
-        const wxString group = node->isFolder() ? "/folders/" : "/files/";
-        cfg.Write(group + idStr, node->name());
-        cfg.SetPath(group + idStr);
-        if (node->parent != m_root) {
-            cfg.Write("parent", node->parent->id.string());
-        }
-        // A file's project-meaningful document state (encoding, EOL, type
-        // override) is versioned in the .fbp so the project builds even without
-        // the per-user session file. Folders have no document.
-        if (const auto* file = node->getFile(); file != nullptr && file->doc != nullptr) {
-            file->doc->setSessionAttributes(cfg, SessionScope::Project);
-        }
-        cfg.SetPath("/");
-    }
-
-    wxFFileOutputStream out(toWxString(projectFile));
-    if (!out.IsOk()) {
+    if (!ProjectFile::write(projectFile, *this)) {
         return std::unexpected(Error::IoError);
     }
-    cfg.Save(out, wxConvUTF8);
     return {};
 }
 
 auto Project::loadFrom(const fs::path& projectFile, CompilerConfigCatalog& catalog, ConfigManager& config)
-    -> std::expected<std::unique_ptr<Project>, Error> {
-    wxFFileInputStream in(toWxString(projectFile));
-    if (!in.IsOk()) {
-        return std::unexpected(Error::IoError);
+    -> std::expected<std::unique_ptr<Project>, ProjectFile::Error> {
+    auto project = std::make_unique<Project>(catalog, config, toWxString(projectFile.stem()), projectFile.parent_path());
+    if (auto result = ProjectFile::read(projectFile, *project); !result) {
+        return std::unexpected(std::move(result).error());
     }
-    wxFileConfig cfg(in, wxConvUTF8);
-
-    wxString name = cfg.Read("/name", wxEmptyString);
-    if (name.empty()) {
-        name = toWxString(projectFile.stem());
-    }
-
-    auto project = std::make_unique<Project>(catalog, config, std::move(name), projectFile.parent_path());
-    if (const auto built = project->buildFromConfig(cfg); !built) {
-        return std::unexpected(built.error());
-    }
+    project->sortTree(project->m_root);
     project->m_projectFile = projectFile;
     project->m_session = std::make_unique<ProjectSession>(projectFile);
     project->m_session->load();
     return project;
-}
-
-auto Project::buildFromConfig(wxFileConfig& cfg) -> std::expected<void, Error> {
-    // Collect folder + file entry names (UUIDs) up front — wxFileConfig's
-    // entry iteration is stateful, so it must not interleave with other reads.
-    const auto collect = [&cfg](const wxString& group) {
-        std::vector<wxString> uuids;
-        cfg.SetPath(group);
-        wxString name;
-        long cookie = 0;
-        for (bool ok = cfg.GetFirstEntry(name, cookie); ok; ok = cfg.GetNextEntry(name, cookie)) {
-            uuids.push_back(name);
-        }
-        cfg.SetPath("/");
-        return uuids;
-    };
-    const auto folderUuids = collect("/folders");
-    const auto fileUuids = collect("/files");
-
-    // Parse folders into id → {basename, optional<parentId>}.
-    struct ParsedFolder {
-        fs::path basename;
-        std::optional<Node::Id> parent;
-    };
-    std::unordered_map<Node::Id, ParsedFolder> parsedFolders;
-    for (const auto& uuidWx : folderUuids) {
-        const auto id = parseNodeId(uuidWx);
-        if (!id) {
-            return std::unexpected(Error::FormatError);
-        }
-        ParsedFolder parsed { toFsPath(cfg.Read("/folders/" + uuidWx, wxEmptyString)), std::nullopt };
-        if (const wxString parentWx = cfg.Read("/folders/" + uuidWx + "/parent", wxEmptyString); !parentWx.empty()) {
-            const auto parentId = parseNodeId(parentWx);
-            if (!parentId) {
-                return std::unexpected(Error::FormatError);
-            }
-            parsed.parent = parentId;
-        }
-        parsedFolders.emplace(*id, std::move(parsed));
-    }
-
-    // Materialise folders in dependency order (parents before children),
-    // adopting their UUIDs. A non-empty residue means a cycle or a dangling
-    // parent reference.
-    std::unordered_map<Node::Id, Node*> folderNodes;
-    std::size_t remaining = parsedFolders.size();
-    for (bool progress = true; remaining > 0 && progress;) {
-        progress = false;
-        for (const auto& [id, parsed] : parsedFolders) {
-            if (folderNodes.contains(id)) {
-                continue;
-            }
-            Node* parent = nullptr;
-            if (!parsed.parent) {
-                parent = m_root;
-            } else if (const auto it = folderNodes.find(*parsed.parent); it != folderNodes.end()) {
-                parent = it->second;
-            } else {
-                continue; // parent not built yet
-            }
-            folderNodes.emplace(id, attachNode(parent, id, parent->path / parsed.basename, Node::Folder {}));
-            --remaining;
-            progress = true;
-        }
-    }
-    if (remaining > 0) {
-        return std::unexpected(Error::FormatError);
-    }
-
-    // Materialise files under their parent folder (or the root).
-    for (const auto& uuidWx : fileUuids) {
-        const auto id = parseNodeId(uuidWx);
-        if (!id) {
-            return std::unexpected(Error::FormatError);
-        }
-        const auto basename = toFsPath(cfg.Read("/files/" + uuidWx, wxEmptyString));
-        Node* parent = m_root;
-        if (const wxString parentWx = cfg.Read("/files/" + uuidWx + "/parent", wxEmptyString); !parentWx.empty()) {
-            const auto parentId = parseNodeId(parentWx);
-            if (!parentId) {
-                return std::unexpected(Error::FormatError);
-            }
-            const auto it = folderNodes.find(*parentId);
-            if (it == folderNodes.end()) {
-                return std::unexpected(Error::FormatError); // dangling parent reference
-            }
-            parent = it->second;
-        }
-        auto* node = attachNode(parent, *id, parent->path / basename, Node::File {});
-        // Restore the file's project-scope document state (encoding, EOL, type
-        // override) onto its editor-less document.
-        if (auto* doc = node->document()) {
-            cfg.SetPath("/files/" + uuidWx);
-            doc->loadSessionAttributes(cfg, SessionScope::Project);
-            cfg.SetPath("/");
-        }
-    }
-
-    sortTree(m_root);
-    return {};
 }
 
 void Project::save() const {

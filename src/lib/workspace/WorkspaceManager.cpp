@@ -23,6 +23,26 @@
 using namespace fbide;
 
 namespace {
+/// Explain to the user why a project file could not be loaded.
+auto loadErrorMessage(const Context& ctx, const ProjectFile::Error& error) -> wxString {
+    const auto message = [&] -> wxString {
+        switch (error.kind) {
+        case ProjectFile::Error::Kind::Unreadable:
+            return ctx.tr("project.error.loadFailed");
+        case ProjectFile::Error::Kind::NotAProject:
+            return ctx.tr("project.error.notAProject");
+        case ProjectFile::Error::Kind::NewerFormat:
+            return ctx.tr("project.error.newerFormat");
+        case ProjectFile::Error::Kind::InvalidEntry:
+            return ctx.tr("project.error.invalidEntry");
+        case ProjectFile::Error::Kind::UnknownFolder:
+            return ctx.tr("project.error.unknownFolder");
+        }
+        return {};
+    }();
+    return error.where.empty() ? message : message + "\n\n" + error.where;
+}
+
 /// The project's node for the file at `path`, or null when it isn't a member.
 /// Identity is on-disk sameness (see `DocumentManager::findByPath`); the exact
 /// path lookup only spares the scan in the common case.
@@ -143,7 +163,7 @@ auto WorkspaceManager::loadProject(const std::filesystem::path& path) -> Project
     auto loaded = Project::loadFrom(path, m_ctx.getCompilerManager().catalog(), m_ctx.getConfigManager());
     if (!loaded) {
         wxMessageBox(
-            m_ctx.tr("project.error.loadFailed"),
+            loadErrorMessage(m_ctx, loaded.error()),
             m_ctx.tr("project.error.title"),
             wxICON_ERROR | wxOK,
             m_ctx.getUIManager().getMainFrame()

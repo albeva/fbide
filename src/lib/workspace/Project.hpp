@@ -7,6 +7,7 @@
 #pragma once
 #include "pch.hpp"
 #include "ProjectBase.hpp"
+#include "ProjectFile.hpp"
 #include "utils/Identifier.hpp"
 #include "utils/PathConversions.hpp"
 
@@ -71,7 +72,6 @@ public:
         IoError,     ///< Filesystem operation failed.
         InvalidName, ///< Name is empty or contains a path separator.
         OutOfTree,   ///< Target path lives outside the project root.
-        FormatError, ///< `.fbp` could not be parsed (malformed / dangling reference).
     };
 
     /// How `removeNode` treats the on-disk artifact.
@@ -149,6 +149,9 @@ public:
 
     // --- Tree management ---------------------------------------------------
 
+    /// Whether `name` can name a file or folder: a single path component.
+    [[nodiscard]] static auto isValidName(const wxString& name) -> bool;
+
     /// Create a new subfolder `name` under `parent` (null → root): makes the
     /// real directory and adds the node. `Error::Clash` if the directory
     /// already exists (the caller may `addExisting` it instead).
@@ -212,9 +215,9 @@ public:
 
     // --- Persistence -------------------------------------------------------
 
-    /// Write the project name + folder/file structure to `projectFile` (the
-    /// `.fbp`), overwriting it wholesale. Per-user session state is not
-    /// touched. `Error::IoError` if the file cannot be written.
+    /// Write the project to `projectFile` (the `.fbp`), overwriting it
+    /// wholesale — see `ProjectFile` for the layout. Per-user session state is
+    /// not touched. `Error::IoError` if the file cannot be written.
     [[nodiscard]] auto saveTo(const std::filesystem::path& projectFile) const -> std::expected<void, Error>;
 
     /// Re-write the backing `.fbp` (structure + per-file type overrides) to
@@ -223,14 +226,12 @@ public:
     /// `WorkspaceManager::persistProjectFile`.
     void save() const;
 
-    /// Construct a project from a `.fbp`: parse the name + structure and
-    /// rebuild the tree (preserving node UUIDs), anchored at
-    /// `projectFile.parent_path()`. Subsequent mutations auto-save back to
-    /// this file. `Error::IoError` when unreadable, `Error::FormatError` when
-    /// the contents are malformed.
+    /// Construct a project from a `.fbp`, rebuilding the tree with its stored
+    /// node ids, anchored at `projectFile.parent_path()`. Subsequent mutations
+    /// auto-save back to this file.
     [[nodiscard]] static auto loadFrom(
         const std::filesystem::path& projectFile, CompilerConfigCatalog& catalog, ConfigManager& config
-    ) -> std::expected<std::unique_ptr<Project>, Error>;
+    ) -> std::expected<std::unique_ptr<Project>, ProjectFile::Error>;
 
     // --- ProjectBase interface --------------------------------------------
 
@@ -261,6 +262,9 @@ public:
     [[nodiscard]] auto getCapabilities() const -> std::uint8_t override { return 0; }
 
 private:
+    /// Attaches nodes under their stored ids while loading.
+    friend class ProjectFileReader;
+
     /// Create the root node bound to `rootDir`.
     void createRoot(std::filesystem::path rootDir);
 
@@ -268,15 +272,15 @@ private:
     /// no event sink yet — `DocumentManager` sets the sink when it opens it).
     [[nodiscard]] auto makeDocument(const std::filesystem::path& path) const -> std::unique_ptr<Document>;
 
-    /// Mint a node id that is unique within this project: a random id, re-rolled
-    /// on the (astronomically rare) clash with an existing node.
+    /// Mint a node id that is unique within this project, ignoring case: a random
+    /// id, re-rolled on the (astronomically rare) clash with an existing node.
     [[nodiscard]] auto makeNodeId() const -> Node::Id;
 
     /// Allocate a node under `parent`, register it in the arena + path index,
     /// and append it to the parent's children (caller re-sorts).
     auto attachNode(Node* parent, std::filesystem::path path, Node::Entry entry) -> Node*;
     /// Overload that adopts an explicit `id` — used when loading a `.fbp` so
-    /// node UUIDs round-trip. No filesystem side-effects.
+    /// node ids round-trip. No filesystem side-effects.
     auto attachNode(Node* parent, Node::Id id, std::filesystem::path path, Node::Entry entry) -> Node*;
 
     /// Find-or-create the folder node for directory `dir` (must exist on disk
@@ -299,10 +303,6 @@ private:
 
     /// Recursively sort `folder` and every descendant folder per its `SortOrder`.
     void sortTree(Node* folder);
-
-    /// Rebuild the tree from a parsed `.fbp` config (folders then files,
-    /// preserving UUIDs). `Error::FormatError` on malformed input.
-    auto buildFromConfig(wxFileConfig& cfg) -> std::expected<void, Error>;
 
     /// Persist to `m_projectFile` when set (no-op otherwise). Called after
     /// every successful mutation so the `.fbp` always mirrors the model.

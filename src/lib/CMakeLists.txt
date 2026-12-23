@@ -107,6 +107,7 @@ target_sources(fbide_lib
     workspace/EphemeralProject.cpp
     workspace/Project.cpp
     workspace/ProjectBase.cpp
+    workspace/ProjectFile.cpp
     workspace/ProjectSession.cpp
     workspace/WorkspaceManager.cpp
     workspace/settings/ProjectGeneralPage.cpp
@@ -225,6 +226,7 @@ target_sources(fbide_lib
     workspace/EphemeralProject.hpp
     workspace/Project.hpp
     workspace/ProjectBase.hpp
+    workspace/ProjectFile.hpp
     workspace/ProjectSession.hpp
     workspace/WorkspaceManager.hpp
     workspace/settings/ProjectGeneralPage.hpp
