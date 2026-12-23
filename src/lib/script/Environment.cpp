@@ -24,18 +24,6 @@ auto isValidName(const std::string_view name) -> bool {
 /// Statements that the parser turns into calls.
 constexpr std::array<std::string_view, 10> kStatements { "Open", "Open Pipe", "Close", "Print #", "Write #", "Input #", "Line Input #", "Get", "Put", "Seek #" };
 
-/// Check `name` or `group.name`. After a dot, scripts can use reserved words.
-void checkName(const std::string& name) {
-    const auto dot = name.find('.');
-    const auto first = name.substr(0, dot);
-    if (!isValidName(first) || (dot != std::string::npos && !isValidName(std::string_view { name }.substr(dot + 1)))) {
-        misuse(name, "not a valid name");
-    }
-    if (const auto* word = findReservedWord(first); word != nullptr && (!isFunctionWord(word->kind) || dot != std::string::npos)) {
-        misuse(name, "a word of the language");
-    }
-}
-
 auto haveSameTypes(const Signature& left, const Signature& right) -> bool {
     return std::ranges::equal(left.parameters, right.parameters, {}, &Parameter::type, &Parameter::type);
 }
@@ -124,8 +112,8 @@ auto Environment::find(const std::string_view name) const -> const Entry* {
     return it == m_entries.end() ? nullptr : &it->second;
 }
 
-auto Environment::hasGroup(const std::string_view group) const -> bool {
-    const auto prefix = toLower(group) + ".";
+auto Environment::hasNamespace(const std::string_view name) const -> bool {
+    const auto prefix = toLower(name) + ".";
     const auto it = m_entries.lower_bound(prefix);
     return it != m_entries.end() && it->first.starts_with(prefix);
 }
@@ -157,6 +145,30 @@ auto Environment::fingerprint() const -> std::uint64_t {
         addTo(writer, overloads);
     }
     return hashOf(writer.bytes());
+}
+
+void Environment::checkName(const std::string& name) const {
+    const std::string_view view { name };
+    for (auto dot = view.find('.'); dot != std::string_view::npos; dot = view.find('.', dot + 1)) {
+        const auto space = view.substr(0, dot);
+        if (!isValidName(space.substr(space.rfind('.') + 1))) {
+            misuse(name, "not a valid name");
+        }
+        if (find(space) != nullptr) {
+            misuse(name, quote(space) + " isn't a namespace");
+        }
+    }
+    if (!isValidName(view.substr(view.rfind('.') + 1))) {
+        misuse(name, "not a valid name");
+    }
+    if (hasNamespace(name)) {
+        misuse(name, "there is a namespace with this name");
+    }
+    // After a dot, scripts can use reserved words.
+    const auto first = view.substr(0, view.find('.'));
+    if (const auto* word = findReservedWord(first); word != nullptr && (!isFunctionWord(word->kind) || first != view)) {
+        misuse(name, "a word of the language");
+    }
 }
 
 void Environment::add(const std::string& name, Entry entry) {

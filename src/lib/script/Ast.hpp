@@ -39,7 +39,7 @@ struct LiteralExpression {
 
 /// `name` or `name(arguments)`. Replaced by the checker.
 struct NameExpression {
-    std::string name;
+    std::string name; ///< With a dot in front for `..name`, see `Names`.
     std::optional<std::vector<ExpressionPtr>> arguments;
     bool isStatement = false; ///< A statement such as `Open`, see `Environment::statement`.
 };
@@ -139,7 +139,7 @@ struct Expression {
 struct TypeName {
     Position position;
     BaseType base = BaseType::Invalid;
-    std::string record {};
+    std::string record {}; ///< Can have a namespace in front, see `Names`.
 };
 
 /// Bounds of an array as written. Both are empty for `()`.
@@ -232,7 +232,7 @@ struct SelectStatement {
 
 struct ForStatement {
     Position position;
-    std::string name;
+    std::string name;                    ///< Can have a namespace in front, when it isn't declared here.
     std::optional<TypeName> typeName {}; ///< Declares the variable when set.
     ExpressionPtr start {};
     ExpressionPtr limit {};
@@ -323,11 +323,25 @@ struct ProcedureStatement {
     Procedure* procedure;
 };
 
+/// `Namespace path ... End Namespace`, with declarations only.
+struct NamespaceStatement {
+    std::string path {}; ///< One name, or several with dots.
+    Block body {};
+};
+
+struct UsingStatement {
+    struct Item {
+        Position position;
+        std::string path {};
+    };
+    std::vector<Item> items {};
+};
+
 struct Statement {
     using Node = std::variant<
         DimStatement, ConstStatement, TypeStatement, AssignStatement, CallStatement, IfStatement, SelectStatement, ForStatement,
         LoopStatement, JumpStatement, ReturnStatement, PrintStatement, FileStatement, ReDimStatement, EraseStatement, EndStatement,
-        ProcedureStatement
+        ProcedureStatement, NamespaceStatement, UsingStatement
     >;
 
     Position position;

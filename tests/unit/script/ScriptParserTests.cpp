@@ -223,6 +223,41 @@ TEST(ScriptParserTests, TypeRefusesWhatIsNotAField) {
     EXPECT_EQ(errors("If 1 Then\nType A\nn As Integer\nEnd Type\nEnd If"), "2: A Type has to be outside of procedures and blocks\n");
 }
 
+TEST(ScriptParserTests, Namespaces) {
+    const auto parsed = parse("Namespace A.B\nDim x As Integer\nNamespace C : Sub S() : End Sub : End Namespace\nEnd Namespace");
+    const auto& outer = first<NamespaceStatement>(parsed);
+    EXPECT_EQ(outer.path, "A.B");
+    ASSERT_EQ(outer.body.size(), 2);
+    EXPECT_EQ(std::get<NamespaceStatement>(outer.body[1]->node).path, "C");
+    EXPECT_EQ(errors("Namespace A\nDim x As Integer"), "2: Missing 'End Namespace' for the 'Namespace' in line 1\n");
+    EXPECT_EQ(errors("End Namespace"), "1: 'End Namespace' without the start of its block\n");
+    EXPECT_EQ(errors("Namespace\nEnd Namespace"), "1: Expected the name of the namespace\n");
+    EXPECT_EQ(errors("Namespace A.For\nEnd Namespace"), "1: 'For' is a word of the language, use another name\n");
+    EXPECT_EQ(errors("If 1 Then Namespace A"), "1: A Namespace can't be inside of a procedure or block\n");
+    // The end of the block before it is missing.
+    EXPECT_EQ(errors("Sub S()\nNamespace A\nEnd Namespace"), "2: Missing 'End Sub' for the 'Sub' in line 1\n");
+    EXPECT_EQ(errors("Namespace A\nSub S()\nEnd Namespace"), "3: Missing 'End Sub' for the 'Sub' in line 2\n");
+}
+
+TEST(ScriptParserTests, UsingAndPaths) {
+    const auto parsed = parse("Using A, .B, ..C.D.Next");
+    std::string paths;
+    for (const auto& item : first<UsingStatement>(parsed).items) {
+        paths += item.path + " ";
+    }
+    EXPECT_EQ(paths, "A .B .C.D.Next ");
+    EXPECT_EQ(expression("..a.b + .c(1)"), "(.a.b + .c(1))");
+    EXPECT_EQ(first<DimStatement>(parse("Dim a As ..B.C")).variables[0].typeName->record, ".B.C");
+    EXPECT_EQ(first<ForStatement>(parse("For A.i = 1 To 2 : Next a.I")).name, "A.i");
+    EXPECT_EQ(calls("..Show 1, 2"), ".Show(1,2)");
+    EXPECT_EQ(errors("ReDim ..a(1)\nErase .a, ..b\nInput #1, ..a"), "");
+    EXPECT_EQ(errors("Using A,"), "1: Expected the name of a namespace\n");
+    EXPECT_EQ(errors("Using A."), "1: Expected a name after '.'\n");
+    EXPECT_EQ(errors("Print ."), "1: Expected a name after '.'\n");
+    EXPECT_EQ(errors("...a = 1"), "1: Expected a statement\n");
+    EXPECT_EQ(errors("Print Using \"##\"; 1\nPrint #1, Using \"##\"; 1"), "1: Scripts have no 'Print Using'. Join the text with '&'\n2: Scripts have no 'Print Using'. Join the text with '&'\n");
+}
+
 TEST(ScriptParserTests, Assignments) {
     const auto parsed = parse("a(1).b = c = 2");
     EXPECT_EQ(show(first<AssignStatement>(parsed).target), "a(1).b");

@@ -36,6 +36,7 @@ See proposal.md for the motivation. What shapes the approach:
 | `Value` | `Type`, `Value`, `Array`, `Record`, numbers to text and back |
 | `Operators` | what operators do with types and values, conversions |
 | `Environment`, `HostTypes.hpp` | what the host provides, and how C++ functions become functions of a script |
+| `Names` | what a script has declared, and the rules for finding a name |
 | `Checker` | names, types and conversions, written into the tree |
 | `Bytecode`, `Generator` | instructions, and the translation of the checked tree to them |
 | `Machine` | executes bytecode |
@@ -91,7 +92,7 @@ env.function("ReadText", { "path" },
   Other types don't compile. Records declared with `Type` can't be passed to the host. Parameter names and default values can't be deduced and are given in a list; names appear in error messages.
 - **An optional first parameter `Call&`** gives access to the run: resolve a path against the script's folder, print, check for cancelling, and `state<T>()`, which gives the one `T` of this run. The library keeps its open files, the search of `Dir` and changed environment variables there. So `Call` doesn't know any of them, and a host can do the same.
 - **Statements with a syntax of their own** (`Open`, `Print #`) are registered with `env.statement("Open", …)`, otherwise like a function. The parser knows how they are written, the library what they do, see D15.
-- **Groups** are part of the name, with one dot. The checker resolves `A.B` as one name.
+- **Namespaces** are part of the name: `App.Editor.Open` is in `App.Editor`, which is in `App`. The environment keeps full names, and the checker finds them like those of a script, see D18. This is how FBIde will offer its parts later: a few namespaces, and nearly nothing outside of them.
 - **Overloads:** several functions with one name, chosen by the checker: exact types first, then implicit conversions; a tie is an error. Procedures of a script can't be overloaded, as nothing needs it.
 - **Wrong use by the host** (invalid name, same signature twice, too many defaults) throws `std::invalid_argument` when it is registered. That is a bug in the host, found by the first test that builds the environment.
 - **The library has no other way in.** `Kill` is registered like `Greeting`. Only what needs special syntax or works on any array is part of the language: `Print`, `IIf`, `LBound`, `UBound`, `ReDim`, `Erase`, `End`.
@@ -138,7 +139,7 @@ Level 14 is easy to get wrong: `1 OrElse 0 AndAlso 0` is 0.
 
 ### D6: Checker
 
-Two passes: the first collects the constants, types and procedures of the main program, in this order, so they are known in the whole script. The second checks the statements. The parser knows only names, members and arguments, as it can't tell `a(1)` from a call; the checker replaces these nodes. It stores in the tree: the type of each expression, explicit conversion nodes, the slot of each variable, and the procedure or host function of each call. So the generator looks up no names and decides nothing about types.
+Two passes: the first collects the namespaces, constants, types and procedures of the main program, in this order, so they are known in the whole script. The second checks the statements. `Names` keeps what a script has declared and knows the rules for finding it, see D18. The parser knows only names, members and arguments, as it can't tell `a(1)` from a call; the checker replaces these nodes. It stores in the tree: the type of each expression, explicit conversion nodes, the slot of each variable, and the procedure or host function of each call. So the generator looks up no names and decides nothing about types.
 
 - Comparing numbers or strings gives an `Integer`, -1 or 0. Comparing two `Boolean` gives a `Boolean`.
 - `\`, `Mod`, `Shl`, `Shr` and the bitwise operators round `Double` operands first.
@@ -223,7 +224,7 @@ A checked tree is translated to bytecode, which a stack machine executes. The tr
 
 - `runProcess` is one function with an implementation for Windows (`CreateProcessW`) and one for POSIX systems (`fork`, `execve`). It starts a program with a folder, an environment and a text as its input, passes on output while it arrives, and returns the exit code. It uses no threads: it asks both pipes for data and the process whether it ended, and waits 10 ms in between when nothing happened.
 - `Shell` passes the command to `cmd.exe /c` or `/bin/sh -c` exactly as FreeBASIC does, so the same quoting works.
-- Cancelling ends the whole tree of processes, with a job on Windows and a process group elsewhere. Programs that a script leaves running in the background are not ended when the script ends normally.
+- Cancelling ends the whole tree of processes, with a job on Windows and a process group elsewhere. On Windows it waits for all of them, as they keep their folder and files until they have ended. Programs that a script leaves running in the background are not ended when the script ends normally.
 - Input comes from a temporary file that the system deletes, not from a pipe. So a program that writes while it reads can't block the script.
 - `Open Pipe` for reading runs the command to its end and keeps the output, and for writing keeps the text and runs the command at `Close`. A real pipe in both directions would need a thread or non-blocking writes, and gives a build script nothing. The difference shows only with commands that never end.
 - Output of programs is passed on as bytes. A program that writes in the code page of the console gives that text.
@@ -248,6 +249,27 @@ if (!script) { /* compile, then store script->save() */ }
 - Loading takes a tenth to a third of the time of compiling. In a release build, a script of 84 lines compiles in 0.12 ms and loads in 0.02 ms, and one of 3,500 lines in 6 ms and 0.6 ms. Reading a small file takes at least 0.03 ms. So for scripts of usual size a host gains more by keeping the `Script` in memory, and files are worth it for large ones.
 
 *Alternatives:* saving the checked tree is larger, and still needs the generator. Checking the time of the source file is quicker than reading it, but wrong after `git checkout` or copying.
+
+### D18: Namespaces
+
+The rules are those of FreeBASIC 1.10.1, tried out with small programs, as the manual leaves some open.
+
+- `Names` stores each declaration under its full name in lower case, such as `log.count`. A namespace is only a name that others start with. So blocks with the same name join without any work, and `A.B` in the head needs no node for `A`.
+- **Order for a name without a prefix:** blocks of the procedure; the script's names in the namespaces around, innermost first, and outside; the host's names in the same places; names through `Using`, the script's first. The first hit wins, only within `Using` two hits are an error. The host comes after the whole script and not at each level, or a new host name `App.Log` would replace the script's global `Log` in its `Namespace App`.
+- **The first part of a dotted name decides.** When `A` in `A.x` is found, `x` has to be in it. There is no second try further out, as in FreeBASIC.
+- The parser can't tell `log.count` from a field, so it makes the same nodes. The checker reads as many names as belong to namespaces, and treats the rest as fields. `Dim`, `Using`, `For` and types keep a dotted name as text, and `.Name` for one outside of all namespaces.
+- **`Using` counts from its line on.** The checker goes through the declarations several times, and each time forgets and adds the `Using` in the order of the text. In a procedure or block it belongs to that scope.
+- **Variables of a namespace are slots of the main program**, like `Dim Shared`. Their values are constant, and are set before the program starts. So the block itself does nothing when the program gets to it, and a procedure can be called above it.
+- The bytecode doesn't know namespaces.
+
+Different from FreeBASIC. A script that both accept still means the same in both:
+
+- Types, constants and procedures of a namespace can be used above it. `Using` can name a namespace that comes later.
+- `Dim text As String = "abc"` is allowed in a namespace, as with `Dim Shared`.
+- `C.x`, where `C` has `Using A, B` and both have an `x`, is ambiguous. FreeBASIC takes the first.
+- `Declare` in the namespace with the procedure outside, `Alias`, and namespaces without a name are refused.
+
+*Alternative:* a tree of namespace objects. It needs a parent and children for each, and a second structure for the host's names, and finds the same.
 
 ## Risks / Trade-offs
 

@@ -46,6 +46,9 @@ auto Parser::parsePrint() -> Statement::Node {
 
 auto Parser::parsePrintItems(const bool isWrite) -> std::vector<PrintStatement::Item> {
     std::vector<PrintStatement::Item> items;
+    if (at(TokenKind::Using)) {
+        fail(ErrorCode::Unsupported, peek().position, "Scripts have no 'Print Using'. Join the text with '&'");
+    }
     while (!atStatementEnd()) {
         auto& item = items.emplace_back();
         if (isWrite || (!at(TokenKind::Semicolon) && !at(TokenKind::Comma))) {
@@ -93,7 +96,7 @@ auto Parser::parseLineInput() -> FileStatement {
 }
 
 auto Parser::parseTarget() -> ExpressionPtr {
-    if (!at(TokenKind::Name)) {
+    if (!atReference()) {
         failExpected("a variable");
     }
     return parseReference();

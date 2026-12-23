@@ -49,6 +49,8 @@ private:
 
     // Statements
     void generate(const Block& block);
+    /// Give the variables of all namespaces in `block` their first values.
+    void generateNamespaces(const Block& block);
     void generate(const DimStatement& statement);
     void generate(const ConstStatement& statement);
     void generate(const TypeStatement& statement);
@@ -66,6 +68,8 @@ private:
     void generate(const EraseStatement& statement);
     void generate(const EndStatement& statement);
     void generate(const ProcedureStatement& statement);
+    void generate(const NamespaceStatement& statement);
+    void generate(const UsingStatement& statement);
     void generateArray(const VariableDeclaration& variable);
     /// Body of a loop. Gives the jumps out of it.
     [[nodiscard]] auto generateLoop(const Block& body, JumpTarget target) -> Exits;

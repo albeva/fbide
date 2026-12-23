@@ -88,8 +88,27 @@ functions have to remember. It is made when it is first used, and
 `RunState::finish` is called when the script ends without an error. The open
 files are such a state.
 
+## Namespaces
+
+Dots in a name put it in namespaces, which work like those of a script:
+
+```cpp
+environment->function("App.Editor.Open", { "path" }, open);
+```
+```freebasic
+App.Editor.Open("main.bas")
+
+Using App
+Editor.Open("main.bas")
+```
+
+A namespace needs no registration of its own. It can't have the name of a
+function, constant or variable.
+
 Names of a script win over names of the host. So adding names doesn't break
-scripts that exist.
+scripts that exist. There is one exception, as in FreeBASIC: a name without a
+namespace comes before those that a script gets through `Using`. So put new
+names in a namespace.
 
 ## Saving compiled scripts
 

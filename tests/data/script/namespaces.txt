@@ -1,0 +1,85 @@
+' Namespaces: nested, in several parts, with Using, and names that hide others
+Dim Shared count As Integer = 100
+
+Namespace Assets
+    Const Limit = 3
+
+    Type Item
+        path As String
+        size As Integer
+    End Type
+
+    Dim count As Integer
+    Dim items(1 To Limit) As Item
+
+    Function IsFull() As Boolean
+        Return count = Limit
+    End Function
+
+    Sub Add(path As String, size As Integer = 1)
+        If IsFull() Then
+            Print "no room for "; path
+            Return
+        End If
+        count += 1
+        ..count -= 1
+        items(count).path = path
+        items(count).size = size
+    End Sub
+End Namespace
+
+Namespace Assets.Report
+    Dim lines As Integer = 0
+
+    Sub Show()
+        For i As Integer = 1 To count
+            Print items(i).path; items(i).size
+            lines += 1
+        Next
+        Print "lines:"; lines; " left:"; ..count
+    End Sub
+End Namespace
+
+' Another part of the same namespace
+Namespace assets
+    Function Total() As Integer
+        Dim sum As Integer
+        For i As Integer = 1 To count
+            sum += items(i).size
+        Next
+        Return sum
+    End Function
+End Namespace
+
+Function Largest() As Assets.Item
+    Using Assets
+    Dim best As Item
+    For i As Integer = 1 To Limit
+        If items(i).size > best.size Then best = items(i)
+    Next
+    Return best
+End Function
+
+Assets.Add("a.png", 5)
+Assets.Add "b.png"
+Assets.Add "c.png", 7
+Assets.Add "d.png"
+Assets.Report.Show()
+
+Dim item As Assets.Item = Largest()
+Print item.path; item.size; Assets.Total(); Assets.Limit
+
+' The global `count` stays the global one
+Using Assets, Assets.Report
+Print count; Assets.count; lines; Total()
+Show()
+
+Namespace Debug
+    Const Folder = "bin/debug"
+End Namespace
+Namespace Release
+    Const Folder = "bin/release"
+    Using Debug
+End Namespace
+Print Debug.Folder; " "; Release.Folder
+If 1 Then Using Debug : Print Folder

@@ -178,14 +178,21 @@ public:
 
     /// Whether it has ended, at the latest after `milliseconds`.
     [[nodiscard]] auto waitFor(const DWORD milliseconds) const -> bool { return WaitForSingleObject(m_process.get(), milliseconds) == WAIT_OBJECT_0; }
+    /// End everything, and wait until it has ended and closed its files.
     void terminate() const {
         constexpr DWORD kLongest = 5000;
+        const auto others = openPrograms();
         if (m_job != nullptr) {
             TerminateJobObject(m_job.get(), EXIT_FAILURE);
         } else {
             TerminateProcess(m_process.get(), EXIT_FAILURE);
         }
-        WaitForSingleObject(m_process.get(), kLongest);
+        const auto end = GetTickCount64() + kLongest;
+        std::ignore = waitFor(kLongest);
+        for (const auto& other : others) {
+            const auto now = GetTickCount64();
+            WaitForSingleObject(other.get(), now < end ? static_cast<DWORD>(end - now) : 0);
+        }
     }
     [[nodiscard]] auto exitCode() const -> std::int64_t {
         DWORD code = 0;
@@ -194,6 +201,26 @@ public:
     }
 
 private:
+    /// All running programs of the job. Its own count of them can't be used, as
+    /// it goes down before they have closed their files.
+    [[nodiscard]] auto openPrograms() const -> std::vector<Handle> {
+        std::vector<Handle> programs;
+        if (m_job == nullptr) {
+            return programs;
+        }
+        constexpr std::size_t kMost = 1000;
+        std::vector<ULONG_PTR> memory((sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) / sizeof(ULONG_PTR)) + kMost);
+        auto* list = reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST*>(memory.data());
+        // With more programs than fit, it fails after filling the list.
+        QueryInformationJobObject(m_job.get(), JobObjectBasicProcessIdList, list, static_cast<DWORD>(memory.size() * sizeof(ULONG_PTR)), nullptr);
+        for (const auto id : std::span { &list->ProcessIdList[0], list->NumberOfProcessIdsInList }) {
+            if (Handle program { OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(id)) }; program != nullptr) {
+                programs.push_back(std::move(program));
+            }
+        }
+        return programs;
+    }
+
     Handle m_process;
     Handle m_job;
 };

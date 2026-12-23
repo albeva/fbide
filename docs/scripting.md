@@ -17,7 +17,7 @@ A script is checked completely before it runs. An error in the last line is repo
 
 Scripts have no syntax of their own. What they share with FreeBASIC means the same in both (64-bit FreeBASIC, `-lang fb`).
 
-**Not in scripts:** classes, methods, inheritance, operators for types, `Enum`, `Union`, `Namespace`, pointers, the preprocessor (`#include`, `#define`, ...), `Goto`, `Gosub` and labels, `Static`, `With`, `Asm`, input from the keyboard, `Random` files, `Lock`, and all number and string types except the four below. A script that uses one of these is refused with a message that names it.
+**Not in scripts:** classes, methods, inheritance, operators for types, `Enum`, `Union`, pointers, the preprocessor (`#include`, `#define`, ...), `Goto`, `Gosub` and labels, `Static`, `With`, `Asm`, input from the keyboard, `Random` files, `Lock`, and all number and string types except the four below. A script that uses one of these is refused with a message that names it.
 
 **Different:**
 
@@ -29,7 +29,7 @@ Scripts have no syntax of their own. What they share with FreeBASIC means the sa
 - `Print #` and `Input #` stop the script when the file isn't open for them.
 - What other programs write goes to the output of the script. `Open Pipe` runs the command when the pipe is opened for reading, or closed after writing. See [Programs](#programs).
 - `Dir` returns names in sorted order.
-- Procedures need no `Declare`, and a script can use names of functions such as `Name` for its own variables.
+- Procedures need no `Declare`, and those of a namespace are written inside of it. A script can use names of functions such as `Name` for its own variables.
 
 **Added:** functions such as `Split`, `Glob` and `MakeFolders`. The tables below mark them with **+**.
 
@@ -227,6 +227,72 @@ xx 6
 ```
 
 As in FreeBASIC, text, records and arrays are passed by reference, and numbers by value. `ByRef` and `ByVal` choose another way.
+
+### Namespaces
+
+`Namespace` keeps names together that belong together. Outside of it, they are used with its name in front. So two namespaces can have the same names, and a longer script stays easy to read.
+
+```freebasic
+Dim Shared count As Integer = 10
+
+Namespace Assets
+    Const Folder = "assets"
+    Dim count As Integer = 0
+
+    Sub Add(file As String)
+        count += 1                    ' the closest one: Assets.count
+        ..count += 1                  ' the one outside of all namespaces
+        Print Folder & "/" & file
+    End Sub
+End Namespace
+
+Namespace Assets.Icons
+    Sub Add(size As Integer)
+        Assets.Add("icon" & size & ".png")
+    End Sub
+End Namespace
+
+Assets.Add("logo.png")
+Assets.Icons.Add 32
+Print Assets.count; count
+```
+```text
+assets/logo.png
+assets/icon32.png
+ 2 12
+```
+
+- A namespace has only declarations: `Dim`, `Const`, `Type`, `Sub`, `Function`, `Using` and other namespaces. It can't be inside of a procedure or block.
+- Its variables are visible in all procedures, as with `Dim Shared`. They have their first values before the script starts, so these have to be constant.
+- Several blocks with the same name add to the same namespace.
+
+`Using` makes the names of a namespace available without its name in front, until the end of the procedure, block or namespace.
+
+```freebasic
+Namespace Debug
+    Const Folder = "bin/debug"
+End Namespace
+
+Namespace Release
+    Const Folder = "bin/release"
+    Const Level = 3
+End Namespace
+
+Sub Show()
+    Using Release
+    Print Folder; Level
+End Sub
+
+Show
+Using Debug, Release
+Print Level; " "; Debug.Folder
+```
+```text
+bin/release 3
+ 3 bin/debug
+```
+
+Names that are found without `Using` win, such as those of the procedure or of the script. Here `Print Folder` in the last line would be an error, as both namespaces have one.
 
 ### Output and the end
 

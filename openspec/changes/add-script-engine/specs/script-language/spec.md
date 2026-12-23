@@ -22,14 +22,14 @@ A construct that is valid both in a script and in FreeBASIC (64-bit, `-lang fb`)
 - **THEN** it prints `-1 0true`, because comparing two `Boolean` values gives a `Boolean`
 
 ### Requirement: The syntax is that of FreeBASIC
-A script SHALL use only syntax that FreeBASIC (64-bit, `-lang fb`) has. A few rules are relaxed: a procedure can be called before its definition without `Declare`, a name can be a word that only some FreeBASIC statements reserve, such as `Output`, and host names can be in a group. What the host provides are ordinary functions, constants and variables.
+A script SHALL use only syntax that FreeBASIC (64-bit, `-lang fb`) has. A few rules are relaxed: a procedure can be called before its definition without `Declare`, a name can be a word that only some FreeBASIC statements reserve, such as `Output`, and names in a namespace, types and constants can be used before their declaration. What the host provides are ordinary functions, constants and variables.
 
 #### Scenario: Syntax of other dialects
 - **WHEN** a script contains `For Each file In files`
 - **THEN** it is refused with a syntax error in that line
 
 ### Requirement: Unsupported FreeBASIC features are refused by name
-A script that uses a FreeBASIC feature which the language lacks SHALL be refused before it runs, with a message that names the feature. This covers `Class`, `Enum`, `Union`, methods, inheritance and default values in a `Type`, type aliases, `Namespace`, pointers, preprocessor directives, `Goto`, `Gosub`, labels, `Static`, `With`, `Asm`, `Err`, `Input` from the keyboard, `Random` files, `Lock`, `Open Com`, `Cons`, `Err`, `Lpt` and `Scrn`, and other numeric and string types.
+A script that uses a FreeBASIC feature which the language lacks SHALL be refused before it runs, with a message that names the feature. This covers `Class`, `Enum`, `Union`, methods, inheritance and default values in a `Type`, type aliases, pointers, preprocessor directives, `Goto`, `Gosub`, labels, `Static`, `With`, `Asm`, `Err`, `Input` from the keyboard, `Random` files, `Lock`, `Open Com`, `Cons`, `Err`, `Lpt` and `Scrn`, and other numeric and string types.
 
 #### Scenario: Preprocessor line
 - **WHEN** a script contains `#include "file.bi"`
@@ -214,6 +214,62 @@ The language SHALL support `Sub` and `Function` with typed parameters, default v
 #### Scenario: Wrong argument
 - **WHEN** a script passes a `String` to a parameter declared `As Integer`
 - **THEN** it is refused, and the message names the parameter and the procedure
+
+### Requirement: Namespaces
+A script SHALL be able to group variables, constants, types, procedures and other namespaces with `Namespace Name` and `End Namespace`, outside of procedures and blocks. `Namespace A.B` is the same as `B` in `A`. Several blocks with one name add to the same namespace. Outside, its names are used with the name of the namespace in front, as in `A.B.Name`. In a namespace only declarations are allowed.
+
+#### Scenario: Same name in two namespaces
+- **WHEN** the namespaces `Debug` and `Release` both have a function `Folder`
+- **THEN** `Debug.Folder()` and `Release.Folder()` call their own function
+
+#### Scenario: Namespace in several parts
+- **WHEN** a script has two blocks `Namespace Log`, the first with a variable and the second with a procedure that uses it
+- **THEN** the procedure finds the variable without a prefix
+
+#### Scenario: Statement that isn't a declaration
+- **WHEN** a namespace contains `Print "x"`
+- **THEN** the script is refused with a message that a namespace has only declarations
+
+#### Scenario: Declaration outside of its namespace
+- **WHEN** a script contains `Sub Log.Show()` or `Dim Log.count As Integer`
+- **THEN** it is refused with a message that names are declared inside of their namespace
+
+### Requirement: Variables of a namespace
+A variable of a namespace SHALL exist for the whole run and be visible in all procedures, as with `Dim Shared`. Its initial value and the bounds of an array have to be constant. It has this value before the first line of the script runs.
+
+#### Scenario: Change in a procedure
+- **WHEN** a procedure of the namespace `Log` changes its variable `count`
+- **THEN** the main program sees the new value as `Log.count`
+
+#### Scenario: Procedure called above the namespace
+- **WHEN** a script calls `Log.Show()`, which prints a variable, above the namespace that has `Dim count As Integer = 5`
+- **THEN** it prints ` 5`
+
+### Requirement: Names are found from the inside out
+A name without a prefix SHALL be looked up first in the blocks of the procedure, then in the namespaces around it, the innermost first, then outside of all namespaces. So the closest declaration hides the others. `..Name`, or `.Name`, is the one outside of all namespaces. A namespace can't have the name of a variable, constant, type or procedure of the script in the same place.
+
+#### Scenario: Name of a namespace hides a global one
+- **WHEN** a script and its namespace `A` both have a variable `x`, and a procedure in `A` prints `x` and `..x`
+- **THEN** it prints first the variable of `A`, then the global one
+
+#### Scenario: Variable with the name of a namespace
+- **WHEN** a script has a namespace `Log` and a variable `log`
+- **THEN** it is refused, as the name is already used
+
+### Requirement: Using
+`Using A, B` SHALL make the names of namespaces available without a prefix: from its line to the end of the procedure, block or namespace that contains it. A namespace that has a `Using` offers these names from outside too. Every other name with the same spelling that can be found without it wins, also one of the host such as `Left`. A name that several namespaces offer is an error where a script uses it, not where `Using` stands.
+
+#### Scenario: Using in a procedure
+- **WHEN** a procedure runs `Using Log` and then `Show()`
+- **THEN** it calls `Log.Show`, and `Show()` after the procedure is an unknown name
+
+#### Scenario: Ambiguous name
+- **WHEN** a script has `Using A, B`, both have a constant `Size`, and it uses `Size`
+- **THEN** it is refused at that use, and the message names `A.Size` and `B.Size`
+
+#### Scenario: Closer names win
+- **WHEN** a script has a global variable `x`, a namespace `A` with an `x`, and `Using A`
+- **THEN** `x` is the global variable, and `A.x` the other one
 
 ### Requirement: Passing arguments
 Without `ByVal` or `ByRef`, numbers and `Boolean` SHALL be passed by value, and `String`, records and arrays by reference, as in FreeBASIC. A variable passed by reference must have exactly the type of the parameter. Other expressions passed by reference are passed as a temporary copy.

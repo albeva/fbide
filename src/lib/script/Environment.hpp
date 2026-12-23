@@ -19,7 +19,8 @@ namespace fbide::script {
  *     env.function("Greeting", { "who" }, [](const std::string& who) { return "Hi " + who; });
  *
  * Types come from the C++ code: `bool`, `std::int64_t`, `double`, `std::string`,
- * and for parameters and variables `std::vector` of these. A name can be in a group, as in `App.Version`.
+ * and for parameters and variables `std::vector` of these. Dots put a name in a
+ * namespace, as in `App.Version` or `App.Editor.Open`.
  * Wrong use, such as a name that is taken, throws `std::invalid_argument`,
  * because it is a mistake in the host and not in a script.
  *
@@ -68,9 +69,10 @@ public:
         addStatement(bind(name, std::move(callable)), parameters);
     }
 
-    /// Find a name or `group.name`, ignoring case.
+    /// Find a full name such as `App.Editor.Open`, ignoring case.
     [[nodiscard]] auto find(std::string_view name) const -> const Entry*;
-    [[nodiscard]] auto hasGroup(std::string_view group) const -> bool;
+    /// Whether there are names in a namespace such as `App` or `App.Editor`.
+    [[nodiscard]] auto hasNamespace(std::string_view name) const -> bool;
     /// The forms of a statement, or nullptr when the host doesn't provide it.
     [[nodiscard]] auto findStatement(std::string_view name) const -> const std::vector<HostFunction>*;
     /// All names in lower case, sorted.
@@ -92,6 +94,8 @@ private:
         add(name, HostVariable { .name = name, .type = detail::typeOf<T>(), .get = [getter = std::move(getter)] { return detail::toValue<T>(getter()); }, .set = std::move(setter) });
     }
 
+    /// Refuse what scripts can't use as a name.
+    void checkName(const std::string& name) const;
     void add(const std::string& name, Entry entry);
     void addFunction(HostFunction function, std::span<const ParameterName> parameters);
     void addStatement(HostFunction function, std::span<const ParameterName> parameters);

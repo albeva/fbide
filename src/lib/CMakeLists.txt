@@ -80,6 +80,7 @@ target_sources(fbide_lib
     script/Generator.cpp
     script/Lexer.cpp
     script/Machine.cpp
+    script/Names.cpp
     script/Operators.cpp
     script/Parser.cpp
     script/ParserFiles.cpp
@@ -213,6 +214,7 @@ target_sources(fbide_lib
     script/HostTypes.hpp
     script/Lexer.hpp
     script/Machine.hpp
+    script/Names.hpp
     script/Operators.hpp
     script/Parser.hpp
     script/Paths.hpp

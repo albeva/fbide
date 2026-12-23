@@ -40,6 +40,7 @@ private:
         Sub,
         Function,
         Type,
+        Namespace,
     };
 
     /// Counts nested blocks and expressions while it exists.
@@ -54,10 +55,18 @@ private:
     [[nodiscard]] auto atWord(std::string_view word) const -> bool;
     [[nodiscard]] auto atStatementEnd() const -> bool;
     [[nodiscard]] auto atProcedure() const -> bool;
+    /// At `name` or `..name`.
+    [[nodiscard]] auto atReference() const -> bool { return at(TokenKind::Name) || at(TokenKind::Dot); }
     auto advance() -> const Token&;
     auto accept(TokenKind kind) -> bool;
     void expect(TokenKind kind, std::string_view expected);
     [[nodiscard]] auto expectName(std::string_view expected) -> std::string;
+    /// Name that a statement declares. It can't have a namespace in front.
+    [[nodiscard]] auto expectNewName(std::string_view expected) -> std::string;
+    /// Name, or `..name` for one outside of all namespaces, which gives `.name`.
+    [[nodiscard]] auto expectFirstName(std::string_view expected) -> std::string;
+    /// Add the names after dots to `path`, such as `B` and `C` in `A.B.C`.
+    [[nodiscard]] auto parsePath(std::string path) -> std::string;
 
     // Errors
     void error(ErrorCode code, Position position, std::string message);
@@ -75,6 +84,8 @@ private:
     /// Kind of the block that the current token ends or divides.
     [[nodiscard]] auto findBlockEnd() const -> std::optional<BlockKind>;
     [[nodiscard]] auto isOpen(BlockKind kind) const -> bool;
+    /// Inside of anything but namespaces.
+    [[nodiscard]] auto isInBlock() const -> bool;
     /// Read the end of a block that started at `start`, or report that it is missing.
     auto expectBlockEnd(BlockKind kind, Position start) -> bool;
     /// Read the head of a block. After an error, its body is still read.
@@ -106,6 +117,8 @@ private:
     [[nodiscard]] auto parseAssignmentOrCall() -> Statement::Node;
     [[nodiscard]] auto parseProcedure() -> ProcedureStatement;
     [[nodiscard]] auto parseParameters() -> std::vector<ParameterDeclaration>;
+    [[nodiscard]] auto parseNamespace() -> NamespaceStatement;
+    [[nodiscard]] auto parseUsing() -> UsingStatement;
 
     // Output and files, in ParserFiles.cpp
     /// `Print` or `Write`, to the output or to a file.

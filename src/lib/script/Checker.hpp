@@ -8,6 +8,7 @@
 #include "pch.hpp"
 #include "script/Ast.hpp"
 #include "script/Environment.hpp"
+#include "script/Names.hpp"
 
 namespace fbide::script {
 
@@ -29,23 +30,17 @@ public:
     void check();
 
 private:
-    /// Variable of the script. The slot belongs to its procedure.
-    struct Variable {
-        Type type;
-        std::size_t slot = 0;
-        bool isShared = false;
-    };
-    using Symbol = std::variant<Variable, Value, const Procedure*>;
-    using Scope = std::unordered_map<std::string, Symbol>;
-
-    /// A scope while it exists.
-    class OpenScope;
-
     void error(ErrorCode code, Position position, std::string message);
     /// Report a name that nothing defines, unless a broken line has it.
-    void unknownName(const std::string& name, Position position, std::string message);
+    void unknownName(std::string_view path, Position position, std::string message);
+    void ambiguousName(const std::string& name, Position position, const Names::Ambiguity& ambiguity);
 
-    // Declarations of the main program, known in the whole script
+    // Declarations outside of procedures and blocks, known in the whole script
+    void declareNamespaces(const Block& block);
+    /// Call `visit` with each statement of one kind, also in namespaces, where
+    /// names mean what they mean at that line.
+    template<typename Node, typename Visit>
+    void forEach(Block& block, const Visit& visit);
     void declareConstants(ConstStatement& statement);
     void declareType(TypeStatement& statement, Position position);
     void declareProcedure(Procedure& procedure);
@@ -53,10 +48,9 @@ private:
 
     // Names
     /// Add a name to the innermost scope.
-    void declare(const std::string& name, Symbol symbol, Position position);
+    void declare(const std::string& name, Names::Symbol symbol, Position position);
     [[nodiscard]] auto declareVariable(const std::string& name, const Type& type, Position position, bool isShared = false) -> std::size_t;
     [[nodiscard]] auto addSlot(const Type& type) -> std::size_t;
-    [[nodiscard]] auto findSymbol(const std::string& name) const -> const Symbol*;
     [[nodiscard]] auto resolve(const TypeName& name) -> Type;
 
     // Statements
@@ -65,6 +59,8 @@ private:
     void checkBlock(Block& block);
     void check(DimStatement& statement);
     void checkVariable(VariableDeclaration& variable, bool isShared);
+    /// Check that a variable of a namespace starts with values that are known.
+    void checkConstant(const VariableDeclaration& variable);
     void check(ConstStatement& statement);
     void check(TypeStatement& statement);
     void check(AssignStatement& statement);
@@ -81,6 +77,8 @@ private:
     void check(EraseStatement& statement);
     void check(EndStatement& statement);
     void check(ProcedureStatement& statement);
+    void check(NamespaceStatement& statement);
+    void check(UsingStatement& statement);
 
     /// Check the body of a loop.
     void checkLoopBody(Block& body, JumpTarget target);
@@ -103,7 +101,10 @@ private:
     using Arguments = std::optional<std::vector<ExpressionPtr>>;
     /// Use `arguments` as the index of `expression`, if there are any.
     auto applyIndex(Expression& expression, const std::string& name, Arguments arguments) -> Type;
-    auto checkHostName(Expression& expression, const std::string& name, Arguments arguments) -> Type;
+    /// Use the name of `expression` for what it stands for.
+    auto checkName(Expression& expression, const std::string& name, const Names::Meaning& meaning, Arguments arguments) -> Type;
+    auto checkSymbol(Expression& expression, const std::string& name, const Names::Symbol& symbol, Arguments arguments) -> Type;
+    auto checkHostName(Expression& expression, const std::string& name, const Environment::Entry& entry, Arguments arguments) -> Type;
     auto checkCall(Expression& expression, const Procedure& procedure, Arguments arguments) -> Type;
     auto checkHostCall(Expression& expression, const std::string& name, const std::vector<HostFunction>& overloads, Arguments arguments) -> Type;
     /// Call of a statement that the host provides, such as `Open`.
@@ -136,11 +137,9 @@ private:
     const Environment& m_environment;
     std::vector<Diagnostic>& m_diagnostics;
 
-    std::unordered_map<std::string, const RecordType*> m_types;
+    Names m_names;
     Procedure* m_procedure;            ///< Being checked.
     Position m_position;               ///< Of the statement being checked.
-    std::vector<Scope> m_scopes;       ///< Of `m_procedure`, the innermost last.
-    Scope m_module;                    ///< Names of the main program outside of blocks.
     std::vector<JumpTarget> m_targets; ///< Loops and `Select` around the statement.
 };
 

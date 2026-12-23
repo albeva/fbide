@@ -59,6 +59,7 @@ add_executable(tests
     unit/script/ScriptFileStatementTests.cpp
     unit/script/ScriptLexerTests.cpp
     unit/script/ScriptLibraryTests.cpp
+    unit/script/ScriptNamespaceTests.cpp
     unit/script/ScriptParserTests.cpp
     unit/script/ScriptPathTests.cpp
     unit/script/ScriptProcessTests.cpp

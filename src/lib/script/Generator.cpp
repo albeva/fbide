@@ -48,6 +48,7 @@ auto Generator::generate(const Procedure& procedure) -> CompiledProcedure {
                 }
             }
         }
+        generateNamespaces(procedure.body);
     }
     generate(procedure.body);
     if (m_isMain) {
@@ -108,6 +109,22 @@ auto Generator::addType(const Type& type) -> std::size_t {
 // Statements
 // ---------------------------------------------------------------------------
 
+void Generator::generateNamespaces(const Block& block) {
+    for (const auto& statement : block) {
+        const auto* space = std::get_if<NamespaceStatement>(&statement->node);
+        if (space == nullptr) {
+            continue;
+        }
+        for (const auto& child : space->body) {
+            if (const auto* dim = std::get_if<DimStatement>(&child->node)) {
+                m_position = child->position;
+                generate(*dim);
+            }
+        }
+        generateNamespaces(space->body);
+    }
+}
+
 void Generator::generate(const Block& block) {
     for (const auto& statement : block) {
         m_position = statement->position;
@@ -152,6 +169,10 @@ void Generator::generate(const ConstStatement& /* statement */) {}
 void Generator::generate(const TypeStatement& /* statement */) {}
 
 void Generator::generate(const ProcedureStatement& /* statement */) {}
+
+void Generator::generate(const NamespaceStatement& /* statement */) {}
+
+void Generator::generate(const UsingStatement& /* statement */) {}
 
 void Generator::generate(const AssignStatement& statement) {
     const auto& target = *statement.target;

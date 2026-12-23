@@ -45,6 +45,7 @@ enum class ErrorCode : std::uint16_t {
     NotConstant = 306,
     WrongUse = 307, ///< Name used as something that it isn't.
     MisplacedStatement = 308,
+    AmbiguousName = 309, ///< Several namespaces of `Using` have the name.
 
     // Running
     IndexOutOfBounds = 400,

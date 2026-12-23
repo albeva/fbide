@@ -91,3 +91,12 @@ Tests use a temporary folder of their own and delete only that.
 - [x] 13.2 Add `BytecodeFile` with `Script::save` and `Script::load`. Verify with `ScriptSaveTests` for the scenarios, and that all sample scripts have the same instructions and output after loading.
 - [x] 13.3 Verify that each changed byte and each length of a cut off file is refused.
 - [x] 13.4 Describe it in `doxygen/scripting.md`, with where a cache belongs.
+
+## 14. Namespaces (design D18)
+
+- [x] 14.1 Parse `Namespace`, `Using`, `..Name` and dotted names in types and `For`. Verify with `ScriptParserTests`, including misplaced and unfinished blocks and `Print Using`.
+- [x] 14.2 Add `Names` and use it in the checker. Verify the scenarios of *Namespaces*, *Names are found from the inside out* and *Using* with `ScriptNamespaceTests`.
+- [x] 14.3 Let `Environment` take names in several namespaces, and refuse a name that is also a namespace. Verify the scenarios of *Names in namespaces*.
+- [x] 14.4 Set the variables of namespaces before the program starts. Verify with a procedure that is called above its namespace.
+- [x] 14.5 Compare the tests that both accept with FreeBASIC 1.10.1, and add a sample script with namespaces.
+- [x] 14.6 Describe namespaces in `docs/scripting.md` and `doxygen/scripting.md`. Verify that all examples in the guide compile with both.

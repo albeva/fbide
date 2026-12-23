@@ -108,7 +108,7 @@ auto refusal(const std::string_view word) -> std::string {
 }
 
 /// FreeBASIC blocks that scripts don't have. `End` and the same word end them.
-constexpr std::array<std::string_view, 8> kRefusedBlocks { "asm", "class", "enum", "extern", "namespace", "scope", "union", "with" };
+constexpr std::array<std::string_view, 7> kRefusedBlocks { "asm", "class", "enum", "extern", "scope", "union", "with" };
 
 } // namespace
 
@@ -197,6 +197,33 @@ auto Parser::expectName(const std::string_view expected) -> std::string {
     return advance().text;
 }
 
+auto Parser::expectNewName(const std::string_view expected) -> std::string {
+    auto name = expectName(expected);
+    if (at(TokenKind::Dot)) {
+        fail(ErrorCode::Unsupported, peek().position, "Names are declared inside of their namespace, between " + quote("Namespace " + name) + " and 'End Namespace'");
+    }
+    return name;
+}
+
+auto Parser::expectFirstName(const std::string_view expected) -> std::string {
+    if (!accept(TokenKind::Dot)) {
+        return expectName(expected);
+    }
+    accept(TokenKind::Dot); // `.name` means the same.
+    return "." + expectName("a name after '.'");
+}
+
+auto Parser::parsePath(std::string path) -> std::string {
+    while (accept(TokenKind::Dot)) {
+        // The host can use any word.
+        if (!isWord(peek())) {
+            failExpected("a name after '.'");
+        }
+        path += "." + advance().text;
+    }
+    return path;
+}
+
 void Parser::error(const ErrorCode code, const Position position, std::string message) {
     m_diagnostics.push_back({ .code = code, .position = position, .message = std::move(message) });
 }
@@ -272,7 +299,7 @@ auto Parser::parseBlock() -> Block {
         if (at(TokenKind::EndOfFile)) {
             return block;
         }
-        if (atProcedure() && !m_open.empty()) {
+        if ((atProcedure() || at(TokenKind::Namespace)) && isInBlock()) {
             return block; // The end of the current block is missing.
         }
         if (const auto end = findBlockEnd()) {
@@ -333,6 +360,8 @@ auto Parser::findBlockEnd() const -> std::optional<BlockKind> {
         return BlockKind::Function;
     case TokenKind::Type:
         return BlockKind::Type;
+    case TokenKind::Namespace:
+        return BlockKind::Namespace;
     default:
         return std::nullopt;
     }
@@ -340,6 +369,10 @@ auto Parser::findBlockEnd() const -> std::optional<BlockKind> {
 
 auto Parser::isOpen(const BlockKind kind) const -> bool {
     return std::ranges::find(m_open, kind) != m_open.end();
+}
+
+auto Parser::isInBlock() const -> bool {
+    return std::ranges::any_of(m_open, [](const BlockKind kind) { return kind != BlockKind::Namespace; });
 }
 
 auto Parser::expectBlockEnd(const BlockKind kind, const Position start) -> bool {
@@ -367,6 +400,8 @@ auto Parser::expectBlockEnd(const BlockKind kind, const Position start) -> bool 
             return { "End Function", "Function" };
         case BlockKind::Type:
             return { "End Type", "Type" };
+        case BlockKind::Namespace:
+            return { "End Namespace", "Namespace" };
         }
         return {};
     }();
@@ -438,7 +473,12 @@ auto Parser::parseStatement() -> Statement::Node {
         return parseReturn();
     case TokenKind::End:
         return parseEnd();
+    case TokenKind::Namespace:
+        return parseNamespace();
+    case TokenKind::Using:
+        return parseUsing();
     case TokenKind::Name:
+    case TokenKind::Dot:
         return parseAssignmentOrCall();
     case TokenKind::Sub:
     case TokenKind::Function:
@@ -468,7 +508,7 @@ auto Parser::parseDim() -> DimStatement {
         common = parseTypeName();
     }
     do {
-        auto& variable = statement.variables.emplace_back(VariableDeclaration { .position = peek().position, .name = expectName("a name"), .typeName = common });
+        auto& variable = statement.variables.emplace_back(VariableDeclaration { .position = peek().position, .name = expectNewName("a name"), .typeName = common });
         variable.bounds = parseBounds();
         if (!common) {
             expect(TokenKind::As, "'As' and a type");
@@ -495,7 +535,7 @@ auto Parser::parseVar() -> DimStatement {
     advance();
     DimStatement statement;
     do {
-        auto& variable = statement.variables.emplace_back(VariableDeclaration { .position = peek().position, .name = expectName("a name") });
+        auto& variable = statement.variables.emplace_back(VariableDeclaration { .position = peek().position, .name = expectNewName("a name") });
         expect(TokenKind::Equal, "'=' and a value");
         variable.value = parseExpression();
     } while (accept(TokenKind::Comma));
@@ -510,7 +550,7 @@ auto Parser::parseConst() -> ConstStatement {
         common = parseTypeName();
     }
     do {
-        auto& constant = statement.constants.emplace_back(ConstantDeclaration { .position = peek().position, .name = expectName("a name"), .typeName = common });
+        auto& constant = statement.constants.emplace_back(ConstantDeclaration { .position = peek().position, .name = expectNewName("a name"), .typeName = common });
         if (!common && accept(TokenKind::As)) {
             constant.typeName = parseTypeName();
         }
@@ -523,15 +563,15 @@ auto Parser::parseConst() -> ConstStatement {
 auto Parser::parseType() -> TypeStatement {
     const auto start = advance().position;
     TypeStatement statement;
-    if (!m_open.empty()) {
+    const auto isMisplaced = isInBlock();
+    if (isMisplaced) {
         error(ErrorCode::MisplacedStatement, start, "A Type has to be outside of procedures and blocks");
     }
     const OpenBlock open { *this, BlockKind::Type };
     bool isAlias = false;
     readHead([&] {
-        const auto wasOpen = m_open.size() > 1;
-        statement.name = expectName("the name of the type");
-        if (wasOpen) {
+        statement.name = expectNewName("the name of the type");
+        if (isMisplaced) {
             m_program.namesInBrokenLines.insert(toLower(statement.name));
         }
         if (at(TokenKind::As)) {
@@ -728,8 +768,11 @@ auto Parser::parseFor() -> ForStatement {
             fail(ErrorCode::Unsupported, peek().position, "Like FreeBASIC, scripts have no 'For Each'. Count with " + quote("For i As Integer = 0 To UBound(list)"));
         }
         statement.position = peek().position;
-        statement.name = expectName("the name of a variable");
+        statement.name = parsePath(expectName("the name of a variable"));
         if (accept(TokenKind::As)) {
+            if (statement.name.contains('.')) {
+                fail(ErrorCode::SyntaxError, statement.position, "'For ... As' declares a variable, which can't be in a namespace");
+            }
             statement.typeName = parseTypeName();
         }
         expect(TokenKind::Equal, "'='");
@@ -749,9 +792,10 @@ void Parser::parseNext(const std::string& name, const Position start) {
     if (!expectBlockEnd(BlockKind::For, start) || !at(TokenKind::Name)) {
         return;
     }
-    const auto& token = advance();
-    if (!name.empty() && toLower(token.text) != toLower(name)) {
-        error(ErrorCode::SyntaxError, token.position, "'Next' names " + quote(token.text) + ", but the 'For' in line " + std::to_string(start.line) + " uses " + quote(name));
+    const auto position = peek().position;
+    const auto next = parsePath(advance().text);
+    if (!name.empty() && toLower(next) != toLower(name)) {
+        error(ErrorCode::SyntaxError, position, "'Next' names " + quote(next) + ", but the 'For' in line " + std::to_string(start.line) + " uses " + quote(name));
     }
     if (at(TokenKind::Comma)) {
         error(ErrorCode::Unsupported, peek().position, "Each 'For' needs its own 'Next'");
@@ -836,13 +880,13 @@ auto Parser::parseReDim() -> ReDimStatement {
         auto& item = statement.items.emplace_back();
         const auto position = peek().position;
         if (accept(TokenKind::ParenOpen)) {
-            if (!at(TokenKind::Name)) {
+            if (!atReference()) {
                 failExpected("the name of an array");
             }
             item.array = parseReference();
             expect(TokenKind::ParenClose, "')'");
         } else {
-            item.array = make(position, NameExpression { .name = expectName("the name of an array"), .arguments = {} });
+            item.array = make(position, NameExpression { .name = expectFirstName("the name of an array"), .arguments = {} });
             while (accept(TokenKind::Dot)) {
                 item.array = parseMember(std::move(item.array));
             }
@@ -869,7 +913,7 @@ auto Parser::parseErase() -> EraseStatement {
     advance();
     EraseStatement statement;
     do {
-        if (!at(TokenKind::Name)) {
+        if (!atReference()) {
             failExpected("the name of an array");
         }
         statement.arrays.push_back(parseReference());
@@ -918,7 +962,7 @@ auto Parser::parseAssignmentOrCall() -> Statement::Node {
 auto Parser::parseProcedure() -> ProcedureStatement {
     const auto isFunction = at(TokenKind::Function);
     const auto start = advance().position;
-    if (!m_open.empty() || m_isOneLine) {
+    if (isInBlock() || m_isOneLine) {
         fail(ErrorCode::MisplacedStatement, start, "A procedure can't be inside another block");
     }
     auto procedure = std::make_unique<Procedure>();
@@ -927,7 +971,7 @@ auto Parser::parseProcedure() -> ProcedureStatement {
     procedure->position = start;
     procedure->isFunction = isFunction;
     readHead([&] {
-        procedure->name = expectName("the name of the procedure");
+        procedure->name = expectNewName("the name of the procedure");
         if (at(TokenKind::ParenOpen)) {
             procedure->parameters = parseParameters();
         }
@@ -974,6 +1018,34 @@ auto Parser::parseParameters() -> std::vector<ParameterDeclaration> {
     return parameters;
 }
 
+auto Parser::parseNamespace() -> NamespaceStatement {
+    const auto start = advance().position;
+    if (isInBlock() || m_isOneLine) {
+        fail(ErrorCode::MisplacedStatement, start, "A Namespace can't be inside of a procedure or block");
+    }
+    NamespaceStatement statement;
+    const OpenBlock open { *this, BlockKind::Namespace };
+    readHead([&] {
+        statement.path = expectName("the name of the namespace");
+        while (accept(TokenKind::Dot)) {
+            statement.path += "." + expectName("a name after '.'");
+        }
+    });
+    statement.body = parseBlock();
+    expectBlockEnd(BlockKind::Namespace, start);
+    return statement;
+}
+
+auto Parser::parseUsing() -> UsingStatement {
+    advance();
+    UsingStatement statement;
+    do {
+        const auto position = peek().position;
+        statement.items.push_back({ .position = position, .path = parsePath(expectFirstName("the name of a namespace")) });
+    } while (accept(TokenKind::Comma));
+    return statement;
+}
+
 // ---------------------------------------------------------------------------
 // Parts of statements
 // ---------------------------------------------------------------------------
@@ -994,9 +1066,10 @@ auto Parser::parseTypeName() -> TypeName {
         name.base = BaseType::String;
         break;
     case TokenKind::Name:
+    case TokenKind::Dot:
         name.base = BaseType::Record;
-        name.record = peek().text;
-        break;
+        name.record = parsePath(expectFirstName("a type"));
+        return name;
     default:
         failExpected("a type");
     }
@@ -1115,6 +1188,7 @@ auto Parser::parseOperand() -> ExpressionPtr {
         return make(position, IIfExpression { .condition = std::move(condition), .whenTrue = std::move(whenTrue), .whenFalse = std::move(whenFalse) }, depth);
     }
     case TokenKind::Name:
+    case TokenKind::Dot:
         return parseReference();
     case TokenKind::Open:
         return parseOpen(true);
@@ -1139,7 +1213,7 @@ auto Parser::parseOperand() -> ExpressionPtr {
 
 auto Parser::parseReference() -> ExpressionPtr {
     const auto position = peek().position;
-    auto reference = make(position, NameExpression { .name = advance().text, .arguments = {} });
+    auto reference = make(position, NameExpression { .name = at(TokenKind::Dot) ? expectFirstName({}) : advance().text, .arguments = {} });
     bool hasArguments = false;
     while (true) {
         if (accept(TokenKind::Dot)) {
@@ -1157,7 +1231,7 @@ auto Parser::parseReference() -> ExpressionPtr {
 
 auto Parser::parseCallWithoutParentheses() -> ExpressionPtr {
     const auto position = peek().position;
-    auto call = make(position, NameExpression { .name = advance().text, .arguments = {} });
+    auto call = make(position, NameExpression { .name = at(TokenKind::Dot) ? expectFirstName({}) : advance().text, .arguments = {} });
     while (accept(TokenKind::Dot)) {
         call = parseMember(std::move(call));
     }

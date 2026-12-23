@@ -70,14 +70,21 @@ TEST(ScriptEnvironmentTests, RefusesWrongUse) {
     EXPECT_THROW(env.constant("", 1), std::invalid_argument);
     EXPECT_THROW(env.constant("1a", 1), std::invalid_argument);
     EXPECT_THROW(env.constant("a b", 1), std::invalid_argument);
-    EXPECT_THROW(env.constant("a.b.c", 1), std::invalid_argument);
-    EXPECT_THROW(env.constant("a.", 1), std::invalid_argument);
+    for (const auto* name : { "a.", ".a", "a..b", "a.b.", "a.1", "a.b c.d", "." }) {
+        EXPECT_THROW(env.constant(name, 1), std::invalid_argument) << name;
+    }
     EXPECT_THROW(env.constant("Next", 1), std::invalid_argument);
     EXPECT_THROW(env.constant("For.a", 1), std::invalid_argument);
     EXPECT_THROW(env.function("Names", {}, [](std::int64_t) {}), std::invalid_argument);
     EXPECT_THROW(env.function("Defaults", { { "a", 1 }, "b" }, [](std::int64_t, std::int64_t) {}), std::invalid_argument);
     EXPECT_THROW(env.function("Types", { { "a", "x" } }, [](std::int64_t) {}), std::invalid_argument);
-    EXPECT_NO_THROW(env.constant("Group.Next", 1));
+    // A name is a namespace or something else.
+    EXPECT_NO_THROW(env.constant("Space.Next.Name", 1));
+    EXPECT_THROW(env.constant("Space", 1), std::invalid_argument);
+    EXPECT_THROW(env.constant("space.next", 1), std::invalid_argument);
+    EXPECT_THROW(env.function("Space.Next", {}, nothing), std::invalid_argument);
+    EXPECT_THROW(env.constant("Taken.Name", 1), std::invalid_argument);
+    EXPECT_THROW(env.constant("Space.Next.Name.Inner", 1), std::invalid_argument);
     EXPECT_NO_THROW(env.function("Twice", { "a" }, [](const std::string&) {}));
 }
 

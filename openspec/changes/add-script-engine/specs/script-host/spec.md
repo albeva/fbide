@@ -58,19 +58,27 @@ The host SHALL be able to provide constants, whose value is known when the scrip
 - **WHEN** a script assigns to a read-only variable of the host
 - **THEN** it is refused, and nothing runs
 
-### Requirement: Names in groups
-The host SHALL be able to put names in a group, which a script uses as `Group.Name`. Groups have one level and belong to the host; scripts can't define them.
+### Requirement: Names in namespaces
+The host SHALL be able to put names in namespaces, also in each other, which a script uses as `App.Name` or `App.Editor.Name`. They work like the namespaces of a script: `Using App` makes their names available without the prefix. A script can add names to a namespace of the host, for itself.
 
-#### Scenario: Value in a group
+#### Scenario: Value in a namespace
 - **WHEN** the host provides the constant `App.Version`
 - **THEN** a script can use `App.Version`, and `Version` alone is an unknown name
 
-#### Scenario: Unknown name in a group
+#### Scenario: Unknown name in a namespace
 - **WHEN** a script uses `App.Nothing`
-- **THEN** it is refused, and the message names both the group and `Nothing`
+- **THEN** it is refused, and the message names both the namespace and `Nothing`
+
+#### Scenario: Namespaces in each other
+- **WHEN** the host provides a function `App.Editor.Open`, and a script runs `Using App` and `Editor.Open("a.bas")`
+- **THEN** the function is called
+
+#### Scenario: Script adds to a namespace of the host
+- **WHEN** the host provides `App.Version` and a script declares a constant `Title` in `Namespace App`
+- **THEN** the script can use both `App.Version` and `App.Title`
 
 ### Requirement: Names of a script win over names of the host
-A variable, constant or procedure of a script SHALL hide a host name or group with the same name. So a script keeps working when a later version of the host provides more names.
+A variable, constant or procedure of a script SHALL hide a host name or namespace with the same name. So a script keeps working when a later version of the host provides more names. Only names that a script gets through `Using` come after those of the host, as in FreeBASIC.
 
 #### Scenario: Variable named like a host function
 - **WHEN** the host provides a function `FileName` and a script runs `Dim fileName As String = "a"`

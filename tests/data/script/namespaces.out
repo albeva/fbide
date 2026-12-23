@@ -1,0 +1,13 @@
+no room for d.png
+a.png 5
+b.png 1
+c.png 7
+lines: 3 left: 97
+c.png 7 13 3
+ 97 3 3 13
+a.png 5
+b.png 1
+c.png 7
+lines: 6 left: 97
+bin/debug bin/release
+bin/debug
