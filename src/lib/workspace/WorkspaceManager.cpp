@@ -267,6 +267,7 @@ auto WorkspaceManager::newProject() -> Project* {
     // Its own folder for the session and options, as other projects may be in the
     // same folder. A name that can't be used for that leaves the default.
     std::ignore = draft.setSessionFile(".fbide/" + name + "/session.ini");
+    draft.setBuildSettings(makeNewProjectSettings());
     if (const auto saved = draft.saveTo(projectFile); !saved) {
         wxMessageBox(
             m_ctx.tr("project.error.saveFailed"),
@@ -277,7 +278,13 @@ auto WorkspaceManager::newProject() -> Project* {
         return nullptr;
     }
     auto created = readProject(projectFile);
-    return created != nullptr ? installProject(std::move(created)) : nullptr;
+    if (created == nullptr) {
+        return nullptr;
+    }
+    auto options = created->getOptions();
+    options.target = created->getBuildSettings().targets.front().id; // Debug
+    created->setOptions(std::move(options));
+    return installProject(std::move(created));
 }
 
 auto WorkspaceManager::ephemeral() -> EphemeralProject& {
@@ -326,7 +333,7 @@ void WorkspaceManager::syncActiveProject() {
     onActiveDocumentChanged(active);
     m_ctx.getUIManager().syncBuildCommands();
     m_ctx.getCompilerManager().onActiveDocumentChanged(active);
-    m_ctx.getUIManager().refreshConfigurationDisplay(); // with or without the profile
+    m_ctx.getUIManager().refreshConfigurationDisplay(); // targets or configurations
 }
 
 void WorkspaceManager::closeStandalone(Document* doc) {

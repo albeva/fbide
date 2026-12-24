@@ -58,6 +58,9 @@ protected:
     /// Show this page of the notebook it is in.
     void selectTab();
 
+    /// Button with a standard icon, for the row of buttons below a list.
+    auto iconButton(const wxArtID& art, const wxString& tooltip, wxWindowID id = wxID_ANY) -> Unowned<wxBitmapButton>;
+
     /// Static text (synonym for `Layout::label`, avoids a name clash with any future `Layout::text`).
     auto text(const wxString& labelText, LayoutItemOptions opts = {}, wxWindowID id = wxID_ANY, long style = 0) -> Unowned<wxStaticText>;
 

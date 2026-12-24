@@ -165,23 +165,23 @@ auto obviousMainFile(const std::vector<const Project::Node*>& modules, const fs:
     return found != modules.end() ? *found : nullptr;
 }
 
-// The file name of an output for `platform`.
-auto outputFileName(const wxString& name, const BuildSettings::OutputType type, const BuildPlatform platform) -> wxString {
+// The file name of an output for a system of `family`.
+auto outputFileName(const wxString& name, const BuildSettings::OutputType type, const FbcSystem::Family family) -> wxString {
     switch (type) {
     case BuildSettings::OutputType::Executable:
-        return platform == BuildPlatform::Windows || platform == BuildPlatform::Dos ? name + ".exe" : name;
+        return family == FbcSystem::Family::Windows || family == FbcSystem::Family::Dos ? name + ".exe" : name;
     case BuildSettings::OutputType::StaticLibrary:
         return "lib" + name + ".a";
     case BuildSettings::OutputType::DynamicLibrary:
-        switch (platform) {
-        case BuildPlatform::Windows:
+        switch (family) {
+        case FbcSystem::Family::Windows:
             return name + ".dll";
-        case BuildPlatform::Dos:
+        case FbcSystem::Family::Dos:
             return name + ".dxe";
-        case BuildPlatform::MacOS:
+        case FbcSystem::Family::MacOS:
             return "lib" + name + ".dylib";
-        case BuildPlatform::Linux:
-        case BuildPlatform::FreeBSD:
+        case FbcSystem::Family::Linux:
+        case FbcSystem::Family::FreeBSD:
             return "lib" + name + ".so";
         }
     }
@@ -725,22 +725,23 @@ auto Project::getModules() const -> std::vector<const Node*> {
 
 auto Project::findModules(const std::vector<const Node*>& files, const Node* main) const -> std::vector<const Node*> {
     // Where fbc looks after the folder of the including file: the folder it runs
-    // in, and the include folders. These depend on the platform and profile, but
-    // the tree shows one answer for all: a file counts as included when it is for
-    // any of them. The name of the target is only known to the compiler, so folders
-    // with `<$target>` are left as they are and not found.
+    // in, and the include folders. These depend on the target, but the tree shows
+    // one answer for all: a file counts as included when it is for any of them, or
+    // for *Default*. The name of the system is only known to the compiler, so folders
+    // with `<$system>` are left as they are and not found.
     std::vector<std::vector<fs::path>> searches;
-    for (std::size_t platform = 0; platform < m_buildSettings.platforms.size(); platform++) {
-        for (std::size_t profile = 0; profile < m_buildSettings.profiles.size(); profile++) {
-            const BuildTarget target { .name = "<$target>", .platform = static_cast<BuildPlatform>(platform) };
-            std::vector<fs::path> folders { {}, m_root->path };
-            for (const auto& folder : combineLayers(m_buildSettings, target, static_cast<BuildProfile>(profile), defaultOutputName()).includes) {
-                folders.push_back(m_root->path / toFsPath(folder));
-            }
-            if (std::ranges::find(searches, folders) == searches.end()) {
-                searches.push_back(std::move(folders));
-            }
+    const auto addSearch = [&](const BuildTarget::Id target) {
+        std::vector<fs::path> folders { {}, m_root->path };
+        for (const auto& folder : resolveSettings(m_buildSettings, target, "<$system>", defaultOutputName()).includes) {
+            folders.push_back(m_root->path / toFsPath(folder));
         }
+        if (std::ranges::find(searches, folders) == searches.end()) {
+            searches.push_back(std::move(folders));
+        }
+    };
+    addSearch({});
+    for (const auto& target : m_buildSettings.targets) {
+        addSearch(target.id);
     }
 
     FileLinks includes;
@@ -828,40 +829,46 @@ auto Project::defaultOutputName() const -> wxString {
     return toWxString(m_projectFile.stem());
 }
 
-auto Project::getBuildLayer(const BuildTarget& target) const -> BuildLayer {
-    return combineLayers(m_buildSettings, target, m_options.profile, defaultOutputName());
+auto Project::getTargetSettings(const FbcSystem& system) const -> TargetSettings {
+    return resolveSettings(m_buildSettings, m_options.target, system.name, defaultOutputName());
 }
 
-auto Project::getOutputPath(const BuildTarget& target) const -> fs::path {
-    const auto layer = getBuildLayer(target);
-    const auto file = toFsPath(outputFileName(layer.name, m_buildSettings.type, target.platform));
-    return (m_root->path / toFsPath(layer.output) / file).lexically_normal();
+auto Project::getOutputPath(const FbcSystem& system) const -> fs::path {
+    const auto settings = getTargetSettings(system);
+    const auto file = toFsPath(outputFileName(settings.name, m_buildSettings.type, system.family));
+    return (m_root->path / toFsPath(settings.output) / file).lexically_normal();
 }
 
-auto Project::getImportLibraryPath(const BuildTarget& target) const -> fs::path {
-    if (m_buildSettings.type != BuildSettings::OutputType::DynamicLibrary || target.platform != BuildPlatform::Windows) {
+auto Project::getImportLibraryPath(const FbcSystem& system) const -> fs::path {
+    if (m_buildSettings.type != BuildSettings::OutputType::DynamicLibrary || system.family != FbcSystem::Family::Windows) {
         return {};
     }
-    const auto library = getOutputPath(target);
+    const auto library = getOutputPath(system);
     return library.parent_path() / toFsPath("lib" + toWxString(library.stem()) + ".dll.a");
 }
 
 auto Project::getBuildFolder() const -> fs::path {
-    const auto name = getCompilerConfig(nullptr).slug + "-" + kBuildProfileNames.at(std::to_underlying(m_options.profile));
-    return getStateFolder() / "build" / toFsPath(name);
+    const auto* target = getTarget();
+    return getStateFolder() / "build" / toFsPath(target != nullptr ? target->id.string() : wxString(kDefaultTargetKey));
 }
 
-auto Project::getRunDirectory(const BuildTarget& target) const -> fs::path {
-    const auto layer = getBuildLayer(target);
-    return (m_root->path / toFsPath(layer.runDir.empty() ? layer.output : layer.runDir)).lexically_normal();
+auto Project::getRunDirectory(const FbcSystem& system) const -> fs::path {
+    const auto settings = getTargetSettings(system);
+    return (m_root->path / toFsPath(settings.runDir.empty() ? settings.output : settings.runDir)).lexically_normal();
 }
 
 auto Project::getBuildInputs() const -> BuildInputs {
     const auto& config = getCompilerConfig(nullptr);
+    const auto* target = getTarget();
+    // Other targets don't matter, and neither does a name that no tag uses. The system
+    // follows from the configuration, so its tag can stay.
+    auto settings = m_buildSettings;
+    settings.targets.clear();
+    settings.defaults = resolveSettings(m_buildSettings, m_options.target, "<$system>", defaultOutputName());
     return {
-        .settings = m_buildSettings,
+        .settings = std::move(settings),
+        .target = target != nullptr ? target->id : BuildTarget::Id {},
         .mainFile = m_mainFile != nullptr ? m_mainFile->id : Node::Id {},
-        .profile = m_options.profile,
         .compiler = config.path,
         .compileCommand = config.compileCommand,
     };
@@ -921,23 +928,18 @@ void Project::setArtefact(const Document* /*doc*/, const fs::path& path) {
 }
 
 auto Project::getConfigurationSlug(const Document* /*doc*/) const -> std::optional<wxString> {
-    return m_options.configuration.empty() ? std::nullopt : std::optional { m_options.configuration };
-}
-
-void Project::setConfigurationSlug(const Document* /*doc*/, std::optional<wxString> slug) {
-    auto options = m_options;
-    options.configuration = std::move(slug).value_or(wxString {});
-    setOptions(std::move(options));
+    const auto* target = getTarget();
+    auto slug = m_options.getConfiguration(target != nullptr ? target->id : BuildTarget::Id {});
+    if (slug.empty()) {
+        slug = m_options.getConfiguration({});
+    }
+    return slug.empty() ? std::nullopt : std::optional { std::move(slug) };
 }
 
 void Project::setParameters(wxString parameters) {
     auto options = m_options;
     options.parameters = std::move(parameters);
     setOptions(std::move(options));
-}
-
-auto Project::getMenuConfigurations(const wxString& alwaysInclude) const -> std::vector<const ResolvedCompilerConfig*> {
-    return catalog().menuConfigs(alwaysInclude);
 }
 
 auto Project::getCapabilities() const -> std::uint8_t {

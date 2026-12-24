@@ -181,7 +181,7 @@ public:
     /// pushed to the worker only when it changes, re-resolving / re-parsing all
     /// open documents. Called again when a compiler that wasn't known before has told
     /// its macros. Call after a change to a compiler configuration, or to the
-    /// settings or profile of the project.
+    /// settings or target of the project.
     void refreshIntellisenseConfig();
 
     /// Handle quit request. Prompts for unsaved docs. Returns true if safe to quit.
@@ -352,7 +352,7 @@ private:
     struct CompilerInputs final {
         /// Where it looks for an `#include`, in order, after the folder of the file.
         std::vector<std::filesystem::path> includeDirs;
-        /// The names it defines, for its target and with -d. Lowercased.
+        /// The names it defines, for its system and with -d. Lowercased.
         std::unordered_set<std::string> defines;
     };
     /// The inputs for `doc` in a build of it, or of the project it belongs to.

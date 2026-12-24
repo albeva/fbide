@@ -45,7 +45,7 @@ auto fbide::makePathArgument(const std::filesystem::path& path, const std::files
     return toWxString(relative.empty() ? path : relative); // empty: on another drive
 }
 
-auto fbide::makeOutputArguments(const Project& project, const BuildTarget& target) -> std::vector<wxString> {
+auto fbide::makeOutputArguments(const Project& project, const FbcSystem& system) -> std::vector<wxString> {
     std::vector<wxString> arguments;
     switch (project.getBuildSettings().type) {
     case BuildSettings::OutputType::Executable:
@@ -58,30 +58,30 @@ auto fbide::makeOutputArguments(const Project& project, const BuildTarget& targe
         break;
     }
     arguments.emplace_back("-x");
-    arguments.push_back(makePathArgument(project.getOutputPath(target), project.getRoot()->path));
-    std::ranges::move(makeArguments(project.getBuildLayer(target), target.platform), std::back_inserter(arguments));
+    arguments.push_back(makePathArgument(project.getOutputPath(system), project.getRoot()->path));
+    std::ranges::move(makeArguments(project.getTargetSettings(system), system.family), std::back_inserter(arguments));
     return arguments;
 }
 
 auto CompileJob::forProject(
-    const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main, const BuildTarget& target
+    const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main, const FbcSystem& system
 ) -> CompileJob {
     if (const auto it = std::ranges::find(modules, main); it != modules.end()) {
         std::rotate(modules.begin(), it, std::next(it));
     }
 
     const auto& root = project.getRoot()->path;
-    auto arguments = makeOutputArguments(project, target);
+    auto arguments = makeOutputArguments(project, system);
     for (const auto* module : modules) {
         arguments.push_back(makePathArgument(module->path, root));
     }
     return {
         .command = CompileCommand::makeProject(std::move(arguments)),
         .directory = toWxString(root),
-        .output = toWxString(project.getOutputPath(target)),
-        .runDirectory = toWxString(project.getRunDirectory(target)),
+        .output = toWxString(project.getOutputPath(system)),
+        .runDirectory = toWxString(project.getRunDirectory(system)),
         .buildFolder = project.getBuildFolder(),
-        .importLibrary = project.getImportLibraryPath(target),
+        .importLibrary = project.getImportLibraryPath(system),
     };
 }
 
@@ -147,7 +147,7 @@ void BuildTask::prepare(const wxString& output, const wxString& runDirectory, co
 void BuildTask::finishBuild() {
     // Record the output with the project it was built for, so that `CompilerManager::run`
     // can find it. The user may have switched to another document while the compiler ran, or
-    // to another profile: then this isn't what Run should start.
+    // to another target: then this isn't what Run should start.
     auto* project = getProject();
     if (project == nullptr) {
         clearStatus(); // closed since: nothing more runs
@@ -229,7 +229,7 @@ void BuildTask::startCompiler(const CompileJob& job) {
     setStatus("status.compiling");
 
     // The log has the version of the compiler. It is known already, or soon.
-    m_ctx.getCompilerManager().askTarget(m_config, [] {});
+    m_ctx.getCompilerManager().askSystem(m_config, [] {});
     m_process = AsyncProcess::exec(cmdStr, job.directory, true, [&](const ProcessResult& result) {
         m_process = nullptr;
         m_ctx.getUIManager().setCompilerState(UIState::None);

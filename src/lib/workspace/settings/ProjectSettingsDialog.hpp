@@ -7,6 +7,7 @@
 #pragma once
 #include "pch.hpp"
 #include "workspace/BuildSettings.hpp"
+#include "workspace/ProjectOptions.hpp"
 
 namespace fbide {
 class Context;
@@ -35,6 +36,7 @@ private:
     Context& m_ctx;                            ///< Application context.
     Project& m_project;                        ///< The project being configured.
     BuildSettings m_settings;                  ///< Copy that the pages edit.
+    ProjectOptions m_options;                  ///< The same for the choices of the user.
     Unowned<wxNotebook> m_notebook;            ///< Tab notebook owning the pages.
     Unowned<ProjectGeneralPage> m_generalPage; ///< General tab.
     Unowned<ProjectBuildPage> m_buildPage;     ///< Build tab.

@@ -49,7 +49,7 @@ struct BuildPlan final {
     std::vector<FileState> fileStates;                   ///< What each of them was like when its hash was made.
 };
 
-/// Find out what has to be made to bring the output of `project` for `target` up to date,
+/// Find out what has to be made to bring the output of `project` for `system` up to date,
 /// when it is built in more than one call of fbc. `modules` and `main` are as for
 /// `CompileJob::forProject`. Removes from `record` what the plan makes again.
 ///
@@ -57,7 +57,7 @@ struct BuildPlan final {
 /// time or size than in the record.
 [[nodiscard]] auto planBuild(
     const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main,
-    const BuildTarget& target, const ConfigManager& config, BuildRecord& record
+    const FbcSystem& system, const ConfigManager& config, BuildRecord& record
 ) -> BuildPlan;
 
 /// Add the object that `step` has made to `record`. `includes` are the files that the compiler
@@ -83,7 +83,7 @@ struct BuildPlan final {
 /// Compile only `module` of `project`, to see its errors. Doesn't touch what a build has made. `main`
 /// is the main file, or null.
 [[nodiscard]] auto makeCheck(
-    const Project& project, const Project::Node& module, const Project::Node* main, const BuildTarget& target
+    const Project& project, const Project::Node& module, const Project::Node* main, const FbcSystem& system
 ) -> CompileJob;
 
 /// What `cleanBuild` has left.
@@ -92,11 +92,11 @@ struct CleanResult final {
     std::filesystem::path kept {};   ///< Has the name of the output, but isn't what the last build has made.
 };
 
-/// Delete what builds of `project` for `target` have made with the chosen compiler configuration
-/// and profile: objects, record and output. Nothing else: a file that has the name of the output
-/// only goes when its time and size are those in the record, as the name comes from the `.fbp`,
-/// which may be from someone else. The caller has the lock.
-[[nodiscard]] auto cleanBuild(const Project& project, const BuildTarget& target) -> CleanResult;
+/// Delete what builds of `project` for `system` have made for the chosen target: objects, record
+/// and output. Nothing else: a file that has the name of the output only goes when its time and
+/// size are those in the record, as the name comes from the `.fbp`, which may be from someone
+/// else. The caller has the lock.
+[[nodiscard]] auto cleanBuild(const Project& project, const FbcSystem& system) -> CleanResult;
 
 /// Keep every other FBIde from building in `folder`, as long as the result exists. Null when
 /// one does that now. Two compilers would write the same objects.

@@ -113,8 +113,7 @@ public:
     /// Apply the current `commands.configurationInStatusBar` preference:
     /// adjust the status-bar field count and add or remove the toolbar
     /// combobox (rebuilding the toolbar when a runtime toggle leaves it
-    /// out of step). The profile goes where the configuration is, while a
-    /// project is open. Called once at startup, again from
+    /// out of step). Called once at startup, again from
     /// `updateSettings` so changes take effect without a restart, and when a
     /// project was opened or closed.
     void refreshConfigurationDisplay();
@@ -160,6 +159,8 @@ private:
     void configureMenuBar();
     /// Recursively populate a single menu by id from layout.
     void configureMenuItems(wxMenu* menu, const wxString& id, bool addSeparators);
+    /// Whether the toolbar should have the configuration combobox.
+    [[nodiscard]] auto wantsConfigurationCombo() const -> bool;
     /// Build the toolbar from `layout.ini`. Re-entrant: a second call
     /// rebuilds in place (used when the configuration combobox has to be
     /// added or removed after a preference toggle).

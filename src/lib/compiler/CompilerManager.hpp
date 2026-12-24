@@ -16,7 +16,7 @@ struct ResolvedCompilerConfig;
 class Document;
 class Context;
 class AsyncProcess;
-struct FbcTargetInfo;
+struct FbcSystemInfo;
 #ifdef __WXMSW__
 class FbcAsyncDetect;
 #endif
@@ -60,8 +60,8 @@ public:
     /// Delete what earlier builds of the project have made, then compile it.
     void rebuild();
 
-    /// Delete what earlier builds of the project have made, for the compiler
-    /// configuration and the profile that are chosen.
+    /// Delete what earlier builds of the project have made, for the target that
+    /// is chosen.
     void clean();
 
     /// Look for errors in the active source file of the project: compile it with
@@ -98,19 +98,19 @@ public:
     /// Navigate to an error by line number and file name.
     void goToError(int line, const wxString& fileName) const;
 
-    /// What the compiler of `cfg` makes programs for: the target, and the symbols
-    /// it defines for that. And its version. Null until `askTarget` has the answer. This is kept
+    /// What the compiler of `cfg` makes programs for: the system, and the symbols
+    /// it defines for that. And its version. Null until `askSystem` has the answer. This is kept
     /// per compiler and the `-target` and `-arch` in the template of `cfg`.
-    [[nodiscard]] auto findTarget(const ResolvedCompilerConfig& cfg) const -> const FbcTargetInfo*;
+    [[nodiscard]] auto findSystem(const ResolvedCompilerConfig& cfg) const -> const FbcSystemInfo*;
 
-    /// The target of `cfg`, or the system FBIde runs on while that isn't known.
-    [[nodiscard]] auto getTarget(const ResolvedCompilerConfig& cfg) const -> BuildTarget;
+    /// The system of `cfg`, or the one FBIde runs on while that isn't known.
+    [[nodiscard]] auto getSystem(const ResolvedCompilerConfig& cfg) const -> FbcSystem;
 
     /// Have the compiler of `cfg` read the stub resources/ide/fbc-defines.bas to
-    /// learn its target, without waiting for it. `onDone` is called from the event
+    /// learn its system, without waiting for it. `onDone` is called from the event
     /// loop, also when the compiler gave no useful answer. Returns false, and never
-    /// calls it, when the target is known or there is no compiler to ask.
-    auto askTarget(const ResolvedCompilerConfig& cfg, std::function<void()> onDone) -> bool;
+    /// calls it, when the system is known or there is no compiler to ask.
+    auto askSystem(const ResolvedCompilerConfig& cfg, std::function<void()> onDone) -> bool;
 
     /// Resolve `compiler.path` against the IDE's appDir and verify the
     /// binary exists/is executable. Returns the resolved absolute path,
@@ -154,33 +154,27 @@ public:
     [[nodiscard]] auto catalog() -> CompilerConfigCatalog& { return *m_catalog; }
     [[nodiscard]] auto catalog() const -> const CompilerConfigCatalog& { return *m_catalog; }
 
-    /// Create the toolbar configuration combobox and sync it to the
-    /// active document. Called by `UIManager::configureToolBar` when it
+    /// Create the toolbar combobox with the compiler configurations, or with
+    /// the targets of a project, and sync it to the active document. Called by `UIManager::configureToolBar` when it
     /// sees the reserved `CommandId::Configuration` entry — but only in
     /// the toolbar-hosted mode (when configurations aren't routed to the
     /// status bar). Toolbar takes ownership. May run again on a runtime
     /// preference toggle that rebuilds the toolbar.
     [[nodiscard]] auto createConfigurationCombo(wxAuiToolBar* parent) -> wxComboBox*;
 
-    /// Create the dropdown with the profiles of the open project, which stands
-    /// next to the configuration. Works like `createConfigurationCombo`.
-    [[nodiscard]] auto createProfileCombo(wxAuiToolBar* parent) -> wxComboBox*;
-
-    /// Remove the comboboxes from their toolbar and destroy the widgets.
-    /// No-op when they don't exist. Paired with
+    /// Remove the combobox from its toolbar and destroy the widget.
+    /// No-op when it doesn't exist. Paired with
     /// `createConfigurationCombo` so only one of the two configuration
     /// surfaces (toolbar combobox / status-bar selector) is ever
     /// allocated.
-    void destroyConfigurationCombos();
+    void destroyConfigurationCombo();
 
     /// True when the toolbar combobox currently exists.
     [[nodiscard]] auto hasConfigurationCombo() const -> bool { return m_configCombo != nullptr; }
-    /// The same for the one with the profiles.
-    [[nodiscard]] auto hasProfileCombo() const -> bool { return m_profileCombo != nullptr; }
 
     /// Bring everything that depends on the compiler configuration and the
-    /// profile up to date. Call after a settings dialog OK that mutated the
-    /// catalog, and after `Project::setOptions`.
+    /// target up to date. Call after a settings dialog OK that mutated the
+    /// catalog, and after a change to the targets or options of a project.
     void refreshConfigurationCombo();
 
     /// Notify the manager that the active document changed (or there
@@ -188,15 +182,13 @@ public:
     /// selection and enabled state.
     void onActiveDocumentChanged(Document* doc);
 
-    /// Resolve the display label for the configuration of the active
-    /// document or project, with the profile of a project (empty when that
-    /// is a standalone file other than a FreeBASIC source — the status-bar
-    /// selector hides in that case).
+    /// The name of the compiler configuration of the active document, or of the
+    /// target of the project (empty for a standalone file other than a FreeBASIC
+    /// source — the status-bar selector hides in that case).
     [[nodiscard]] auto configurationStatusLabel() const -> wxString;
 
-    /// Build a popup menu listing every catalog entry as a radio item
-    /// (current one checked), and the profiles when a project is built.
-    /// Used by the status-bar selector.
+    /// Build a popup menu with what the combobox has, as radio items (current
+    /// one checked). Used by the status-bar selector.
     [[nodiscard]] auto buildConfigurationMenu() const -> std::unique_ptr<wxMenu>;
 
     /// Apply a status-bar menu selection — same normalisation as the
@@ -204,12 +196,9 @@ public:
     void applyConfigurationMenuSelection(int menuId) const;
 
     /// First menu-item ID reserved for the status-bar configuration
-    /// popup. Each catalog entry's index is added to the base — used
-    /// by `buildConfigurationMenu` / `applyConfigurationMenuSelection`
-    /// and by `UIManager::onStatusBarClick`.
+    /// popup. The index of the entry is added to the base — used by
+    /// `buildConfigurationMenu` / `applyConfigurationMenuSelection`.
     static constexpr int kStatusMenuIdBase = wxID_HIGHEST + 10500;
-    /// The same for the profiles, by the value of `BuildProfile`.
-    static constexpr int kProfileMenuIdBase = kStatusMenuIdBase - 10;
 
 private:
     /// Get the active project if it supports `action`, or nullptr if not
@@ -231,7 +220,7 @@ private:
 
     /// Delete what builds of `project` have made, and say so. The caller has the
     /// lock. False when a file could not be deleted.
-    auto clean(Project& project, const BuildTarget& target) const -> bool;
+    auto clean(Project& project, const FbcSystem& system) const -> bool;
 
     /// The lock for a build of `project`, see `lockBuildFolder`. Null after telling
     /// the user that another FBIde has it.
@@ -240,12 +229,12 @@ private:
     /// How many compilers may run at once.
     [[nodiscard]] auto getProcessCount() const -> std::size_t;
 
-    /// Whether the target of `project` is known. When not, ask for it, show that a
+    /// Whether the system that `project` is built for is known. When not, ask for it, show that a
     /// build is starting, and call `then` once it is known. That doesn't happen
     /// when the user stops the build or goes to something else meanwhile.
-    [[nodiscard]] auto waitForTarget(const Project& project, std::function<void()> then) -> bool;
+    [[nodiscard]] auto waitForSystem(const Project& project, std::function<void()> then) -> bool;
 
-    /// Leave the state that `waitForTarget` shows. False when it isn't waiting.
+    /// Leave the state that `waitForSystem` shows. False when it isn't waiting.
     auto endWaiting() -> bool;
 
     /// Do what has to happen before `project` is built: check it, save its files,
@@ -281,42 +270,25 @@ private:
     /// user can turn off.
     [[nodiscard]] auto ensureSaved(const Project& project) const -> bool;
 
-    /// The project whose compiler configuration the dropdown reflects: that
+    /// The project whose state the dropdown reflects: that
     /// of the active document, or the open one without a document. `nullptr`
     /// for a standalone file that isn't FreeBASIC. Read live from the active
     /// document so the dropdown always tracks the current build target.
     [[nodiscard]] auto configurationProject() const -> ProjectBase*;
 
-    /// Slug of the configuration that builds the active document or
-    /// `project`, which is `configurationProject()`.
-    [[nodiscard]] auto currentSlug(const ProjectBase& project) const -> wxString;
+    /// An entry of the dropdown in the toolbar, and of the menu of the status bar.
+    struct Choice final {
+        wxString label;
+        std::variant<wxString, BuildTarget::Id> value; ///< Slug of a compiler configuration, or a target.
+        bool selected;
+    };
 
-    /// Apply the "matches active → empty" normalisation and store the
-    /// resulting selection with the active document or project. The
-    /// configuration dropdown handlers are the only callers.
-    void setConfiguration(const wxString& pickedSlug) const;
+    /// What the user can choose for the next build: the targets of a project, or
+    /// the compiler configurations for a standalone file.
+    [[nodiscard]] auto getChoices() const -> std::vector<Choice>;
 
-    /// `configurationProject()` when that is a project with a profile, else null.
-    [[nodiscard]] auto profileProject() const -> Project*;
-
-    /// Choose how `profileProject()` is built.
-    void setProfile(BuildProfile profile) const;
-    /// Name of `profile` in the language of the user.
-    [[nodiscard]] auto profileName(BuildProfile profile) const -> wxString;
-
-    /// Rebuild the combobox display names from the current catalog
-    /// state. Item order mirrors `catalog().all()`, so a selection index
-    /// maps straight back through `catalog().at()`.
-    void populateConfigurationCombo() const;
-
-    /// React to the user picking an entry in the toolbar combobox.
-    void onConfigurationComboSelected() const;
-
-    /// Look up a combobox item index by slug — uses the per-item
-    /// `wxStringClientData` set during populate so the lookup is
-    /// independent of the catalog order (the combo only holds
-    /// visible-or-pinned entries, not every catalog entry).
-    [[nodiscard]] auto comboIndexForSlug(const wxString& slug) const -> int;
+    /// The user picked the entry at `index` of `getChoices`.
+    void choose(std::size_t index) const;
 
     /// Mirror the resolved configuration label into the status-bar
     /// field, when the configuration status-bar layout is active.
@@ -340,25 +312,24 @@ private:
     std::unique_ptr<CompilerConfigCatalog> m_catalog; ///< Resolved view of `[compiler]` + `[compiler/*]`.
     std::unique_ptr<BuildTask> m_task;                ///< In-flight task (`nullptr` when idle).
     std::unique_ptr<BuildRunner> m_runner;            ///< Compiles for `m_task` when a project is built in steps.
-    std::optional<ProjectBase::Id> m_waitingToBuild;  ///< Project of `waitForTarget`, while it waits.
+    std::optional<ProjectBase::Id> m_waitingToBuild;  ///< Project of `waitForSystem`, while it waits.
 #ifdef __WXMSW__
     std::unique_ptr<FbcAsyncDetect> m_detect;         ///< In-flight first-run async fbc detection (detached on teardown).
 #endif
     wxComboBox* m_configCombo = nullptr;              ///< Toolbar-owned widget; non-null after configureToolBar.
-    wxComboBox* m_profileCombo = nullptr;             ///< The same; only while a project is open.
     Document* m_lastActiveDoc = nullptr;              ///< Last document the combobox was synced to.
 
-    /// The command that has the compiler of `cfg` tell its target, without the file
+    /// The command that has the compiler of `cfg` tell its system, without the file
     /// to write. Also the key of the answer.
-    [[nodiscard]] auto targetCommand(const ResolvedCompilerConfig& cfg) const -> wxString;
+    [[nodiscard]] auto systemCommand(const ResolvedCompilerConfig& cfg) const -> wxString;
 
-    /// A `targetCommand` that runs.
-    struct TargetQuery final {
+    /// A `systemCommand` that runs.
+    struct SystemQuery final {
         AsyncProcess* process = nullptr; ///< Detached on teardown.
         std::vector<std::function<void()>> waiting;
     };
-    std::unordered_map<wxString, TargetQuery> m_targetQueries; ///< By `targetCommand`.
-    std::unordered_map<wxString, FbcTargetInfo> m_targets;     ///< The answers so far.
+    std::unordered_map<wxString, SystemQuery> m_systemQueries; ///< By `systemCommand`.
+    std::unordered_map<wxString, FbcSystemInfo> m_systems;     ///< The answers so far.
 };
 
 } // namespace fbide

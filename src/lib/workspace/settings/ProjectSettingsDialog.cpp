@@ -8,6 +8,7 @@
 #include "ProjectBuildPage.hpp"
 #include "ProjectGeneralPage.hpp"
 #include "app/Context.hpp"
+#include "compiler/CompilerManager.hpp"
 #include "workspace/Project.hpp"
 using namespace fbide;
 
@@ -19,18 +20,19 @@ ProjectSettingsDialog::ProjectSettingsDialog(wxWindow* parent, Context& ctx, Pro
   )
 , m_ctx(ctx)
 , m_project(project)
-, m_settings(project.getBuildSettings()) {}
+, m_settings(project.getBuildSettings())
+, m_options(project.getOptions()) {}
 
 ProjectSettingsDialog::~ProjectSettingsDialog() = default;
 
 void ProjectSettingsDialog::create() {
     m_notebook = make_unowned<wxNotebook>(this, wxID_ANY);
 
-    m_generalPage = make_unowned<ProjectGeneralPage>(m_ctx, m_notebook, m_project, m_settings);
+    m_generalPage = make_unowned<ProjectGeneralPage>(m_ctx, m_notebook, m_project, m_settings, m_options);
     m_generalPage->create();
     m_notebook->AddPage(m_generalPage, m_ctx.tr("project.settings.general"));
 
-    m_buildPage = make_unowned<ProjectBuildPage>(m_ctx, m_notebook, m_project, m_settings);
+    m_buildPage = make_unowned<ProjectBuildPage>(m_ctx, m_notebook, m_project, m_settings, m_options);
     m_buildPage->create();
     m_notebook->AddPage(m_buildPage, m_ctx.tr("project.settings.build"));
     m_notebook->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [this](wxBookCtrlEvent& event) {
@@ -67,5 +69,7 @@ auto ProjectSettingsDialog::applyChanges() -> bool {
     m_generalPage->apply();
     m_buildPage->apply();
     m_project.setBuildSettings(m_settings);
+    m_project.setOptions(m_options);
+    m_ctx.getCompilerManager().refreshConfigurationCombo();
     return true;
 }

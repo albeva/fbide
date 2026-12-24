@@ -5,71 +5,87 @@
 // https://github.com/albeva/fbide
 //
 #include "BuildSettings.hpp"
+#include "BuildFlags.hpp"
 #include "compiler/CompileCommand.hpp"
-#include "config/Value.hpp"
 
 using namespace fbide;
 
 namespace {
-/// The last one that is set wins.
+/// A target has its own, or that of *Default*. The flags for fbc have their own rules.
 constexpr std::array kTexts {
-    &BuildLayer::name, &BuildLayer::output, &BuildLayer::before, &BuildLayer::after, &BuildLayer::runDir
-};
-/// Joined with a space.
-constexpr std::array kFlags {
-    &BuildLayer::flags, &BuildLayer::linkerFlags, &BuildLayer::assemblerFlags, &BuildLayer::cFlags
+    &TargetSettings::name, &TargetSettings::output, &TargetSettings::linkerFlags, &TargetSettings::assemblerFlags,
+    &TargetSettings::cFlags, &TargetSettings::before, &TargetSettings::after, &TargetSettings::runDir
 };
 constexpr std::array kLists {
-    &BuildLayer::defines, &BuildLayer::includes, &BuildLayer::libraries,
-    &BuildLayer::libraryPaths, &BuildLayer::publicIncludes, &BuildLayer::publicDefines
+    &TargetSettings::defines, &TargetSettings::includes, &TargetSettings::libraries,
+    &TargetSettings::libraryPaths, &TargetSettings::publicIncludes, &TargetSettings::publicDefines
 };
-
-/// Append `define`. One with the same name goes, as fbc takes the first of them.
-void addDefine(std::vector<wxString>& defines, const wxString& define) {
-    std::erase_if(defines, [name = define.BeforeFirst('=')](const wxString& other) {
-        return other.BeforeFirst('=').IsSameAs(name, false);
-    });
-    defines.push_back(define);
-}
 } // namespace
 
-auto fbide::combineLayers(
-    const BuildSettings& settings, const BuildTarget& target, const BuildProfile profile, const wxString& defaultName
-) -> BuildLayer {
-    BuildLayer result;
-    for (const auto* layer : {
-             &settings.all,
-             &settings.platforms.at(std::to_underlying(target.platform)),
-             &settings.profiles.at(std::to_underlying(profile)),
-         }) {
-        for (const auto text : kTexts) {
-            if (!(layer->*text).empty()) {
-                result.*text = layer->*text;
-            }
-        }
-        for (const auto flags : kFlags) {
-            if (!(layer->*flags).empty()) {
-                result.*flags += ((result.*flags).empty() ? "" : " ") + layer->*flags;
-            }
-        }
-        for (const auto list : kLists) {
-            for (const auto& value : layer->*list) {
-                if (list == &BuildLayer::defines || list == &BuildLayer::publicDefines) {
-                    addDefine(result.*list, value);
-                } else {
-                    (result.*list).push_back(value);
-                }
-            }
-        }
-        if (layer->subsystem) {
-            result.subsystem = layer->subsystem;
+auto BuildSettings::findTarget(const BuildTarget::Id id) const -> const BuildTarget* {
+    const auto it = std::ranges::find(targets, id, &BuildTarget::id);
+    return it != targets.end() ? &*it : nullptr;
+}
+
+auto BuildSettings::makeTargetId() const -> BuildTarget::Id {
+    while (true) {
+        const auto id = BuildTarget::Id::generate();
+        // Ids are names of folders and keys in INI files, where case doesn't count.
+        const bool taken = std::ranges::any_of(targets, [id](const BuildTarget& target) { return EqualIgnoringCase {}(target.id, id); });
+        if (!taken && !id.string().IsSameAs(kDefaultTargetKey, false)) {
+            return id;
         }
     }
+}
+
+auto fbide::makeNewProjectSettings() -> BuildSettings {
+    BuildSettings settings;
+    settings.targets.push_back({ .id = settings.makeTargetId(), .name = "Debug", .settings = { .flags = "-g -exx" } });
+    settings.targets.push_back({ .id = settings.makeTargetId(), .name = "Release", .settings = { .flags = "-O 2" } });
+    return settings;
+}
+
+auto fbide::combineSettings(const TargetSettings& defaults, const TargetSettings& own) -> TargetSettings {
+    auto result = defaults;
+    for (const auto text : kTexts) {
+        if (!(own.*text).empty()) {
+            result.*text = own.*text;
+        }
+    }
+    if (own.subsystem) {
+        result.subsystem = own.subsystem;
+    }
+    result.flags = combineFlags(defaults.flags, own.flags, own.flagsOff);
+    result.flagsOff.clear();
+    for (const auto list : kLists) {
+        if (list == &TargetSettings::defines || list == &TargetSettings::publicDefines) {
+            result.*list = inheritedDefines(defaults.*list, own.*list);
+        }
+        std::ranges::copy(own.*list, std::back_inserter(result.*list));
+    }
+    return result;
+}
+
+auto fbide::inheritedDefines(const std::vector<wxString>& defaults, const std::vector<wxString>& own) -> std::vector<wxString> {
+    auto result = defaults;
+    std::erase_if(result, [&own](const wxString& define) {
+        return std::ranges::any_of(own, [name = define.BeforeFirst('=')](const wxString& other) {
+            return other.BeforeFirst('=').IsSameAs(name, false);
+        });
+    });
+    return result;
+}
+
+auto fbide::resolveSettings(
+    const BuildSettings& settings, const BuildTarget::Id target, const wxString& system, const wxString& defaultName
+) -> TargetSettings {
+    const auto* chosen = settings.findTarget(target);
+    auto result = combineSettings(settings.defaults, chosen != nullptr ? chosen->settings : TargetSettings {});
 
     auto name = defaultName; // also what `<$name>` means within the name
     const auto replaceTags = [&](wxString& text) {
-        text.Replace("<$target>", target.name);
-        text.Replace("<$profile>", kBuildProfileNames.at(std::to_underlying(profile)));
+        text.Replace("<$target>", chosen != nullptr ? chosen->name : wxString(kDefaultTargetName));
+        text.Replace("<$system>", system);
         text.Replace("<$name>", name);
     };
     replaceTags(result.name);
@@ -81,11 +97,6 @@ auto fbide::combineLayers(
     for (const auto text : kTexts) {
         replaceTags(result.*text);
     }
-    for (const auto flags : kFlags) {
-        if (flags != &BuildLayer::flags) {
-            replaceTags(result.*flags);
-        }
-    }
     for (const auto list : kLists) {
         std::ranges::for_each(result.*list, replaceTags);
     }
@@ -96,7 +107,7 @@ auto fbide::combineLayers(
     return result;
 }
 
-auto fbide::makeArguments(const BuildLayer& layer, const BuildPlatform platform) -> std::vector<wxString> {
+auto fbide::makeArguments(const TargetSettings& settings, const FbcSystem::Family family) -> std::vector<wxString> {
     // fbc wants the option and its value as two arguments.
     std::vector<wxString> arguments;
     const auto add = [&arguments](const char* option, const wxString& value) {
@@ -113,73 +124,17 @@ auto fbide::makeArguments(const BuildLayer& layer, const BuildPlatform platform)
             add(option, value);
         }
     };
-    if (platform == BuildPlatform::Windows && layer.subsystem) {
-        add("-s", *layer.subsystem == BuildLayer::Subsystem::Gui ? "gui" : "console");
+    if (family == FbcSystem::Family::Windows && settings.subsystem) {
+        add("-s", *settings.subsystem == TargetSettings::Subsystem::Gui ? "gui" : "console");
     }
-    addEach("-d", layer.defines);
-    addEach("-i", layer.includes);
-    addEach("-l", layer.libraries);
-    addEach("-p", layer.libraryPaths);
+    addEach("-d", settings.defines);
+    addEach("-i", settings.includes);
+    addEach("-l", settings.libraries);
+    addEach("-p", settings.libraryPaths);
     // These may have several options, separated by commas or spaces.
-    addText("-Wl", layer.linkerFlags);
-    addText("-Wa", layer.assemblerFlags);
-    addText("-Wc", layer.cFlags);
-    std::ranges::move(CompileCommand::tokenizeTemplate(layer.flags), std::back_inserter(arguments));
+    addText("-Wl", settings.linkerFlags);
+    addText("-Wa", settings.assemblerFlags);
+    addText("-Wc", settings.cFlags);
+    std::ranges::move(CompileCommand::tokenizeTemplate(settings.flags), std::back_inserter(arguments));
     return arguments;
-}
-
-auto fbide::takesValue(const wxString& option) -> bool {
-    static constexpr std::array options {
-        "-a", "-arch", "-asm", "-b", "-buildprefix", "-d", "-entry", "-forcelang", "-fpmode", "-fpu", "-gen", "-i",
-        "-include", "-l", "-lang", "-m", "-map", "-maxerr", "-nolib", "-o", "-O", "-p", "-prefix", "-print", "-s", "-t",
-        "-target", "-title", "-vec", "-w", "-Wa", "-Wc", "-Wl", "-x", "-z"
-    };
-    return std::ranges::any_of(options, [&option](const char* other) { return option == other; });
-}
-
-auto fbide::findRefusedFlag(const wxString& flags) -> std::optional<RefusedFlag> {
-    static const std::unordered_map<wxString, const char*> refused {
-        { "-c", "setByFbide" },
-        { "-o", "setByFbide" },
-        { "-x", "setByFbide" },
-        { "-m", "setByFbide" },
-        { "-a", "setByFbide" },
-        { "-b", "setByFbide" },
-        { "-lib", "setByFbide" },
-        { "-dll", "setByFbide" },
-        { "-dylib", "setByFbide" },
-        { "-r", "noProgram" },
-        { "-rr", "noProgram" },
-        { "-pp", "noProgram" },
-        { "-print", "noProgram" },
-        { "-prefix", "configuration" },
-        { "-target", "configuration" },
-    };
-
-    const auto tokens = CompileCommand::tokenizeTemplate(flags);
-    for (auto it = tokens.begin(); it != tokens.end(); ++it) {
-        if (it->StartsWith("@")) {
-            return RefusedFlag { .flag = *it, .reason = "file" };
-        }
-        if (const auto found = refused.find(*it); found != refused.end()) {
-            return RefusedFlag { .flag = *it, .reason = found->second };
-        }
-        // It would be compiled first, and so take the place of the main file.
-        if (it->Lower().EndsWith(".bas")) {
-            return RefusedFlag { .flag = *it, .reason = "source" };
-        }
-        if (takesValue(*it) && std::next(it) != tokens.end()) {
-            ++it; // the value can be anything
-        }
-    }
-    return std::nullopt;
-}
-
-auto fbide::describeRefusedFlag(const wxString& flags, const Value& locale) -> wxString {
-    const auto refused = findRefusedFlag(flags);
-    if (!refused) {
-        return {};
-    }
-    const auto& texts = locale.at("project.build.refused");
-    return wxString::Format(texts.get_or("message", ""), refused->flag) + " " + texts.get_or(refused->reason, "");
 }

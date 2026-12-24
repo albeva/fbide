@@ -10,6 +10,7 @@
 #include "CompilerConfigCatalog.hpp"
 #include "config/ConfigManager.hpp"
 #include "document/DocumentPath.hpp"
+#include "workspace/BuildFlags.hpp"
 
 using namespace fbide;
 namespace fs = std::filesystem;
@@ -157,8 +158,8 @@ auto findLinkReason(const LinkStep& link, const std::optional<RecordedOutput>& l
 }
 
 // The options for compiling a module: the flags, without files such as libraries.
-auto compileOptions(const Project& project, const BuildTarget& target) -> std::vector<wxString> {
-    auto options = makeArguments(project.getBuildLayer(target), target.platform);
+auto compileOptions(const Project& project, const FbcSystem& system) -> std::vector<wxString> {
+    auto options = makeArguments(project.getTargetSettings(system), system.family);
     for (auto index = options.size(); index-- > 0;) {
         if (isFile(options, index)) {
             options.erase(options.begin() + static_cast<std::ptrdiff_t>(index));
@@ -185,7 +186,7 @@ auto compileArguments(
 
 auto fbide::planBuild(
     const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main,
-    const BuildTarget& target, const ConfigManager& config, BuildRecord& record
+    const FbcSystem& system, const ConfigManager& config, BuildRecord& record
 ) -> BuildPlan {
     if (const auto it = std::ranges::find(modules, main); it != modules.end()) {
         std::rotate(modules.begin(), it, std::next(it)); // the order of the objects is that of one call
@@ -228,9 +229,9 @@ auto fbide::planBuild(
     const bool sameCompiler = compilerState && compilerState == record.compiler;
     record.compiler = compilerState;
 
-    const auto options = compileOptions(project, target);
+    const auto options = compileOptions(project, system);
     LinkedObjects linked { .folder = (makePathArgument(objects, plan.directory) + wxFileName::GetPathSeparator()).utf8_string() };
-    auto linkArguments = makeOutputArguments(project, target);
+    auto linkArguments = makeOutputArguments(project, system);
     const auto libraries = findLibraries(compiler.compileCommand, linkArguments);
     const auto last = std::exchange(record.modules, {}); // those that are no module any more go
     for (const auto* module : modules) {
@@ -280,8 +281,8 @@ auto fbide::planBuild(
     }
 
     LinkStep link {
-        .output = project.getOutputPath(target),
-        .importLibrary = project.getImportLibraryPath(target),
+        .output = project.getOutputPath(system),
+        .importLibrary = project.getImportLibraryPath(system),
         .command = makeCommand(std::move(linkArguments)),
         .objects = std::move(linked),
     };
@@ -367,19 +368,19 @@ auto fbide::recordOutput(const CompileJob& job) -> bool {
 }
 
 auto fbide::makeCheck(
-    const Project& project, const Project::Node& module, const Project::Node* main, const BuildTarget& target
+    const Project& project, const Project::Node& module, const Project::Node* main, const FbcSystem& system
 ) -> CompileJob {
     const auto folder = project.getBuildFolder() / kObjectFolder;
     createStateFolder(folder);
     const auto& root = project.getRoot()->path;
     const auto object = makePathArgument(folder / "check.o", root); // no name of a module, as it has no id
     return {
-        .command = CompileCommand::makeProject(compileArguments(project, compileOptions(project, target), module, main, object)),
+        .command = CompileCommand::makeProject(compileArguments(project, compileOptions(project, system), module, main, object)),
         .directory = toWxString(root),
     };
 }
 
-auto fbide::cleanBuild(const Project& project, const BuildTarget& target) -> CleanResult {
+auto fbide::cleanBuild(const Project& project, const FbcSystem& system) -> CleanResult {
     CleanResult result;
     const auto check = [&](const fs::path& path, const std::error_code& ec) {
         if (ec && result.failed.empty()) {
@@ -394,8 +395,8 @@ auto fbide::cleanBuild(const Project& project, const BuildTarget& target) -> Cle
     const auto folder = project.getBuildFolder();
     const auto made = BuildRecord::load(folder / BuildRecord::kFileName, project.getRoot()->path).output.value_or(RecordedOutput {});
     const std::array outputs {
-        std::pair { project.getOutputPath(target), made.file },
-        std::pair { project.getImportLibraryPath(target), made.importLibrary },
+        std::pair { project.getOutputPath(system), made.file },
+        std::pair { project.getImportLibraryPath(system), made.importLibrary },
     };
     for (const auto& [path, state] : outputs) {
         const auto now = FileState::of(path);

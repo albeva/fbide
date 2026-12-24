@@ -23,6 +23,7 @@ constexpr auto kFolders = "/folders";
 constexpr auto kFiles = "/files";
 constexpr auto kOptions = "/options";
 constexpr auto kBuild = "/build/";
+constexpr auto kTargets = "/targets";
 constexpr auto kDependencies = "/dependencies";
 
 /// Names in the file, by the value of the enumeration.
@@ -36,26 +37,27 @@ auto parseName(const std::array<const char*, N>& names, const wxString& text) ->
     return it != names.end() ? std::optional { static_cast<Enum>(it - names.begin()) } : std::nullopt;
 }
 
-/// Calls `visit(key, value)` for each setting in `layer`, in the order in which
-/// they are written.
-template<typename Layer, typename Visit>
-void visitSettings(Layer& layer, const Visit& visit) {
-    visit("name", layer.name);
-    visit("output", layer.output);
-    visit("subsystem", layer.subsystem);
-    visit("includes", layer.includes);
-    visit("defines", layer.defines);
-    visit("flags", layer.flags);
-    visit("libraries", layer.libraries);
-    visit("libraryPaths", layer.libraryPaths);
-    visit("linkerFlags", layer.linkerFlags);
-    visit("assemblerFlags", layer.assemblerFlags);
-    visit("cFlags", layer.cFlags);
-    visit("runDir", layer.runDir);
-    visit("before", layer.before);
-    visit("after", layer.after);
-    visit("publicIncludes", layer.publicIncludes);
-    visit("publicDefines", layer.publicDefines);
+/// Calls `visit(key, value)` for each of `settings`, a `TargetSettings`, in the order
+/// in which they are written.
+template<typename Settings, typename Visit>
+void visitSettings(Settings& settings, const Visit& visit) {
+    visit("name", settings.name);
+    visit("output", settings.output);
+    visit("subsystem", settings.subsystem);
+    visit("includes", settings.includes);
+    visit("defines", settings.defines);
+    visit("flags", settings.flags);
+    visit("flagsOff", settings.flagsOff);
+    visit("libraries", settings.libraries);
+    visit("libraryPaths", settings.libraryPaths);
+    visit("linkerFlags", settings.linkerFlags);
+    visit("assemblerFlags", settings.assemblerFlags);
+    visit("cFlags", settings.cFlags);
+    visit("runDir", settings.runDir);
+    visit("before", settings.before);
+    visit("after", settings.after);
+    visit("publicIncludes", settings.publicIncludes);
+    visit("publicDefines", settings.publicDefines);
 }
 
 // ---------------------------------------------------------------------------
@@ -101,8 +103,10 @@ namespace fbide {
 /// once, which also rules out folders that contain themselves.
 class ProjectFileReader final {
 public:
-    ProjectFileReader(wxFileConfig& cfg, Project& project)
+    /// `text` is what `cfg` was read from.
+    ProjectFileReader(wxFileConfig& cfg, const wxString& text, Project& project)
     : m_cfg(cfg)
+    , m_text(text)
     , m_project(project) {}
 
     auto read() -> std::expected<void, Error> {
@@ -110,6 +114,9 @@ public:
             return result;
         }
         readBuildSettings();
+        if (auto result = readTargets(); !result) {
+            return result;
+        }
         if (auto result = readDependencies(); !result) {
             return result;
         }
@@ -188,38 +195,70 @@ private:
         settings.type = parseName<BuildSettings::OutputType>(kOutputTypes, type).value_or(settings.type);
         settings.oneCall = m_cfg.Read(kBuild + wxString("oneCall"), wxEmptyString) == "yes";
 
-        readLayer(kBuild, settings.all);
-        for (std::size_t i = 0; i < settings.profiles.size(); i++) {
-            readLayer(kBuild + wxString(kBuildProfileNames[i]) + "/", settings.profiles[i]);
-        }
-        for (std::size_t i = 0; i < settings.platforms.size(); i++) {
-            readLayer(kBuild + wxString(kBuildPlatformNames[i]) + "/", settings.platforms[i]);
-        }
+        settings.defaults = readSettings(kBuild);
+        settings.defaults.flagsOff.clear(); // there is nothing to turn off
     }
 
-    void readLayer(const wxString& section, BuildLayer& layer) const {
-        const auto read = [&](const char* key, auto parse) {
-            // An empty value counts, as it may replace a default.
-            if (wxString text; m_cfg.Read(section + key, &text)) {
-                parse(text);
-            }
-        };
+    auto readSettings(const wxString& section) const -> TargetSettings {
+        TargetSettings settings;
+        const auto read = [&](const char* key) { return m_cfg.Read(section + key, wxEmptyString); };
         const auto visitor = Visitor {
-            [&](const char* key, wxString& value) {
-                read(key, [&](const wxString& text) { value = text; });
-            },
-            [&](const char* key, std::vector<wxString>& value) {
-                read(key, [&](const wxString& text) { value = CompileCommand::tokenizeTemplate(text); });
-            },
-            [&](const char* key, std::optional<BuildLayer::Subsystem>& value) {
-                read(key, [&](const wxString& text) { value = parseName<BuildLayer::Subsystem>(kSubsystems, text); });
+            [&](const char* key, wxString& value) { value = read(key); },
+            [&](const char* key, std::vector<wxString>& value) { value = CompileCommand::tokenizeTemplate(read(key)); },
+            [&](const char* key, std::optional<TargetSettings::Subsystem>& value) {
+                value = parseName<TargetSettings::Subsystem>(kSubsystems, read(key));
             },
         };
-        visitSettings(layer, visitor);
+        visitSettings(settings, visitor);
+        return settings;
     }
 
-    /// Unlike a setting, a dependency that can't be read has no default. Dropping
-    /// it would remove it from the file on the next save.
+    /// Unlike a setting, a target or dependency that can't be read has no default.
+    /// Dropping it would remove it from the file on the next save.
+    auto readTargets() -> std::expected<void, Error> {
+        auto& targets = m_project.m_buildSettings.targets;
+        const auto written = writtenTargetKeys();
+        const auto isSameAs = [](const wxString& key) {
+            return [&key](const wxString& other) { return other.IsSameAs(key, false); };
+        };
+        auto keys = entryNames(m_cfg, kTargets);
+        // In the order of the file, where wxFileConfig sorts them.
+        std::ranges::stable_sort(keys, {}, [&](const wxString& key) {
+            return std::ranges::find_if(written, isSameAs(key)) - written.begin();
+        });
+        for (const auto& key : keys) {
+            const auto id = BuildTarget::Id::parse(key);
+            const auto name = m_cfg.Read(kTargets + ("/" + key), wxEmptyString);
+            // wxFileConfig keeps only one of those with the same key.
+            const bool isTwice = std::ranges::count_if(written, isSameAs(key)) > 1;
+            if (!id || name.empty() || isTwice || key.IsSameAs(kDefaultTargetKey, false)) {
+                return std::unexpected(invalidEntry(kTargets, key));
+            }
+            // The same target may have been added on two merged branches.
+            const bool taken = name.IsSameAs(kDefaultTargetName, false)
+                            || std::ranges::any_of(targets, [&](const BuildTarget& other) { return other.name.IsSameAs(name, false); });
+            if (!taken) {
+                targets.push_back({ .id = *id, .name = name, .settings = readSettings(kTargets + ("/" + key) + "/") });
+            }
+        }
+        return {};
+    }
+
+    /// The ids in `[targets]` as the file has them.
+    auto writtenTargetKeys() const -> std::vector<wxString> {
+        std::vector<wxString> written;
+        bool isTargets = false;
+        for (auto& line : wxSplit(m_text, '\n', '\0')) {
+            line.Trim().Trim(false);
+            if (line.StartsWith("[")) {
+                isTargets = line.BeforeFirst(']').IsSameAs("[targets", false);
+            } else if (isTargets) {
+                written.push_back(line.BeforeFirst('=').Trim());
+            }
+        }
+        return written;
+    }
+
     auto readDependencies() -> std::expected<void, Error> {
         auto& dependencies = m_project.m_buildSettings.dependencies;
         std::unordered_set<wxString> paths;
@@ -265,6 +304,7 @@ private:
     }
 
     wxFileConfig& m_cfg;
+    const wxString& m_text;
     Project& m_project;
     std::unordered_set<Node::Id, HashIgnoringCase, EqualIgnoringCase> m_ids; ///< Every id seen so far.
     std::unordered_set<Node::Id> m_folderIds;                                ///< Ids that may own sections.
@@ -332,7 +372,7 @@ auto ProjectFile::read(const std::filesystem::path& path, Project& project) -> s
             return std::unexpected(Error { .kind = Error::Kind::InvalidEntry, .where = "session=" + session });
         }
     }
-    if (auto result = ProjectFileReader(cfg, project).read(); !result) {
+    if (auto result = ProjectFileReader(cfg, *text, project).read(); !result) {
         return std::unexpected(std::move(result).error());
     }
     return std::move(*text);
@@ -365,25 +405,21 @@ void writeEntries(wxFileConfig& cfg, const Node& folder, const bool folders) {
     }
 }
 
-/// Write the settings in `layer` that differ from `defaults` to `section`.
-void writeLayer(wxFileConfig& cfg, const wxString& section, const BuildLayer& layer, const BuildLayer& defaults) {
-    std::map<wxString, wxString> defaultTexts;
-    const auto visitTexts = [](const BuildLayer& from, auto visit) {
-        const auto visitor = Visitor {
-            [&](const char* key, const wxString& value) { visit(key, value); },
-            [&](const char* key, const std::vector<wxString>& value) { visit(key, CompileCommand::joinTokens(value)); },
-            [&](const char* key, const std::optional<BuildLayer::Subsystem>& value) {
-                visit(key, value ? wxString(kSubsystems[std::to_underlying(*value)]) : wxString {});
-            },
-        };
-        visitSettings(from, visitor);
-    };
-    visitTexts(defaults, [&](const char* key, const wxString& text) { defaultTexts[key] = text; });
-    visitTexts(layer, [&](const char* key, const wxString& text) {
-        if (text != defaultTexts[key]) {
+/// Write what is set in `settings` to `section`.
+void writeSettings(wxFileConfig& cfg, const wxString& section, const TargetSettings& settings) {
+    const auto write = [&](const char* key, const wxString& text) {
+        if (!text.empty()) {
             cfg.Write(section + key, text);
         }
-    });
+    };
+    const auto visitor = Visitor {
+        [&](const char* key, const wxString& value) { write(key, value); },
+        [&](const char* key, const std::vector<wxString>& value) { write(key, CompileCommand::joinTokens(value)); },
+        [&](const char* key, const std::optional<TargetSettings::Subsystem>& value) {
+            write(key, value ? wxString(kSubsystems[std::to_underlying(*value)]) : wxString {});
+        },
+    };
+    visitSettings(settings, visitor);
 }
 
 void writeBuildSettings(wxFileConfig& cfg, const Project& project) {
@@ -398,12 +434,13 @@ void writeBuildSettings(wxFileConfig& cfg, const Project& project) {
     if (settings.oneCall) {
         cfg.Write(kBuild + wxString("oneCall"), wxString("yes"));
     }
-    writeLayer(cfg, kBuild, settings.all, defaults.all);
-    for (std::size_t i = 0; i < settings.profiles.size(); i++) {
-        writeLayer(cfg, kBuild + wxString(kBuildProfileNames[i]) + "/", settings.profiles[i], defaults.profiles[i]);
+    writeSettings(cfg, kBuild, settings.defaults);
+
+    for (const auto& target : settings.targets) {
+        cfg.Write(kTargets + ("/" + target.id.string()), target.name);
     }
-    for (std::size_t i = 0; i < settings.platforms.size(); i++) {
-        writeLayer(cfg, kBuild + wxString(kBuildPlatformNames[i]) + "/", settings.platforms[i], defaults.platforms[i]);
+    for (const auto& target : settings.targets) {
+        writeSettings(cfg, kTargets + ("/" + target.id.string()) + "/", target.settings);
     }
 
     // By path, as wxFileConfig returns them in the order of their ids.

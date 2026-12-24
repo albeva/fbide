@@ -360,7 +360,7 @@ auto App::OnInit() -> bool {
                     }
                 };
                 // Nothing to wait for without a compiler.
-                if (!compilerManager.askTarget(compilerManager.catalog().resolveByPinnedSlug(std::nullopt), openDocuments)) {
+                if (!compilerManager.askSystem(compilerManager.catalog().resolveByPinnedSlug(std::nullopt), openDocuments)) {
                     openDocuments();
                 }
             }

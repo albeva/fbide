@@ -299,28 +299,31 @@ public:
     /// The name of the output when the settings have none.
     [[nodiscard]] auto defaultOutputName() const -> wxString;
 
-    /// The settings that apply to a build for `target` with the chosen profile, see
-    /// `combineLayers`. The output is named like the `.fbp` when it has no name.
-    [[nodiscard]] auto getBuildLayer(const BuildTarget& target) const -> BuildLayer;
+    /// The target that the user chose to build; null for *Default*.
+    [[nodiscard]] auto getTarget() const -> const BuildTarget* { return m_buildSettings.findTarget(m_options.target); }
 
-    /// The file that a build for `target` makes. Absolute; its folder may not exist yet.
-    [[nodiscard]] auto getOutputPath(const BuildTarget& target) const -> std::filesystem::path;
+    /// What a build of the chosen target uses for `system`, see `resolveSettings`. The
+    /// output is named like the `.fbp` when it has no name.
+    [[nodiscard]] auto getTargetSettings(const FbcSystem& system) const -> TargetSettings;
+
+    /// The file that such a build makes. Absolute; its folder may not exist yet.
+    [[nodiscard]] auto getOutputPath(const FbcSystem& system) const -> std::filesystem::path;
 
     /// The import library that such a build makes next to a dynamic library for Windows. Else empty.
-    [[nodiscard]] auto getImportLibraryPath(const BuildTarget& target) const -> std::filesystem::path;
+    [[nodiscard]] auto getImportLibraryPath(const FbcSystem& system) const -> std::filesystem::path;
 
-    /// The folder for the objects and the record of builds with the chosen compiler
-    /// configuration and profile. May not exist yet.
+    /// The folder for the objects and the record of builds of the chosen target. May
+    /// not exist yet.
     [[nodiscard]] auto getBuildFolder() const -> std::filesystem::path;
 
     /// The folder to run the program in: the chosen one, else that of the program.
-    [[nodiscard]] auto getRunDirectory(const BuildTarget& target) const -> std::filesystem::path;
+    [[nodiscard]] auto getRunDirectory(const FbcSystem& system) const -> std::filesystem::path;
 
     /// Everything but the files that decides what a build makes.
     struct BuildInputs final {
-        BuildSettings settings {};
+        BuildSettings settings {}; ///< With what the chosen target uses as *Default*, and without targets.
+        BuildTarget::Id target {};
         Node::Id mainFile {}; ///< The one that the user chose, if any.
-        BuildProfile profile {};
         std::filesystem::path compiler {};
         wxString compileCommand {};
 
@@ -376,21 +379,17 @@ public:
     [[nodiscard]] auto getDocuments() const -> std::vector<Document*> override;
 
     /// What was built last since the project was opened. Empty when a build would
-    /// make something else now, because the settings, the profile or the compiler
+    /// make something else now, because the settings, the target or the compiler
     /// configuration changed.
     [[nodiscard]] auto getArtefact(const Document* doc) const -> std::filesystem::path override;
     void setArtefact(const Document* doc, const std::filesystem::path& path) override;
 
-    /// The slug is one of the project's options.
+    /// The one of the chosen target, or that of *Default* when it has none.
     [[nodiscard]] auto getConfigurationSlug(const Document* doc) const -> std::optional<wxString> override;
-    void setConfigurationSlug(const Document* doc, std::optional<wxString> slug) override;
 
     /// The parameters are one of the project's options too.
     [[nodiscard]] auto getParameters() const -> const wxString& override { return m_options.parameters; }
     void setParameters(wxString parameters) override;
-
-    [[nodiscard]] auto getMenuConfigurations(const wxString& alwaysInclude) const
-        -> std::vector<const ResolvedCompilerConfig*> override;
 
     /// Everything but Quick Run, which runs a copy of one file. A library can only
     /// be compiled. Doesn't check whether there is something to compile, as that

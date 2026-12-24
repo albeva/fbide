@@ -32,19 +32,19 @@ struct CompileJob final {
     /// Compile the standalone file `source` to an executable next to it.
     [[nodiscard]] static auto forFile(const wxString& source) -> CompileJob;
 
-    /// Compile `modules` and link them to the output of `project` for `target`. The
+    /// Compile `modules` and link them to the output of `project` for `system`. The
     /// `main` module goes first, which is what makes it the main one. May be null.
     [[nodiscard]] static auto forProject(
-        const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main, const BuildTarget& target
+        const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main, const FbcSystem& system
     ) -> CompileJob;
 };
 
 /// `path` as an argument for fbc running in `root`: relative, unless it is on another drive.
 [[nodiscard]] auto makePathArgument(const std::filesystem::path& path, const std::filesystem::path& root) -> wxString;
 
-/// The arguments for making the output of `project` for `target`, but not the files to
+/// The arguments for making the output of `project` for `system`, but not the files to
 /// make it from: sources, or objects.
-[[nodiscard]] auto makeOutputArguments(const Project& project, const BuildTarget& target) -> std::vector<wxString>;
+[[nodiscard]] auto makeOutputArguments(const Project& project, const FbcSystem& system) -> std::vector<wxString>;
 
 /// The one of `modules` that has the same name as `main`, or null. In one call fbc
 /// looks at the name without folder and extension, and would take both for the main

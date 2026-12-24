@@ -117,6 +117,7 @@ target_sources(fbide_lib
     workspace/ProjectBase.cpp
     workspace/ProjectFile.cpp
     workspace/ProjectOptions.cpp
+    workspace/BuildFlags.cpp
     workspace/BuildSettings.cpp
     workspace/ProjectSession.cpp
     workspace/WorkspaceManager.cpp
@@ -241,6 +242,7 @@ target_sources(fbide_lib
     ui/utilities/SystemShell.hpp
     update/UpdateManager.hpp
     utils/ConsoleOutput.hpp
+    workspace/BuildFlags.hpp
     workspace/BuildSettings.hpp
     workspace/EphemeralProject.hpp
     workspace/Project.hpp

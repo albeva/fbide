@@ -12,6 +12,23 @@
 using namespace fbide;
 namespace fs = std::filesystem;
 
+namespace {
+constexpr auto kConfigurations = "/configurations/";
+} // namespace
+
+auto ProjectOptions::getConfiguration(const BuildTarget::Id id) const -> wxString {
+    const auto it = configurations.find(id);
+    return it != configurations.end() ? it->second : wxString {};
+}
+
+void ProjectOptions::setConfiguration(const BuildTarget::Id id, const wxString& slug) {
+    if (slug.empty()) {
+        configurations.erase(id);
+    } else {
+        configurations[id] = slug;
+    }
+}
+
 auto ProjectOptions::load(const fs::path& path) -> ProjectOptions {
     ProjectOptions options;
     if (std::error_code ec; !fs::exists(path, ec)) {
@@ -23,19 +40,32 @@ auto ProjectOptions::load(const fs::path& path) -> ProjectOptions {
     }
     wxFileConfig cfg(in, wxConvUTF8);
     cfg.SetExpandEnvVars(false); // '$' and '%' are for the program
-    options.configuration = cfg.Read("/configuration", wxEmptyString);
+    options.target = BuildTarget::Id::parse(cfg.Read("/target", wxEmptyString)).value_or(BuildTarget::Id {});
     options.parameters = cfg.Read("/parameters", wxEmptyString);
-    if (cfg.Read("/profile", wxEmptyString) == kBuildProfileNames[std::to_underlying(BuildProfile::Release)]) {
-        options.profile = BuildProfile::Release;
+
+    cfg.SetPath(kConfigurations);
+    wxString key;
+    long cookie = 0;
+    for (bool more = cfg.GetFirstEntry(key, cookie); more; more = cfg.GetNextEntry(key, cookie)) {
+        const bool isDefault = key.IsSameAs(kDefaultTargetKey, false);
+        if (const auto id = isDefault ? BuildTarget::Id {} : BuildTarget::Id::parse(key); isDefault || id) {
+            options.setConfiguration(isDefault ? BuildTarget::Id {} : *id, cfg.Read(key, wxEmptyString));
+        }
     }
     return options;
 }
 
 auto ProjectOptions::save(const fs::path& path) const -> bool {
     wxFileConfig cfg(wxEmptyString, wxEmptyString, wxEmptyString, wxEmptyString, 0);
-    cfg.Write("/configuration", configuration);
-    cfg.Write("/profile", wxString(kBuildProfileNames[std::to_underlying(profile)]));
-    cfg.Write("/parameters", parameters);
+    if (target) {
+        cfg.Write("/target", target.string());
+    }
+    if (!parameters.empty()) {
+        cfg.Write("/parameters", parameters);
+    }
+    for (const auto& [id, slug] : configurations) {
+        cfg.Write(kConfigurations + (id ? id.string() : wxString(kDefaultTargetKey)), slug);
+    }
     wxString text;
     wxStringOutputStream buffer(&text, wxConvUTF8);
     cfg.Save(buffer, wxConvUTF8);

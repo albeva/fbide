@@ -15,10 +15,13 @@ its state and adds what the next one needs to know under [Notes](#notes).
 | [2B](#2b-settings-dialog) | Settings dialog | done |
 | [3A](#3a-build-plan) | Build plan and record | done |
 | [3B](#3b-build-runner) | Build runner, progress, new commands | done |
-| [3C](#3c-targets) | Targets instead of platforms and profiles | open |
+| [3C](#3c-targets) | Targets instead of platforms and profiles | done |
 | [4](#4-commands-and-resources) | Commands and resources | open |
 | [5A](#5a-build-dependencies) | Build dependencies | open |
 | [5B](#5b-dependencies-in-the-tree) | Dependencies in the tree | open |
+
+The packages before 3C name layers, platforms and profiles. 3C has replaced these by targets, and the
+notes describe the code as it is now.
 
 ## Rules
 
@@ -204,14 +207,15 @@ All in `src/lib/workspace/`.
 
 | What | Where |
 |---|---|
-| Values of `[build]` and `[dependencies]`; `BuildProfile`, `BuildPlatform` and their names | `BuildSettings.hpp` |
-| Layers | `BuildSettings::all`, `platforms[std::to_underlying(BuildPlatform)]`, `profiles[std::to_underlying(BuildProfile)]` |
+| Values of `[build]`, `[targets]` and `[dependencies]` | `BuildSettings.hpp` |
+| *Default* and the targets, in the order of the list | `BuildSettings::defaults`, `targets`; `findTarget(id)` |
+| The chosen target | `Project::getTarget`; null for *Default* |
 | Read and change settings | `Project::getBuildSettings`, `setBuildSettings` (assigns a whole copy) |
 | Main file to build with | `Project::getMainFile(modules)`; null means ask the user, or a static library |
 | Main file the user chose, for the dialog | `Project::getChosenMainFile`, `setMainFile` |
 | Files to compile, in tree order | `Project::getModules` |
 | Exclude from Build | `Project::isExcluded` (looks at the folders too), `setExcluded`, `Node::excluded` (own value) |
-| Compiler configuration, profile, run parameters | `Project::getOptions`, `setOptions` (`ProjectOptions.hpp`) |
+| Chosen target, compiler configuration of each target, run parameters | `Project::getOptions`, `setOptions` (`ProjectOptions.hpp`) |
 | Folder for `build/` | `Project::getStateFolder`; create it with `createStateFolder` (`ProjectOptions.hpp`) |
 | Lists as text | `CompileCommand::tokenizeTemplate`, `joinTokens` |
 
@@ -284,7 +288,7 @@ src/multi.bas
 | Command, folder and output of one `fbc` call | `CompileJob::forProject`, `forFile` (`compiler/BuildTask.hpp`) |
 | Arguments in place of `<$file>`, with quotes | `CompileCommand::makeProject` |
 | What the commands can do | `Project::getCapabilities`; `UIManager::syncBuildCommands` shows it |
-| What the toolbar and status bar configure | `CompilerManager::configurationProject` |
+| What the dropdown in the toolbar and the status bar show and change | `CompilerManager::configurationProject`, `getChoices`, `choose` |
 | Look of the tree | `ProjectTreeView::readFileStates`, `colourFor`, `updateItem` |
 
 For all packages:
@@ -306,39 +310,36 @@ For all packages:
 For 5A: `-dll` also makes the import library `lib<name>.dll.a` next to the `.dll`. It is
 `LinkStep::importLibrary`.
 
-### From 2A: layers, profile and IntelliSense
+### From 2A: combined settings and IntelliSense
 
 | What | Where |
 |---|---|
-| Combine the layers and replace the tags | `combineLayers` (`BuildSettings.hpp`); for the project with its profile `Project::getBuildLayer(target)` |
+| Combine a target with *Default* | `combineSettings` (`BuildSettings.hpp`). The only place that does it: `resolveSettings` calls it and replaces the tags, the dialog calls the parts `combineFlags` and `inheritedDefines` |
+| The settings of the project for its chosen target | `Project::getTargetSettings(system)` |
 | Arguments for `fbc` from that | `makeArguments`. Without `-lib`, `-dll` and `-x`, which `CompileJob::forProject` adds |
-| Refused flags | `findRefusedFlag`; `describeRefusedFlag` gives the text to show |
-| Name of the target and its platform | `BuildTarget`. `CompilerManager::getTarget(configuration)` answers at once, `findTarget` returns null when it isn't known, `askTarget` asks the compiler |
-| Paths of the output and folder to run in | `Project::getOutputPath(target)`, `getRunDirectory(target)` |
+| Refused flags | `findRefusedFlag`; `describeRefusedFlag` gives the text to show (`BuildFlags.hpp`) |
+| The system that the compiler builds for | `FbcSystem`. `CompilerManager::getSystem(configuration)` answers at once, `findSystem` returns null when it isn't known, `askSystem` asks the compiler |
+| Paths of the output and folder to run in | `Project::getOutputPath(system)`, `getRunDirectory(system)` |
 | What a build depends on besides the files | `Project::getBuildInputs`; `getArtefact` is empty when it differs from the last build |
 | Include folders and defines of a document | `DocumentManager::compilerInputs` |
-| Profile dropdown, and its part of the status bar menu | `CompilerManager::createProfileCombo`, `setProfile`, `buildConfigurationMenu` |
 | A compiler for tests | `compile` in `tests/ui/uimain.cpp`: `ui-tests` plays `fbc` and writes its arguments to the output. Comments in a source make it fail, warn or wait, see `compileModule`. `ProjectBuildTests::useFakeCompiler` turns it on |
 
 For all packages:
 
-- After `Project::setOptions` call `CompilerManager::refreshConfigurationCombo`. It updates
-  both dropdowns, the status bar and IntelliSense. `Project::setBuildSettings` needs nothing.
+- After `Project::setOptions`, and after `setBuildSettings` when targets were changed, call
+  `CompilerManager::refreshConfigurationCombo`. It updates the dropdown, the status bar and
+  IntelliSense.
 - A string constant needs its quotes in the define: `TITLE="My app"`, without any around it.
   Include and library folders must not have quotes around them.
-- Only the dialog checks that `BuildLayer::name` can be a file name (`isValidOutputName`). A
-  `.fbp` edited by hand can have anything there.
-
-- `CompilerManager::waitForTarget` delays a build until the target is known. The UI is in the
+- Only the dialog checks that `TargetSettings::name` can be a file name (`isValidOutputName`), and
+  the name of a target too (`isValidFileName`). A `.fbp` edited by hand can have anything there.
+- `CompilerManager::waitForSystem` delays a build until the system is known. The UI is in the
   state `Compiling` meanwhile, and `m_task` is null or an old one.
 
 For 5A:
 
-- `getBuildLayer(target)` has `publicIncludes`, `publicDefines` and `libraries` combined and
+- `getTargetSettings(system)` has `publicIncludes`, `publicDefines` and `libraries` combined and
   with tags replaced. The paths are relative to the root of the project that has them.
-- It uses the profile of the project itself. A dependency is built with the profile of the
-  project that uses it: call `combineLayers` with that one.
-- `getOutputPath(target)` is the file of a library too, with the same restriction.
 - `-l` wants the name without `lib` and extension, and `fbc` can't take one with a space.
   Passing the path of the file as an argument works for `.a`, as `fbc` hands it to the linker.
 
@@ -346,10 +347,12 @@ For 5A:
 
 | What | Where |
 |---|---|
-| The dialog, with the copy of the settings that its pages edit | `ProjectSettingsDialog` (`workspace/settings/`) |
+| The dialog, with copies of the settings and options that its pages edit | `ProjectSettingsDialog` (`workspace/settings/`) |
 | Page General | `ProjectGeneralPage` |
-| Page Build: list of layers, tabs | `ProjectBuildPage` |
-| Table of the flags with a checkbox; functions for flags, lists, folders and names, without UI | `SettingsText.hpp` |
+| Page Build: list of targets, tabs | `ProjectBuildPage` |
+| Table of the flags with a checkbox; functions that read, combine and change flags | `BuildFlags.hpp` |
+| Functions for lists, folders and names, without UI | `SettingsText.hpp` |
+| Button with an icon, as below the lists here and on the Compiler page | `Panel::iconButton` |
 | Main file that is used without a choice | `Project::findMainFile` |
 | Tests that use the dialog like a user | `tests/ui/ProjectSettingsTests.cpp`. Fields are found by their window name, which is the locale key |
 
@@ -357,11 +360,14 @@ For all packages:
 
 - A new flag with a checkbox is one line in `kKnownFlags` and a text in
   `[project/settings/flags]`.
-- `BuildSettings` is assigned once, on OK. What has no field, such as `before`, `after` and the dependencies, keeps its value.
+- The project gets settings and options once, on OK. What has no field, such as `before`, `after`
+  and the dependencies, keeps its value.
+- Page *Build* writes each change into the copies at once, so there is nothing to store when the
+  user goes to another target. `select` shows all values of one.
 
 For 4: a tab is a value in `ProjectBuildPage::Tab`, in the order of the tabs, and a function
-that calls `page()`. In it, `textRow` with `&BuildLayer::before` makes a field that is loaded,
-stored and has the hint of *All*. `goTo` shows a tab, for `validate`.
+that calls `page()`. In it, `textRow` with `&TargetSettings::before` makes a field that is loaded,
+stored, bold when it is changed, and has the hint of *Default*. `reject` in `validate` shows a field.
 
 For 5A: a page is a `Panel` that gets the project and `m_settings`, added in
 `ProjectSettingsDialog::create`, with its `validate` and `apply` called in `applyChanges`.
@@ -403,8 +409,8 @@ For 5A:
 - A file among the arguments of the link, such as `../engine/lib/libengine.a`, is watched by itself:
   add it where `linkArguments` is made, before `findLibraries`. Then a changed library links again.
 - Build a dependency before calling `planBuild` for the project that uses it.
-- Each project has its own build folder, lock and record. The folder has the name of the profile
-  that is chosen in that project, see `getBuildLayer` above.
+- Each project has its own build folder, lock and record. The folder has the id of the target that is
+  chosen in that project, see *From 3C*.
 
 ### From 3B: build runner
 
@@ -454,3 +460,30 @@ For 5A:
 - `CompilerManager::prepareProject`, `lockBuild` and `clean` take a project, but `stopBuild` compares
   with the project of `m_task`.
 - Clean and Rebuild act on the open project only.
+
+### From 3C: targets
+
+- The id of *Default* is an invalid `BuildTarget::Id`. In `options.ini` and as a build folder it is
+  `kDefaultTargetKey`.
+- An id in `options.ini` that the project doesn't have means *Default*, and stays there: the target may
+  come back with another branch. The same for a compiler configuration that this computer doesn't have.
+- `getTargetSettings`, `getOutputPath`, `getRunDirectory`, `getBuildFolder` and `getCompilerConfig` all
+  use the chosen target of the project itself.
+- The build folder of a removed target stays on disk.
+- Two targets with the same output overwrite each other's program. The record of each notices that and
+  links again.
+- `flagsOff` only has flags of *Default* that a target turns off. A flag that is there but has no
+  checkbox, as the file was edited by hand, works and is kept.
+
+For 4:
+
+- `before` and `after` can differ per target, and *Default* is combined with each. So the safety
+  question depends on the target.
+- `FBIDE_TARGET` is the name of `Project::getTarget`, or `kDefaultTargetName` when that is null.
+
+For 5A:
+
+- A dependency is built with the target that has the same name as that of the project that uses it, or
+  with *Default*, and with the compiler configuration of that project. Look the target up by name
+  in `BuildSettings::targets`, and use `resolveSettings` with its id. The functions of `Project` above
+  need a parameter for the target then, and its `options.ini` doesn't count.

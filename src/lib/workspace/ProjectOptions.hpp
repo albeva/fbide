@@ -16,11 +16,18 @@ namespace fbide {
  * be restored by just opening some tabs again.
  */
 struct ProjectOptions final {
-    wxString configuration {}; ///< Slug of the compiler configuration; empty for the active one.
-    BuildProfile profile = BuildProfile::Debug;
-    wxString parameters {}; ///< Command line parameters for the program.
+    BuildTarget::Id target {}; ///< What to build. Invalid for *Default*, as is one that the project doesn't have.
+    wxString parameters {};    ///< Command line parameters for the program.
+    /// Slugs of the compiler configurations by target; that of *Default* has the invalid id.
+    std::map<BuildTarget::Id, wxString> configurations {};
 
     auto operator==(const ProjectOptions&) const -> bool = default;
+
+    /// Slug of the configuration that the user chose for a target; empty for none, which
+    /// means that of *Default*, and for *Default* the active one of FBIde.
+    [[nodiscard]] auto getConfiguration(BuildTarget::Id id) const -> wxString;
+    /// Choose it; empty for none.
+    void setConfiguration(BuildTarget::Id id, const wxString& slug);
 
     /// Read `path`. What is missing or invalid has its default.
     [[nodiscard]] static auto load(const std::filesystem::path& path) -> ProjectOptions;

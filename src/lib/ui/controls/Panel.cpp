@@ -42,6 +42,13 @@ void Panel::selectTab() {
     }
 }
 
+auto Panel::iconButton(const wxArtID& art, const wxString& tooltip, const wxWindowID id) -> Unowned<wxBitmapButton> {
+    const auto btn = make_unowned<wxBitmapButton>(currentParent(), id, wxArtProvider::GetBitmap(art, wxART_BUTTON));
+    btn->SetToolTip(tooltip);
+    add(btn);
+    return btn;
+}
+
 auto Panel::text(const wxString& labelText, const LayoutItemOptions opts, const wxWindowID id, const long style) -> Unowned<wxStaticText> {
     return label(labelText, opts, id, style);
 }

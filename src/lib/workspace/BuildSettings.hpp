@@ -9,38 +9,27 @@
 #include "utils/Identifier.hpp"
 
 namespace fbide {
-class Value;
 
-/// The way a project is built. The user picks one, see `ProjectOptions`.
-enum class BuildProfile : std::uint8_t {
-    Debug,
-    Release,
-};
-/// Names in the `.fbp` and in `options.ini`, by the value of `BuildProfile`.
-inline constexpr std::array<const char*, 2> kBuildProfileNames { "debug", "release" };
+/// The system that a compiler makes programs for, which need not be the one FBIde runs on.
+/// See `parseFbcSystem`.
+struct FbcSystem final {
+    enum class Family : std::uint8_t {
+        Windows,
+        Linux,
+        MacOS,
+        Dos,
+        FreeBSD,
+    };
 
-/// The system a project is built for, which need not be the one FBIde runs on.
-enum class BuildPlatform : std::uint8_t {
-    Windows,
-    Linux,
-    MacOS,
-    Dos,
-    FreeBSD,
-};
-/// Names in the `.fbp`, by the value of `BuildPlatform`.
-inline constexpr std::array<const char*, 5> kBuildPlatformNames { "windows", "linux", "macos", "dos", "freebsd" };
-
-/// What a compiler makes programs for, see `parseFbcTarget`.
-struct BuildTarget final {
     wxString name; ///< As fbc calls it, such as `win64` or `linux-x86_64`.
-    BuildPlatform platform;
+    Family family;
 
-    auto operator==(const BuildTarget&) const -> bool = default;
+    auto operator==(const FbcSystem&) const -> bool = default;
 };
 
-/// Settings that can differ between platforms and profiles. A text that is empty
-/// is not set. Paths are relative to the project root, with '/' as separator.
-struct BuildLayer final {
+/// The settings that a target can have for itself, and that *Default* has for all of them.
+/// What is empty is not set. Paths are relative to the project root, with '/' as separator.
+struct TargetSettings final {
     enum class Subsystem : std::uint8_t {
         Console,
         Gui,
@@ -54,6 +43,7 @@ struct BuildLayer final {
     std::vector<wxString> libraries {};      ///< Names of libraries, as for `-l`.
     std::vector<wxString> libraryPaths {};   ///< Folders to search for libraries.
     wxString flags {};                       ///< Flags for fbc, as on the command line.
+    wxString flagsOff {};                    ///< Flags of *Default* that a target turns off. Always empty in *Default*.
     wxString linkerFlags {};                 ///< Options for the linker, as for `-Wl`.
     wxString assemblerFlags {};              ///< Options for the assembler, as for `-Wa`.
     wxString cFlags {};                      ///< Options for the C compiler, as for `-Wc`.
@@ -63,8 +53,23 @@ struct BuildLayer final {
     std::vector<wxString> publicIncludes {}; ///< Include folders for projects that use this one.
     std::vector<wxString> publicDefines {};  ///< Defines for projects that use this one.
 
-    auto operator==(const BuildLayer&) const -> bool = default;
+    auto operator==(const TargetSettings&) const -> bool = default;
 };
+
+/// A way to build the project, such as Debug or Release.
+struct BuildTarget final {
+    using Id = IdentifierBase<BuildTarget, IdKind::Random>;
+
+    Id id;         ///< Stays when the target is renamed. Invalid stands for *Default*, which isn't a `BuildTarget`.
+    wxString name; ///< Unique, ignoring case. Can be the name of a folder.
+    TargetSettings settings {};
+
+    auto operator==(const BuildTarget&) const -> bool = default;
+};
+
+/// What is called *Default*, where a target has its name or id.
+inline constexpr auto kDefaultTargetName = "Default";
+inline constexpr auto kDefaultTargetKey = "default";
 
 /// Another project that must be built first.
 struct BuildDependency final {
@@ -77,8 +82,8 @@ struct BuildDependency final {
 };
 
 /**
- * How to build a project: the `[build]` and `[dependencies]` sections of the
- * `.fbp`. The main file is not here, as `Project` has to follow it when files
+ * How to build a project: the `[build]`, `[targets]` and `[dependencies]` sections of
+ * the `.fbp`. The main file is not here, as `Project` has to follow it when files
  * are removed; see `Project::setMainFile`.
  *
  * The values a new `BuildSettings` has are part of the file format: only what
@@ -94,45 +99,39 @@ struct BuildSettings final {
     OutputType type = OutputType::Executable;
     bool oneCall = false; ///< Build all modules with a single call of fbc.
 
-    BuildLayer all {}; ///< Applies always.
-    /// Applies to one platform, by the value of `BuildPlatform`.
-    std::array<BuildLayer, kBuildPlatformNames.size()> platforms {};
-    /// Applies to one profile, by the value of `BuildProfile`.
-    std::array<BuildLayer, kBuildProfileNames.size()> profiles { BuildLayer { .flags = "-g -exx" }, BuildLayer { .flags = "-O 2" } };
+    TargetSettings defaults {};          ///< *Default*, which all targets inherit.
+    std::vector<BuildTarget> targets {}; ///< In the order in which the user sees them.
 
     std::vector<BuildDependency> dependencies {};
 
     auto operator==(const BuildSettings&) const -> bool = default;
+
+    /// The target with this `id`; null for *Default*, and when there is none.
+    [[nodiscard]] auto findTarget(BuildTarget::Id id) const -> const BuildTarget*;
+
+    /// An id for a new target.
+    [[nodiscard]] auto makeTargetId() const -> BuildTarget::Id;
 };
 
-/// The settings that apply to a build for `target` with `profile`: the layers
-/// combined in the order all, platform, profile. Lists and flags are joined; of
-/// other values, and of defines with the same name, the last one that is set wins.
-/// The tags `<$target>`, `<$profile>` and `<$name>` are replaced. The result has always a name, which is
-/// `defaultName` when none is set.
-[[nodiscard]] auto combineLayers(
-    const BuildSettings& settings, const BuildTarget& target, BuildProfile profile, const wxString& defaultName
-) -> BuildLayer;
+/// The settings of a new project, with the targets Debug and Release.
+[[nodiscard]] auto makeNewProjectSettings() -> BuildSettings;
 
-/// The arguments that `layer`, from `combineLayers`, means for fbc. Without those
-/// for the output, which depend on more than the layer.
-[[nodiscard]] auto makeArguments(const BuildLayer& layer, BuildPlatform platform) -> std::vector<wxString>;
+/// What a target with its `own` settings uses. A text is the own one when that is set, and the
+/// own entries of a list come after those of `defaults`. For the flags see `combineFlags`.
+[[nodiscard]] auto combineSettings(const TargetSettings& defaults, const TargetSettings& own) -> TargetSettings;
 
-/// Whether the `option` of fbc has the next argument as its value, whatever that is.
-[[nodiscard]] auto takesValue(const wxString& option) -> bool;
+/// `defaults` without the ones that `own` defines too, as fbc takes the first with a name.
+[[nodiscard]] auto inheritedDefines(const std::vector<wxString>& defaults, const std::vector<wxString>& own) -> std::vector<wxString>;
 
-/// A flag that can't be used in the settings of a project.
-struct RefusedFlag final {
-    wxString flag;
-    const char* reason; ///< Key of the text in the locale section `project/build/refused`.
-};
+/// What a build of `target`, or of *Default* when there is no such target, uses for a
+/// `system`: the combined settings with the tags `<$target>`, `<$system>` and `<$name>` replaced.
+/// The result has always a name, which is `defaultName` when none is set.
+[[nodiscard]] auto resolveSettings(
+    const BuildSettings& settings, BuildTarget::Id target, const wxString& system, const wxString& defaultName
+) -> TargetSettings;
 
-/// The first of `flags`, written as on the command line, that FBIde sets itself or
-/// that breaks a build.
-[[nodiscard]] auto findRefusedFlag(const wxString& flags) -> std::optional<RefusedFlag>;
-
-/// Says which one of `flags` can't be used and why, in the language of `locale`.
-/// Empty when there is none.
-[[nodiscard]] auto describeRefusedFlag(const wxString& flags, const Value& locale) -> wxString;
+/// The arguments that `settings`, from `resolveSettings`, mean for fbc. Without those
+/// for the output, which depend on more than these.
+[[nodiscard]] auto makeArguments(const TargetSettings& settings, FbcSystem::Family family) -> std::vector<wxString>;
 
 } // namespace fbide

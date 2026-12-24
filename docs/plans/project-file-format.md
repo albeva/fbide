@@ -141,8 +141,11 @@ has no `[build]`, and one without targets no `[targets]`.
 | `publicIncludes`, `publicDefines` | list | empty |
 
 - `[targets]` has the name of each target by its id, in the order in which the user sees them. An
-  id is made like that of a file. Two targets never have the same name, ignoring case; of those that
-  do in a file, the later one is ignored.
+  id is made like that of a file, and can't be `default`. Two targets never have the same name,
+  ignoring case; of those that do in a file, the later one is ignored. So is one with the name
+  `Default`.
+- A `[targets/<id>]` whose id is not in `[targets]` is ignored. So are other sections below
+  `[build]`.
 - `main`, `type` and `oneCall` are only in `[build]`. The others can also be in a target.
 - An empty text is the same as none: a target has then what `[build]` has.
 - **Lists** are separated by spaces. An item with a space, a tab or a quote is in double
@@ -230,7 +233,7 @@ says what is wrong and names the line or section:
 | `NotAProject` | `format` is missing |
 | `NewerFormat` | `format` is higher than this FBIde knows |
 | `MergeConflict` | conflict markers are left in the file |
-| `InvalidEntry` | malformed id, id used twice, name that is not a single path component, file and folder with the same path, dependency without a path, `session` that is outside the project or the `.fbp` itself |
+| `InvalidEntry` | malformed id, id used twice, name that is not a single path component, file and folder with the same path, dependency without a path, target without a name or with the id `default`, `session` that is outside the project or the `.fbp` itself |
 | `UnknownFolder` | entries under a folder id that is not in the project |
 
 Two branches may add the same folder or file, each with its own id. After a merge
@@ -260,7 +263,8 @@ default=cfg-1
 q7Lm2Xc=cfg-2
 ```
 
-- `target` — id of the chosen target; missing for *Default*.
+- `target` — id of the chosen target; missing for *Default*. An id that the project doesn't have
+  means *Default* too, and is kept.
 - `parameters` — command line parameters for the program.
 - `[configurations]` — slug of the compiler configuration by the id of the target. A target
   that isn't there has that of `default`, and without that it is the active one of FBIde.

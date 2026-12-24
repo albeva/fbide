@@ -424,7 +424,6 @@ void UIManager::configureToolBar() {
         // surfaces — when the user routes configurations to the status
         // bar, the combobox is omitted entirely rather than created and
         // hidden.
-        const bool inStatusBar = cfg.config().get_or("commands.configurationInStatusBar", false);
         const bool firstBuild = (m_auiToolbar == nullptr);
 
         if (firstBuild) {
@@ -439,7 +438,7 @@ void UIManager::configureToolBar() {
             // has no positional insert. Command→toolbar binds stay valid
             // (same toolbar object, same tool ids re-added), so we re-sync
             // each tool's state via update() instead of re-pushing binds.
-            m_ctx.getCompilerManager().destroyConfigurationCombos();
+            m_ctx.getCompilerManager().destroyConfigurationCombo();
             m_auiToolbar->Clear();
         }
 
@@ -464,20 +463,11 @@ void UIManager::configureToolBar() {
             // button, and only present in the toolbar-hosted mode.
             // CompilerManager owns the widget; UIManager just hosts it.
             if (entry->id == +CommandId::Configuration && entry->kind == wxITEM_DROPDOWN) {
-                // Combobox only goes in when (a) the user wants
-                // configurations on the toolbar and (b) the catalog
-                // actually has at least one menu-visible config — an
-                // empty combobox is just dead toolbar real estate.
-                if (!inStatusBar && !m_ctx.getCompilerManager().catalog().menuConfigs().empty()) {
+                if (wantsConfigurationCombo()) {
                     m_auiToolbar->AddControl(
                         m_ctx.getCompilerManager().createConfigurationCombo(m_auiToolbar),
                         name
                     );
-                }
-                // The profile has no entry of its own in the layout, so that it is
-                // there with a layout the user made before there were projects.
-                if (!inStatusBar && m_ctx.getWorkspaceManager().getProject() != nullptr) {
-                    m_auiToolbar->AddControl(m_ctx.getCompilerManager().createProfileCombo(m_auiToolbar));
                 }
                 continue;
             }
@@ -524,17 +514,20 @@ void UIManager::createStatusBar() {
     m_statusBar.create(m_frame);
 }
 
-void UIManager::refreshConfigurationDisplay() {
+auto UIManager::wantsConfigurationCombo() const -> bool {
+    // Only when there is something to pick: a menu-visible configuration, or the
+    // targets of the open project. An empty combobox is just dead toolbar real
+    // estate.
     const bool inStatusBar = m_ctx.getConfigManager().config().get_or("commands.configurationInStatusBar", false);
-    const bool hasMenuConfigs = !m_ctx.getCompilerManager().catalog().menuConfigs().empty();
-    // Combobox should exist exactly when (toolbar-hosted mode) AND
-    // (there's something to pick). Rebuild the toolbar whenever the
-    // current state diverges from this — covers both the pref toggle
-    // and the catalog-emptied / catalog-refilled transitions.
-    const bool comboWanted = !inStatusBar && hasMenuConfigs;
-    const bool profileWanted = !inStatusBar && m_ctx.getWorkspaceManager().getProject() != nullptr;
-    const auto& compiler = m_ctx.getCompilerManager();
-    if (compiler.hasConfigurationCombo() != comboWanted || compiler.hasProfileCombo() != profileWanted) {
+    return !inStatusBar
+        && (m_ctx.getWorkspaceManager().getProject() != nullptr || !m_ctx.getCompilerManager().catalog().menuConfigs().empty());
+}
+
+void UIManager::refreshConfigurationDisplay() {
+    // Rebuild the toolbar whenever the current state diverges from the wanted
+    // one — covers both the pref toggle and the catalog-emptied /
+    // catalog-refilled transitions.
+    if (m_ctx.getCompilerManager().hasConfigurationCombo() != wantsConfigurationCombo()) {
         configureToolBar();
     }
     m_statusBar.applyPreference();

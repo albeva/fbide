@@ -117,8 +117,8 @@ auto DocumentManager::compilerInputs(const Document& doc) const -> CompilerInput
         const auto& project = static_cast<const Project&>(*owner);
         base = project.getRoot()->path;
         result.includeDirs.push_back(base);
-        const auto target = compiler.getTarget(cfg);
-        arguments = makeArguments(project.getBuildLayer(target), target.platform);
+        const auto system = compiler.getSystem(cfg);
+        arguments = makeArguments(project.getTargetSettings(system), system.family);
     } else if (!doc.isNew()) {
         base = doc.getFilePath().parent_path();
     }
@@ -135,8 +135,8 @@ auto DocumentManager::compilerInputs(const Document& doc) const -> CompilerInput
     }
 
     result.defines = { std::make_move_iterator(defines.begin()), std::make_move_iterator(defines.end()) };
-    if (const auto* target = compiler.findTarget(cfg)) {
-        result.defines.insert(target->defines.begin(), target->defines.end());
+    if (const auto* info = compiler.findSystem(cfg)) {
+        result.defines.insert(info->defines.begin(), info->defines.end());
     }
     return result;
 }
@@ -812,7 +812,7 @@ void DocumentManager::refreshIntellisenseConfig() {
         if (!project->isEphemeral() && std::exchange(seen, project) == project) {
             continue; // the same for all files of the project
         }
-        compiler.askTarget(project->getCompilerConfig(doc), [this] { refreshIntellisenseConfig(); });
+        compiler.askSystem(project->getCompilerConfig(doc), [this] { refreshIntellisenseConfig(); });
         auto inputs = compilerInputs(*doc);
         std::ranges::for_each(inputs.includeDirs, add);
         defines.merge(inputs.defines);

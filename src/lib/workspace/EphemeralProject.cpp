@@ -83,14 +83,6 @@ void EphemeralProject::setConfigurationSlug(const Document* doc, std::optional<w
     }
 }
 
-auto EphemeralProject::getMenuConfigurations(const wxString& alwaysInclude) const
-    -> std::vector<const ResolvedCompilerConfig*> {
-    if (m_active != nullptr && m_active->getType() == DocumentType::FreeBASIC) {
-        return catalog().menuConfigs(alwaysInclude);
-    }
-    return {};
-}
-
 auto EphemeralProject::getCapabilities() const -> std::uint8_t {
     if (m_active != nullptr && m_active->getType() == DocumentType::FreeBASIC) {
         return +Capability::Compile | +Capability::CompileAndRun | +Capability::Run | +Capability::QuickRun;

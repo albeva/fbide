@@ -1211,23 +1211,54 @@ protected:
         return { std::istreambuf_iterator(in), {} };
     }
 
-    void chooseProfile(const BuildProfile profile) const {
-        compiler().applyConfigurationMenuSelection(CompilerManager::kProfileMenuIdBase + std::to_underlying(profile));
+    /// The entries of the dropdown after `useTargets`.
+    enum Entry : int {
+        Default,
+        Debug,
+        Release,
+    };
+
+    /// Give the project the targets of a new one, with Debug chosen. Returns its settings.
+    auto useTargets() const -> BuildSettings {
+        const auto settings = makeNewProjectSettings();
+        m_project->setBuildSettings(settings);
+        chooseTarget(Debug);
+        return settings;
     }
 
-    /// The dropdown with the profiles in the toolbar, or null.
-    static auto findProfileCombo(wxWindow* window) -> wxComboBox* {
-        if (auto* combo = dynamic_cast<wxComboBox*>(window); combo != nullptr && combo->FindString("Release") != wxNOT_FOUND) {
-            return combo;
-        }
-        for (auto* child : window->GetChildren()) {
-            if (auto* combo = findProfileCombo(child)) {
-                return combo;
-            }
-        }
-        return nullptr;
+    /// Choose a target in the status bar.
+    void chooseTarget(const Entry entry) const {
+        compiler().applyConfigurationMenuSelection(CompilerManager::kStatusMenuIdBase + entry);
     }
-    [[nodiscard]] auto profileCombo() const -> wxComboBox* { return findProfileCombo(m_ctx->getUIManager().getMainFrame()); }
+
+    /// The dropdowns in the toolbar.
+    [[nodiscard]] auto combos() const -> std::vector<wxComboBox*> {
+        std::vector<wxComboBox*> result;
+        const std::function<void(wxWindow*)> collect = [&](wxWindow* window) {
+            if (auto* combo = dynamic_cast<wxComboBox*>(window); combo != nullptr && dynamic_cast<wxAuiToolBar*>(window->GetParent()) != nullptr) {
+                result.push_back(combo);
+            }
+            for (auto* child : window->GetChildren()) {
+                collect(child);
+            }
+        };
+        collect(m_ctx->getUIManager().getMainFrame());
+        return result;
+    }
+
+    /// What the dropdown in the toolbar offers, with the chosen one in brackets.
+    [[nodiscard]] auto offered() const -> wxString {
+        const auto all = combos();
+        if (all.size() != 1) {
+            return wxString::Format("%zu dropdowns", all.size());
+        }
+        wxString result;
+        for (unsigned index = 0; index < all[0]->GetCount(); index++) {
+            const auto text = all[0]->GetString(index);
+            result += (result.empty() ? "" : " ") + (static_cast<int>(index) == all[0]->GetSelection() ? "[" + text + "]" : text);
+        }
+        return result;
+    }
 
     /// The general text of the status bar.
     [[nodiscard]] auto status() const -> wxString { return m_ctx->getUIManager().getMainFrame()->GetStatusBar()->GetStatusText(); }
@@ -1260,7 +1291,7 @@ protected:
     void letGo(const char* source) const { write((std::string(source) + ".go").c_str(), ""); }
 
     /// Where the program goes.
-    [[nodiscard]] auto program() const -> fs::path { return m_project->getOutputPath({ .name = "win64", .platform = BuildPlatform::Windows }); }
+    [[nodiscard]] auto program() const -> fs::path { return m_project->getOutputPath({ .name = "win64", .family = FbcSystem::Family::Windows }); }
 };
 
 TEST_F(ProjectBuildTests, TreeShowsWhatIsCompiled) {
@@ -1386,99 +1417,131 @@ TEST_F(ProjectBuildTests, CommandsFollowTheProject) {
     EXPECT_EQ(commands(), "cbr");
 }
 
-TEST_F(ProjectBuildTests, ConfigurationIsThatOfTheProject) {
+TEST_F(ProjectBuildTests, DropdownHasWhatIsBuilt) {
+    auto& workspace = m_ctx->getWorkspaceManager();
     auto& catalog = compiler().catalog();
     const auto slug = catalog.createFromCanonical("Other");
     compiler().refreshConfigurationCombo();
-    EXPECT_EQ(compiler().configurationStatusLabel(), catalog.canonical().displayName + " - Debug");
-    EXPECT_EQ(compiler().buildConfigurationMenu()->GetMenuItemCount(), 5U); // and a separator, and two profiles
-    compiler().applyConfigurationMenuSelection(CompilerManager::kStatusMenuIdBase + catalog.indexOf(slug));
-    EXPECT_EQ(m_project->getOptions().configuration, slug);
-    EXPECT_EQ(compiler().configurationStatusLabel(), "Other - Debug");
-    EXPECT_NE(read(".fbide/options.ini").find("configuration=" + slug.utf8_string()), std::string::npos);
+    EXPECT_EQ(offered(), "[Default]"); // a project without targets
+    const auto settings = useTargets();
+    compiler().refreshConfigurationCombo();
+    EXPECT_EQ(offered(), "Default [Debug] Release");
+    auto* combo = combos().at(0);
+    const auto width = combo->GetSize().x;
+    m_project->setArtefact(nullptr, "/out/demo.exe");
+
+    combo->SetSelection(Release);
+    wxCommandEvent event(wxEVT_COMBOBOX, combo->GetId());
+    event.SetInt(Release);
+    combo->ProcessWindowEvent(event);
+    EXPECT_EQ(m_project->getOptions().target, settings.targets[1].id);
+    EXPECT_NE(read(".fbide/options.ini").find("target=" + settings.targets[1].id.string().utf8_string()), std::string::npos);
+    EXPECT_TRUE(m_project->getArtefact(nullptr).empty());
+
+    // A standalone file has a compiler configuration instead.
+    std::ofstream(m_dir / "alone.bas") << "print 1\n";
+    auto* alone = workspace.openFile(m_dir / "alone.bas");
+    const auto standard = catalog.canonical().displayName;
+    EXPECT_EQ(offered(), "[" + standard + "] Other");
+    combo->SetSelection(1);
+    event.SetInt(1);
+    combo->ProcessWindowEvent(event);
+    EXPECT_EQ(alone->getProject()->getCompilerConfig(alone).slug, slug);
+    EXPECT_EQ(m_project->getOptions().target, settings.targets[1].id);
+    EXPECT_EQ(combos().at(0), combo); // still the same control
+    EXPECT_EQ(combo->GetSize().x, width);
+    ASSERT_TRUE(documents().closeFile(*alone));
+    EXPECT_EQ(offered(), "Default Debug [Release]");
+
+    ASSERT_TRUE(workspace.closeProject());
+    pump(20);
+    EXPECT_EQ(offered(), "");
+    EXPECT_FALSE(combos().at(0)->IsEnabled());
+    // When all configurations are hidden there is nothing to choose, except in a project.
+    catalog.remove(slug);
+    catalog.setShowInMenu(catalog.canonical().slug, false);
+    compiler().refreshConfigurationCombo();
+    pump(20);
+    EXPECT_EQ(combos().size(), 0U);
+    open();
+    pump(20);
+    EXPECT_EQ(offered(), "Default Debug [Release]");
+}
+
+TEST_F(ProjectBuildTests, TargetsWithoutAnEntryAreDefault) {
+    auto settings = useTargets();
+    chooseTarget(Release);
+    settings.targets.pop_back(); // as with another branch
+    m_project->setBuildSettings(settings);
+    compiler().refreshConfigurationCombo();
+    EXPECT_EQ(offered(), "[Default] Debug");
+    EXPECT_EQ(compiler().configurationStatusLabel(), "Default");
+    settings.targets.push_back({ .id = m_project->getOptions().target, .name = "R&D" });
+    m_project->setBuildSettings(settings);
+    compiler().refreshConfigurationCombo();
+    EXPECT_EQ(offered(), "Default Debug [R&D]");
+    EXPECT_EQ(compiler().buildConfigurationMenu()->FindItemByPosition(2)->GetItemLabelText(), "R&D");
+}
+
+TEST_F(ProjectBuildTests, TargetIsChosenInTheStatusBar) {
+    m_ctx->getConfigManager().config()["commands"]["configurationInStatusBar"] = true;
+    m_ctx->getUIManager().updateSettings();
+    pump(20);
+    EXPECT_EQ(combos().size(), 0U);
+    EXPECT_FALSE(compiler().hasConfigurationCombo());
+    const auto settings = useTargets();
+    EXPECT_EQ(compiler().configurationStatusLabel(), "Debug");
+    chooseTarget(Release);
+    EXPECT_EQ(compiler().configurationStatusLabel(), "Release");
+    EXPECT_EQ(m_project->getOptions().target, settings.targets[1].id);
+    const auto menu = compiler().buildConfigurationMenu();
+    ASSERT_EQ(menu->GetMenuItemCount(), 3U);
+    EXPECT_TRUE(menu->IsChecked(CompilerManager::kStatusMenuIdBase + Release));
 
     std::ofstream(m_dir / "alone.bas") << "print 1\n";
     auto* alone = m_ctx->getWorkspaceManager().openFile(m_dir / "alone.bas");
-    EXPECT_EQ(compiler().configurationStatusLabel(), catalog.canonical().displayName); // has its own
+    EXPECT_EQ(compiler().configurationStatusLabel(), compiler().catalog().canonical().displayName);
     ASSERT_TRUE(documents().closeFile(*alone));
-    EXPECT_EQ(compiler().configurationStatusLabel(), "Other - Debug");
-    catalog.remove(slug);
-    EXPECT_EQ(compiler().configurationStatusLabel(), catalog.canonical().displayName + " - Debug");
+    EXPECT_EQ(compiler().configurationStatusLabel(), "Release");
     ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
     EXPECT_EQ(compiler().configurationStatusLabel(), "");
 }
 
-TEST_F(ProjectBuildTests, ProfileIsChosenInTheToolbar) {
-    auto& workspace = m_ctx->getWorkspaceManager();
-    auto* combo = profileCombo();
-    ASSERT_NE(combo, nullptr);
-    EXPECT_TRUE(combo->IsEnabled());
-    EXPECT_EQ(combo->GetStringSelection(), "Debug");
-    m_project->setArtefact(nullptr, "/out/demo.exe");
-
-    combo->SetSelection(1);
-    wxCommandEvent event(wxEVT_COMBOBOX, combo->GetId());
-    event.SetInt(1);
-    combo->ProcessWindowEvent(event);
-    EXPECT_EQ(m_project->getOptions().profile, BuildProfile::Release);
-    EXPECT_NE(read(".fbide/options.ini").find("profile=release"), std::string::npos);
-    EXPECT_TRUE(m_project->getArtefact(nullptr).empty());
-
-    // A standalone file has no profile.
-    std::ofstream(m_dir / "alone.bas") << "print 1\n";
-    auto* alone = workspace.openFile(m_dir / "alone.bas");
-    EXPECT_FALSE(combo->IsEnabled());
-    EXPECT_EQ(combo->GetStringSelection(), "");
-    ASSERT_TRUE(documents().closeFile(*alone));
-    EXPECT_TRUE(combo->IsEnabled());
-    EXPECT_EQ(combo->GetStringSelection(), "Release");
-
-    ASSERT_TRUE(workspace.closeProject());
-    pump(20);
-    EXPECT_EQ(profileCombo(), nullptr);
-    EXPECT_TRUE(compiler().hasConfigurationCombo());
-    open();
-    ASSERT_NE(profileCombo(), nullptr);
-    EXPECT_EQ(profileCombo()->GetStringSelection(), "Release");
-}
-
-TEST_F(ProjectBuildTests, ProfileIsChosenInTheStatusBar) {
+TEST_F(ProjectBuildTests, ToolbarOfAnOlderLayout) {
+    // Development versions of FBIde had a second dropdown.
+    m_ctx->getConfigManager().layout()["toolbar"] = "new,configuration,profile,compile";
     m_ctx->getConfigManager().config()["commands"]["configurationInStatusBar"] = true;
     m_ctx->getUIManager().updateSettings();
+    m_ctx->getConfigManager().config()["commands"]["configurationInStatusBar"] = false;
+    m_ctx->getUIManager().updateSettings();
     pump(20);
-    EXPECT_EQ(profileCombo(), nullptr);
-    EXPECT_FALSE(compiler().hasConfigurationCombo());
-    const auto name = compiler().catalog().canonical().displayName;
-    EXPECT_EQ(compiler().configurationStatusLabel(), name + " - Debug");
-    chooseProfile(BuildProfile::Release);
-    EXPECT_EQ(compiler().configurationStatusLabel(), name + " - Release");
-    const auto menu = compiler().buildConfigurationMenu();
-    EXPECT_TRUE(menu->IsChecked(CompilerManager::kProfileMenuIdBase + 1));
-    EXPECT_TRUE(menu->IsChecked(CompilerManager::kStatusMenuIdBase));
+    useTargets();
+    compiler().refreshConfigurationCombo();
+    EXPECT_EQ(offered(), "Default [Debug] Release");
 }
 
-TEST_F(ProjectBuildTests, BuildWaitsForTheTargetOfTheCompiler) {
+TEST_F(ProjectBuildTests, BuildWaitsForTheSystemOfTheCompiler) {
     useFakeCompiler("-target linux-x86_64");
-    const auto unwanted = m_root / "bin" / "linux-x86_64" / "release" / "demo";
-    auto settings = m_project->getBuildSettings();
-    settings.all.output = "bin/<$target>/<$profile>";
-    settings.platforms.at(std::to_underlying(BuildPlatform::Linux)).defines = { "TITLE=\"My app\"", "PATH=C:\\x y\\" };
+    const auto unwanted = m_root / "bin" / "linux-x86_64" / "Release" / "demo";
+    auto settings = useTargets();
+    settings.defaults.output = "bin/<$system>/<$target>";
+    settings.targets[1].settings.defines = { "TITLE=\"My app\"", "PATH=C:\\x y\\" };
     m_project->setBuildSettings(settings);
-    chooseProfile(BuildProfile::Release);
+    chooseTarget(Release);
     const auto& config = m_project->getCompilerConfig(nullptr);
-    ASSERT_EQ(compiler().findTarget(config), nullptr);
+    ASSERT_EQ(compiler().findSystem(config), nullptr);
 
     compiler().compile();
     EXPECT_EQ(commands(), "");
     compiler().killProcess(); // before there is an answer
     EXPECT_EQ(commands(), "cbr");
-    EXPECT_TRUE(pumpUntil([&] { return compiler().findTarget(config) != nullptr; }));
+    EXPECT_TRUE(pumpUntil([&] { return compiler().findSystem(config) != nullptr; }));
     pump(50);
     EXPECT_FALSE(fs::exists(unwanted));
-    EXPECT_TRUE(compiler().findTarget(config)->defines.contains("__fb_linux__"));
+    EXPECT_TRUE(compiler().findSystem(config)->defines.contains("__fb_linux__"));
 
     useFakeCompiler("-target linux-x86"); // another one to ask
-    settings.all.output = "bin";
+    settings.defaults.output = "bin";
     m_project->setBuildSettings(settings);
     compiler().compile();
     EXPECT_EQ(commands(), "");
@@ -1488,19 +1551,20 @@ TEST_F(ProjectBuildTests, BuildWaitsForTheTargetOfTheCompiler) {
     EXPECT_NE(arguments.find("\n-d\nTITLE=\"My app\"\n-d\nPATH=C:\\x y\\\n-O\n2\n"), std::string::npos) << arguments;
 }
 
-TEST_F(ProjectBuildTests, NothingIsRecordedWhenTheProfileChangesDuringTheBuild) {
+TEST_F(ProjectBuildTests, NothingIsRecordedWhenTheTargetChangesDuringTheBuild) {
     useFakeCompiler();
+    useTargets();
     compiler().compile();
     ASSERT_TRUE(finish());
     EXPECT_FALSE(m_project->getArtefact(nullptr).empty());
     write("main.bas", "'wait");
     compiler().compile();
     ASSERT_TRUE(waitFor("main.bas"));
-    chooseProfile(BuildProfile::Release);
+    chooseTarget(Release);
     letGo("main.bas");
     ASSERT_TRUE(finish());
     EXPECT_TRUE(m_project->getArtefact(nullptr).empty());
-    chooseProfile(BuildProfile::Debug); // its program may be overwritten
+    chooseTarget(Debug); // its program may be overwritten
     EXPECT_TRUE(m_project->getArtefact(nullptr).empty());
 }
 
@@ -1508,14 +1572,14 @@ TEST_F(ProjectBuildTests, RunsWithParametersInTheChosenFolder) {
     useFakeCompiler();
     const auto lines = [](const fs::path& folder, const std::string& rest) { return toUtf8(folder) + "\n" + rest; };
     auto settings = m_project->getBuildSettings();
-    settings.all.output = "bin";
+    settings.defaults.output = "bin";
     m_project->setBuildSettings(settings);
     m_project->setParameters("--level \"3 4\"");
     compiler().compileAndRun();
     ASSERT_TRUE(finish());
     EXPECT_EQ(lastRun(), lines(m_root / "bin", "--level\n3 4\n"));
 
-    settings.all.runDir = "src";
+    settings.defaults.runDir = "src";
     m_project->setBuildSettings(settings);
     compiler().compile();
     ASSERT_TRUE(finish());
@@ -1523,7 +1587,7 @@ TEST_F(ProjectBuildTests, RunsWithParametersInTheChosenFolder) {
     ASSERT_TRUE(finish());
     EXPECT_EQ(lastRun(), lines(m_root / "src", "--level\n3 4\n"));
 
-    settings.all.runDir = "missing";
+    settings.defaults.runDir = "missing";
     m_project->setBuildSettings(settings);
     {
         const BuildAnswers answers;
@@ -1550,9 +1614,9 @@ TEST_F(ProjectBuildTests, IncludesAreFoundLikeFbcDoes) {
     write("late/b.bi", "");
     write("late/main.bas", "");
     write("b.bi", "");
-    auto settings = m_project->getBuildSettings();
-    settings.all.includes = { "my inc" };
-    settings.profiles[0].includes = { "late" };
+    auto settings = useTargets();
+    settings.defaults.includes = { "my inc" };
+    settings.targets[0].settings.includes = { "late" };
     m_project->setBuildSettings(settings);
     const auto* util = m_ctx->getWorkspaceManager().openFile(m_root / "src" / "util.bas");
     const auto found = [&](const wxString& name) {
@@ -1563,11 +1627,11 @@ TEST_F(ProjectBuildTests, IncludesAreFoundLikeFbcDoes) {
     EXPECT_EQ(found("b.bi"), "b.bi"); // the root comes before the include folders
     EXPECT_EQ(found("a.bi"), "my inc/a.bi");
     EXPECT_EQ(found("main.bas"), "main.bas");
-    settings.all.includes = {};
+    settings.defaults.includes = {};
     m_project->setBuildSettings(settings);
     EXPECT_EQ(found("a.bi"), "late/a.bi");
     m_ctx->getWorkspaceManager().openFile(m_root / "src" / "util.bas"); // the file that was found isn't in the project
-    chooseProfile(BuildProfile::Release);
+    chooseTarget(Release);
     EXPECT_EQ(found("a.bi"), "");
 }
 
@@ -1595,13 +1659,13 @@ TEST_F(ProjectBuildTests, IntellisenseFollowsTheSettings) {
     pump(100);
     EXPECT_EQ(known(), "");
 
-    auto settings = m_project->getBuildSettings();
-    settings.all.includes = { "inc" };
-    settings.all.defines = { "DEMO=\"a b\"" };
-    settings.profiles[1].flags = "-O 2 -d OPTIMIZED";
+    auto settings = useTargets();
+    settings.defaults.includes = { "inc" };
+    settings.defaults.defines = { "DEMO=\"a b\"" };
+    settings.targets[1].settings.flags = "-O 2 -d OPTIMIZED";
     m_project->setBuildSettings(settings);
     EXPECT_TRUE(becomes("fromInclude withDemo ")) << known();
-    chooseProfile(BuildProfile::Release);
+    chooseTarget(Release);
     EXPECT_TRUE(becomes("fromInclude withDemo withOptimized ")) << known();
     useFakeCompiler("-target linux");
     EXPECT_TRUE(becomes("fromInclude withDemo withOptimized withLinux ")) << known();
@@ -1703,7 +1767,7 @@ TEST_F(ProjectBuildTests, SaysWhyItCannotBeBuilt) {
     const auto unchanged = m_project->getBuildSettings();
     {
         auto refused = unchanged;
-        refused.platforms.back().flags = "-mt -dll"; // also when it isn't built for that platform
+        refused.targets = { { .id = refused.makeTargetId(), .name = "Other", .settings = { .flags = "-mt -dll" } } }; // also when it isn't chosen
         m_project->setBuildSettings(refused);
         const BuildAnswers answers;
         compiler().compile();
@@ -1722,7 +1786,7 @@ TEST_F(ProjectBuildTests, SaysWhyItCannotBeBuilt) {
     choose(item("main.bas"), Action::ExcludeFromBuild);
     write("blocked", "");
     auto settings = m_project->getBuildSettings();
-    settings.all.output = "blocked/bin";
+    settings.defaults.output = "blocked/bin";
     m_project->setBuildSettings(settings);
     const BuildAnswers answers;
     compiler().compile();

@@ -10,6 +10,7 @@
 #include "config/ConfigManager.hpp"
 #include "editor/Editor.hpp"
 #include "editor/EditorPanel.hpp"
+#include "workspace/EphemeralProject.hpp"
 using namespace fbide;
 
 wxDEFINE_EVENT(fbide::EVT_DOCUMENT_TYPE_CHANGED, DocumentTypeChangedEvent);
@@ -384,7 +385,7 @@ void Document::loadSessionAttributes(const wxConfigBase& cfg, const SessionScope
         wxString configSlug;
         if (cfg.Read("configuration", &configSlug) && !configSlug.empty()) {
             if (m_project != nullptr && m_project->isEphemeral()) {
-                m_project->setConfigurationSlug(this, configSlug);
+                static_cast<EphemeralProject*>(m_project)->setConfigurationSlug(this, configSlug);
             }
         }
     }

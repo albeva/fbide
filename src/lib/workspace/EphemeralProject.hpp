@@ -53,7 +53,7 @@ public:
 
     /// Point the build context at the focused standalone document (or
     /// `nullptr` when the active document belongs elsewhere). Drives
-    /// `getCapabilities` / `getMenuConfigurations`.
+    /// `getCapabilities`.
     void setActive(Document* doc);
 
     /// Every standalone document currently open — for enumeration / close-all.
@@ -69,15 +69,11 @@ public:
     /// Compiler-configuration slug pinned to `doc` — each standalone file has
     /// its own (empty = follow the active configuration).
     [[nodiscard]] auto getConfigurationSlug(const Document* doc) const -> std::optional<wxString> override;
-    void setConfigurationSlug(const Document* doc, std::optional<wxString> slug) override;
+    /// Set or clear it. The caller owns the "matches active → empty" normalisation.
+    void setConfigurationSlug(const Document* doc, std::optional<wxString> slug);
 
     [[nodiscard]] auto getParameters() const -> const wxString& override { return m_parameters; }
     void setParameters(wxString parameters) override { m_parameters = std::move(parameters); }
-
-    /// The catalog's menu-visible configurations when the active document is
-    /// FreeBASIC; empty otherwise (no dropdown for a non-FB file).
-    [[nodiscard]] auto getMenuConfigurations(const wxString& alwaysInclude) const
-        -> std::vector<const ResolvedCompilerConfig*> override;
 
     /// All four capabilities when the active document is FreeBASIC, none otherwise.
     [[nodiscard]] auto getCapabilities() const -> std::uint8_t override;

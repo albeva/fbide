@@ -51,9 +51,9 @@ protected:
         add("src/b.bas");
         m_includes["main.bas"] = { "inc/util.bi", "inc/deep.bi" };
         m_includes["src/a.bas"] = { "inc/deep.bi" };
-        m_settings.all.name = "app";
-        m_settings.all.output = "bin";
-        m_settings.all.libraryPaths = { "lib" };
+        m_settings.defaults.name = "app";
+        m_settings.defaults.output = "bin";
+        m_settings.defaults.libraryPaths = { "lib" };
         m_project->setBuildSettings(m_settings);
     }
 
@@ -99,7 +99,7 @@ protected:
 
     [[nodiscard]] auto plan(BuildRecord& record) const -> BuildPlan {
         const auto modules = m_project->getModules();
-        return planBuild(*m_project, modules, m_project->getMainFile(modules), m_target, *m_config, record);
+        return planBuild(*m_project, modules, m_project->getMainFile(modules), m_system, *m_config, record);
     }
 
     /// Whether the build ends before `step`, as if the user stopped it.
@@ -150,7 +150,7 @@ protected:
     std::unique_ptr<CompilerConfigCatalog> m_catalog;
     std::unique_ptr<Project> m_project;
     BuildSettings m_settings;
-    BuildTarget m_target { .name = "win64", .platform = BuildPlatform::Windows };
+    FbcSystem m_system { .name = "win64", .family = FbcSystem::Family::Windows };
     std::map<std::string, std::vector<std::string>> m_includes; ///< What the compiler reports for each source.
     int m_count = 0;
 };
@@ -232,11 +232,11 @@ TEST_F(BuildPlanTests, ObjectIsGoneOrAnother) {
 
 TEST_F(BuildPlanTests, OtherFlags) {
     build();
-    changeSettings([](auto& settings) { settings.all.flags = "-w all"; });
+    changeSettings([](auto& settings) { settings.defaults.flags = "-w all"; });
     const std::string all = "main.bas: command; src/a.bas: command; src/b.bas: command; link: compiled main.bas";
     EXPECT_EQ(build(), all);
     EXPECT_EQ(build(), "");
-    changeSettings([](auto& settings) { settings.all.flags = ""; });
+    changeSettings([](auto& settings) { settings.defaults.flags = ""; });
     EXPECT_EQ(build(), all); // the objects from before were overwritten
     setTemplate(R"("<$fbc>" -mt "<$file>")");
     EXPECT_EQ(build(), all);
@@ -245,9 +245,9 @@ TEST_F(BuildPlanTests, OtherFlags) {
 
 TEST_F(BuildPlanTests, FlagsChangedBackDuringAnInterruptedBuild) {
     build();
-    changeSettings([](auto& settings) { settings.all.flags = "-w all"; });
+    changeSettings([](auto& settings) { settings.defaults.flags = "-w all"; });
     EXPECT_EQ(build({}, [](const auto& step) { return step == "src/a.bas"; }), "main.bas: command");
-    changeSettings([](auto& settings) { settings.all.flags = ""; });
+    changeSettings([](auto& settings) { settings.defaults.flags = ""; });
     EXPECT_EQ(build(), "main.bas: command; src/a.bas: unknown; src/b.bas: unknown; link: compiled main.bas");
 }
 
@@ -550,19 +550,37 @@ TEST_F(BuildPlanTests, OutputIsGoneOrAnother) {
 
 TEST_F(BuildPlanTests, OtherOutput) {
     build();
-    changeSettings([](auto& settings) { settings.all.name = "other"; });
+    changeSettings([](auto& settings) { settings.defaults.name = "other"; });
     EXPECT_EQ(build(), "link: command"); // the objects don't depend on it
     EXPECT_EQ(build(), "");
 }
 
-TEST_F(BuildPlanTests, ProfilesShareTheOutput) {
-    const auto choose = [&](const BuildProfile profile) { m_project->setOptions({ .profile = profile }); };
+TEST_F(BuildPlanTests, TargetsWithTheSameOutput) {
+    const BuildTarget release { .id = m_settings.makeTargetId(), .name = "Release", .settings = { .flags = "-O 2" } };
+    changeSettings([&](auto& settings) { settings.targets = { release }; });
+    const auto choose = [&](const BuildTarget::Id target) { m_project->setOptions({ .target = target }); };
     build();
-    choose(BuildProfile::Release);
+    choose(release.id);
     EXPECT_EQ(build(), "main.bas: unknown; src/a.bas: unknown; src/b.bas: unknown; link: compiled main.bas");
     EXPECT_EQ(build(), "");
-    choose(BuildProfile::Debug);
+    // Each has objects of its own, but the program is that of the other one now.
+    choose({});
     EXPECT_EQ(build(), "link: output");
+    EXPECT_EQ(build(), "");
+    choose(release.id);
+    EXPECT_EQ(build(), "link: output");
+}
+
+TEST_F(BuildPlanTests, CleanIsForTheChosenTarget) {
+    const BuildTarget release { .id = m_settings.makeTargetId(), .name = "Release", .settings = { .output = "release" } };
+    changeSettings([&](auto& settings) { settings.targets = { release }; });
+    build();
+    m_project->setOptions({ .target = release.id });
+    build();
+    std::ignore = cleanBuild(*m_project, m_system);
+    EXPECT_FALSE(fs::exists(at("release/app.exe")));
+    EXPECT_TRUE(fs::exists(at("bin/app.exe")));
+    m_project->setOptions({});
     EXPECT_EQ(build(), "");
 }
 
@@ -624,7 +642,7 @@ TEST_F(BuildPlanTests, LibraryWithATimeInTheFuture) {
 TEST_F(BuildPlanTests, OutputIsNoLibraryOfItself) {
     changeSettings([](auto& settings) {
         settings.type = BuildSettings::OutputType::DynamicLibrary;
-        settings.all.output = "lib";
+        settings.defaults.output = "lib";
     });
     const auto link = [this](const std::string& name) {
         if (name == "link") {
@@ -650,7 +668,7 @@ TEST_F(BuildPlanTests, LibraryFolderAndFileInTheTemplate) {
 
 TEST_F(BuildPlanTests, FilesInTheFlagsAreOnlyLinked) {
     write("engine/libengine.a", "1");
-    changeSettings([](auto& settings) { settings.all.flags = "engine/libengine.a -w all -g"; });
+    changeSettings([](auto& settings) { settings.defaults.flags = "engine/libengine.a -w all -g"; });
     BuildRecord record;
     const auto todo = plan(record);
     EXPECT_TRUE(todo.link->command.Contains("engine/libengine.a -w all -g"));
@@ -715,8 +733,8 @@ TEST_F(BuildPlanTests, RecordFollowsAMovedProject) {
 
 TEST_F(BuildPlanTests, CleanDeletesWhatABuildHasMade) {
     changeSettings([](auto& settings) { settings.type = BuildSettings::OutputType::DynamicLibrary; });
-    const auto output = m_project->getOutputPath(m_target);
-    const auto library = m_project->getImportLibraryPath(m_target);
+    const auto output = m_project->getOutputPath(m_system);
+    const auto library = m_project->getImportLibraryPath(m_system);
     build([&](const std::string& name) {
         if (name == "link") {
             writeFile(library, "import");
@@ -725,31 +743,31 @@ TEST_F(BuildPlanTests, CleanDeletesWhatABuildHasMade) {
     write("bin/other.txt", "");
     write(".fbide/session.ini", "");
     ASSERT_TRUE(fs::exists(output) && fs::exists(library));
-    const auto result = cleanBuild(*m_project, m_target);
+    const auto result = cleanBuild(*m_project, m_system);
     EXPECT_TRUE(result.failed.empty() && result.kept.empty());
     EXPECT_FALSE(fs::exists(output) || fs::exists(library) || fs::exists(m_project->getBuildFolder()));
     EXPECT_TRUE(fs::exists(at("bin/other.txt")) && fs::exists(at(".fbide/session.ini")) && fs::exists(at("main.bas")));
-    std::ignore = cleanBuild(*m_project, m_target); // nothing there
+    std::ignore = cleanBuild(*m_project, m_system); // nothing there
 }
 
 TEST_F(BuildPlanTests, CleanKeepsWhatIsNotOurs) {
     // The project comes from someone else, and its output is a file of the user.
-    changeSettings([](auto& settings) { settings.all.output = "../documents"; });
-    const auto output = m_project->getOutputPath(m_target);
+    changeSettings([](auto& settings) { settings.defaults.output = "../documents"; });
+    const auto output = m_project->getOutputPath(m_system);
     writeFile(output, "mine");
-    EXPECT_EQ(cleanBuild(*m_project, m_target).kept, output);
+    EXPECT_EQ(cleanBuild(*m_project, m_system).kept, output);
     EXPECT_EQ(readFile(output), "mine");
 
     build(); // replaces it, which no build can avoid
     writeFile(output, "mine again");
-    EXPECT_EQ(cleanBuild(*m_project, m_target).kept, output);
+    EXPECT_EQ(cleanBuild(*m_project, m_system).kept, output);
     EXPECT_EQ(readFile(output), "mine again");
     EXPECT_FALSE(fs::exists(m_project->getBuildFolder()));
     fs::remove(output);
 
     // A folder with that name.
     fs::create_directories(output / "content");
-    std::ignore = cleanBuild(*m_project, m_target);
+    std::ignore = cleanBuild(*m_project, m_system);
     EXPECT_TRUE(fs::exists(output / "content"));
     fs::remove_all(output.parent_path());
 }
@@ -757,7 +775,7 @@ TEST_F(BuildPlanTests, CleanKeepsWhatIsNotOurs) {
 TEST_F(BuildPlanTests, CleanKeepsOtherFilesInTheBuildFolder) {
     build();
     writeFile(m_project->getBuildFolder() / "notes.txt", "");
-    std::ignore = cleanBuild(*m_project, m_target);
+    std::ignore = cleanBuild(*m_project, m_system);
     EXPECT_TRUE(fs::exists(m_project->getBuildFolder() / "notes.txt"));
     EXPECT_FALSE(fs::exists(recordPath()));
 }
@@ -766,15 +784,15 @@ TEST_F(BuildPlanTests, CleanAfterAFailedLink) {
     build();
     write("src/b.bas", "other");
     build({}, [](const auto& step) { return step == "link"; });
-    std::ignore = cleanBuild(*m_project, m_target);
-    EXPECT_FALSE(fs::exists(m_project->getOutputPath(m_target))); // the one from before
+    std::ignore = cleanBuild(*m_project, m_system);
+    EXPECT_FALSE(fs::exists(m_project->getOutputPath(m_system))); // the one from before
 }
 
 TEST_F(BuildPlanTests, CleanAfterABuildInOneCall) {
     build();
     const auto modules = m_project->getModules();
-    auto job = CompileJob::forProject(*m_project, modules, modules[0], m_target);
-    const auto output = m_project->getOutputPath(m_target);
+    auto job = CompileJob::forProject(*m_project, modules, modules[0], m_system);
+    const auto output = m_project->getOutputPath(m_system);
     job.started = startOneCall(job.buildFolder);
     writeFile(output, "made in one call");
     EXPECT_TRUE(recordOutput(job));
@@ -782,15 +800,15 @@ TEST_F(BuildPlanTests, CleanAfterABuildInOneCall) {
     job.started = startOneCall(job.buildFolder);
     writeFile(output, "made in one call");
     EXPECT_TRUE(recordOutput(job));
-    EXPECT_TRUE(cleanBuild(*m_project, m_target).kept.empty());
+    EXPECT_TRUE(cleanBuild(*m_project, m_system).kept.empty());
     EXPECT_FALSE(fs::exists(output));
 }
 
 TEST_F(BuildPlanTests, CleanKeepsWhatTheCompilerDidNotMake) {
     // fbc succeeds, but writes to another place. There are files of the user with the names of ours.
     changeSettings([](auto& settings) { settings.type = BuildSettings::OutputType::DynamicLibrary; });
-    const auto output = m_project->getOutputPath(m_target);
-    const auto library = m_project->getImportLibraryPath(m_target);
+    const auto output = m_project->getOutputPath(m_system);
+    const auto library = m_project->getImportLibraryPath(m_system);
     const auto writeMine = [&] {
         for (const auto& path : { output, library }) {
             writeFile(path, "mine");
@@ -799,32 +817,32 @@ TEST_F(BuildPlanTests, CleanKeepsWhatTheCompilerDidNotMake) {
     };
     writeMine();
     const auto modules = m_project->getModules();
-    auto job = CompileJob::forProject(*m_project, modules, modules[0], m_target);
+    auto job = CompileJob::forProject(*m_project, modules, modules[0], m_system);
     job.started = startOneCall(job.buildFolder);
     EXPECT_FALSE(recordOutput(job));
-    EXPECT_EQ(cleanBuild(*m_project, m_target).kept, output);
+    EXPECT_EQ(cleanBuild(*m_project, m_system).kept, output);
     EXPECT_TRUE(fs::exists(output) && fs::exists(library));
 
     build(); // makes the output, but not the import library
-    EXPECT_EQ(cleanBuild(*m_project, m_target).kept, library);
+    EXPECT_EQ(cleanBuild(*m_project, m_system).kept, library);
     EXPECT_FALSE(fs::exists(output));
     job.started = startOneCall(job.buildFolder);
     writeFile(output, "made");
     EXPECT_TRUE(recordOutput(job));
-    EXPECT_EQ(cleanBuild(*m_project, m_target).kept, library);
+    EXPECT_EQ(cleanBuild(*m_project, m_system).kept, library);
     EXPECT_FALSE(fs::exists(output));
 }
 
 #ifdef __WXMSW__
 TEST_F(BuildPlanTests, CleanWhileTheProgramRuns) {
     build();
-    const auto output = m_project->getOutputPath(m_target);
+    const auto output = m_project->getOutputPath(m_system);
     {
         const wxFile open(toWxString(output)); // can't be deleted then
-        EXPECT_EQ(cleanBuild(*m_project, m_target).failed, output);
+        EXPECT_EQ(cleanBuild(*m_project, m_system).failed, output);
     }
     EXPECT_TRUE(fs::exists(recordPath()));
-    EXPECT_TRUE(cleanBuild(*m_project, m_target).failed.empty());
+    EXPECT_TRUE(cleanBuild(*m_project, m_system).failed.empty());
     EXPECT_FALSE(fs::exists(output));
 }
 #endif
@@ -834,12 +852,12 @@ TEST_F(BuildPlanTests, CheckCompilesLikeABuild) {
     const auto before = readFile(recordPath());
     const auto* main = node("main.bas");
     const auto command = [&](const char* name) {
-        return makeCheck(*m_project, *node(name), main, m_target).command.build(m_project->getCompilerConfig(nullptr), *m_config);
+        return makeCheck(*m_project, *node(name), main, m_system).command.build(m_project->getCompilerConfig(nullptr), *m_config);
     };
     EXPECT_TRUE(command("main.bas").Contains("-c -m main ")) << command("main.bas");
     EXPECT_FALSE(command("src/a.bas").Contains(" -m "));
     EXPECT_TRUE(command("src/a.bas").Contains("check.o") && !command("src/a.bas").Contains("-showincludes"));
-    EXPECT_TRUE(makeCheck(*m_project, *main, main, m_target).output.empty());
+    EXPECT_TRUE(makeCheck(*m_project, *main, main, m_system).output.empty());
     EXPECT_EQ(readFile(recordPath()), before);
     EXPECT_EQ(build(), "");
 }
@@ -877,14 +895,14 @@ protected:
         BuildPlanTests::SetUp();
         m_config->config()["compiler"]["path"] = fbc;
         m_catalog->reload();
-        m_target = kHost;
+        m_system = kHost;
 
         write("inc/deep.bi", "#define LEVEL 1\n");
         write("inc/util.bi", "#include \"deep.bi\"\ndeclare function add_one(byval n as integer) as integer\n");
         write("main.bas", "#include \"inc/util.bi\"\nprint \"main\"; add_one(LEVEL)\n");
         write("src/a.bas", "#include \"../inc/util.bi\"\nfunction add_one(byval n as integer) as integer export\nreturn n + 1\nend function\nprint \"a\"\n");
         write("src/b.bas", "print \"b\"\n");
-        changeSettings([](auto& settings) { settings.all.output = "bin folder"; settings.all.name = "my app"; });
+        changeSettings([](auto& settings) { settings.defaults.output = "bin folder"; settings.defaults.name = "my app"; });
         fs::create_directories(at("bin folder"));
     }
 
@@ -905,7 +923,7 @@ protected:
         return text;
     }
 
-    [[nodiscard]] auto runProgram() const -> std::string { return run("\"" + toWxString(m_project->getOutputPath(m_target)) + "\""); }
+    [[nodiscard]] auto runProgram() const -> std::string { return run("\"" + toWxString(m_project->getOutputPath(m_system)) + "\""); }
 
     /// Build in steps, and return the names of what was compiled and linked.
     [[nodiscard]] auto buildInSteps() const -> std::string {
@@ -934,17 +952,17 @@ protected:
 
     [[nodiscard]] auto buildInOneCall() const -> std::string {
         const auto modules = m_project->getModules();
-        const auto job = CompileJob::forProject(*m_project, modules, m_project->getMainFile(modules), m_target);
+        const auto job = CompileJob::forProject(*m_project, modules, m_project->getMainFile(modules), m_system);
         return run(job.command.build(m_project->getCompilerConfig(nullptr), *m_config));
     }
 
     mutable wxArrayString m_output;
 #ifdef __WXMSW__
-    static inline const BuildTarget kHost { .name = "win64", .platform = BuildPlatform::Windows };
+    static inline const FbcSystem kHost { .name = "win64", .family = FbcSystem::Family::Windows };
 #elifdef __WXMAC__
-    static inline const BuildTarget kHost { .name = "darwin", .platform = BuildPlatform::MacOS };
+    static inline const FbcSystem kHost { .name = "darwin", .family = FbcSystem::Family::MacOS };
 #else
-    static inline const BuildTarget kHost { .name = "linux", .platform = BuildPlatform::Linux };
+    static inline const FbcSystem kHost { .name = "linux", .family = FbcSystem::Family::Linux };
 #endif
 };
 
@@ -953,7 +971,7 @@ TEST_F(BuildPlanFbcTests, Program) {
     const auto expected = runProgram();
     EXPECT_NE(expected.find("main 2|"), std::string::npos) << expected;
 
-    fs::remove(m_project->getOutputPath(m_target));
+    fs::remove(m_project->getOutputPath(m_system));
     EXPECT_EQ(buildInSteps(), "main.bas src/a.bas src/b.bas link");
     EXPECT_EQ(runProgram(), expected);
     EXPECT_EQ(buildInSteps(), "");
@@ -993,7 +1011,7 @@ TEST_F(BuildPlanFbcTests, Libraries) {
         return result + run("\"" + toWxString(at("bin folder/user.exe")) + "\"");
     };
     for (const auto type : { BuildSettings::OutputType::StaticLibrary, BuildSettings::OutputType::DynamicLibrary }) {
-        changeSettings([&](auto& settings) { settings.type = type; settings.all.name = "engine"; });
+        changeSettings([&](auto& settings) { settings.type = type; settings.defaults.name = "engine"; });
         EXPECT_EQ(buildInOneCall(), "");
         const auto expected = use();
         EXPECT_NE(expected.find(" 42|"), std::string::npos) << expected;

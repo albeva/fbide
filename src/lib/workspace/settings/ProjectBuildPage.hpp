@@ -6,32 +6,36 @@
 //
 #pragma once
 #include "pch.hpp"
-#include "SettingsText.hpp"
 #include "ui/controls/Panel.hpp"
+#include "workspace/BuildFlags.hpp"
 #include "workspace/BuildSettings.hpp"
+#include "workspace/ProjectOptions.hpp"
 
 namespace fbide {
 class Project;
+struct ResolvedCompilerConfig;
 
-/// The settings that can differ between platforms and profiles. The list on the
-/// left picks the layer, and the tabs show the values of that one.
+/// The targets of the project and their settings. The list on the left has *Default*
+/// and the targets. The tabs show what a build of the selected one uses: grey is what
+/// comes from *Default*, bold is what the target has for itself.
 class ProjectBuildPage final : public Panel {
 public:
     NO_COPY_AND_MOVE(ProjectBuildPage)
 
-    /// Construct without populating widgets; `create()` builds the UI. Edits the
-    /// layers of `settings`, which belong to the dialog.
-    ProjectBuildPage(Context& ctx, wxWindow* parent, const Project& project, BuildSettings& settings);
+    /// Construct without populating widgets; `create()` builds the UI. Changes the
+    /// targets of `settings` and their compiler configurations in `options`, which belong
+    /// to the dialog.
+    ProjectBuildPage(Context& ctx, wxWindow* parent, const Project& project, BuildSettings& settings, ProjectOptions& options);
     /// Build the page widgets.
     void create() override;
-    /// Reject flags and names that can't be used in any of the layers; goes to
+    /// Reject names and flags that can't be used in any of the targets; goes to
     /// the first one and says why.
     auto validate() -> bool override;
-    /// Write what the fields show to the settings of the dialog.
-    void apply() override { storeLayer(); }
+    /// Nothing to do, as all changes are in what the dialog edits.
+    void apply() override {}
 
-    /// Show the fields that make sense for the layer and the output type, which
-    /// is chosen on another page.
+    /// Show the fields that make sense for the output type, which is chosen on
+    /// another page.
     void updateVisibility();
 
 private:
@@ -43,22 +47,27 @@ private:
         Output,
     };
 
-    /// A field for a text. When it is empty in a platform or profile, it shows as a
-    /// hint what is used instead: the value of All, or `unset` when that is empty too.
+    /// A field for a text. When it is empty it has as a hint what is used instead: the
+    /// value of *Default*, or `unset` when that is empty too.
     struct TextField final {
-        wxTextCtrl* control;
-        wxString BuildLayer::* value;
+        wxString TargetSettings::* value;
         bool isFolder = false;
-        std::optional<wxString> unset {}; ///< Null when the text is added to that of All.
+        wxString unset {};
+        wxStaticText* label = nullptr;
+        wxTextCtrl* control = nullptr;
     };
-    /// A field for a list, with an item in each line.
+    /// A field for a list, with an item in each line. The entries of *Default* are in a
+    /// line above it.
     struct ListField final {
-        wxTextCtrl* control;
-        std::vector<wxString> BuildLayer::* value;
+        std::vector<wxString> TargetSettings::* value;
         bool isFolders = false;
+        wxStaticText* label = nullptr;
+        wxStaticText* inherited = nullptr;
+        wxTextCtrl* control = nullptr;
     };
 
-    void createLayerList();
+    void createTargetList();
+    void createNameRow();
     void createCompilerTab();
     void createFoldersTab();
     void createLinkerTab();
@@ -66,45 +75,80 @@ private:
     /// The list of checkboxes for `kKnownFlags`.
     void createFlagList();
 
-    /// A label with a field next to it, and a button that picks a folder when it is
-    /// for one. `key` is the one of the label. Returns the label.
+    /// A label with `addField()` next to it. Returns the label.
+    template<std::invocable Func>
+    auto row(const wxString& key, Func&& addField) -> Unowned<wxStaticText>;
+    /// The same for a text, with a button that picks a folder when it is for one.
     auto textRow(const wxString& key, TextField field) -> Unowned<wxStaticText>;
     /// A label with a field for a list below it, and a button that adds folders.
-    /// Returns all of it, to show or hide.
-    auto listField(const wxString& key, ListField field) -> std::vector<wxWindow*>;
+    /// Returns the sizer with all of it, to show or hide.
+    auto listField(const wxString& key, ListField field) -> wxSizer*;
+    /// Like `Panel::alignLabels`, with room for bold text, so that no field moves when a label becomes that.
+    static void alignLabels(const std::vector<wxStaticText*>& labels);
     /// Let the user pick a folder. Returns it as the `.fbp` has it; empty when cancelled.
     [[nodiscard]] auto askFolder() -> wxString;
 
-    /// The layer at `index` of the list on the left.
-    [[nodiscard]] auto layerAt(std::size_t index) const -> BuildLayer&;
-    /// Show the values of the selected layer, or write them back. What the user
-    /// didn't touch stays as it was written.
-    void loadLayer();
-    void storeLayer();
-    void showFlags();
+    [[nodiscard]] auto isDefault() const -> bool { return m_selected == 0; }
+    /// The settings and id of the selected target, or of *Default*.
+    [[nodiscard]] auto selected() const -> TargetSettings&;
+    [[nodiscard]] auto selectedId() const -> BuildTarget::Id;
+
+    /// Make `label` bold when the target has its own value for what stands next to it.
+    void mark(wxStaticText* label, bool hasOwn) const;
+
+    /// Select the target at `index` of the list and show its values.
+    void select(std::size_t index);
+    /// The user changed a field. Keeps nothing that is the same as in *Default*.
+    void readText(const TextField& field) const;
+    void readList(const ListField& field) const;
     /// Take over what was typed as other options.
     void readOtherFlags();
-    /// Select a layer and a tab.
-    void goTo(std::size_t layer, Tab tab);
+    void showFlags();
+    void showInherited(const ListField& field) const;
+    void showConfigurations();
+    void showSubsystems();
+
+    void addTarget();
+    void copyTarget();
+    void removeTarget();
+    /// Move the target one place up (-1) or down (1).
+    void moveTarget(int by);
+    void renameTarget();
+    /// Add `target` to the end of the list and select it.
+    void insertTarget(BuildTarget target);
+    /// Whether *Default* or a target other than the one with this `id` has the `name`.
+    [[nodiscard]] auto isNameTaken(const wxString& name, BuildTarget::Id id) const -> bool;
+    /// Why the target with this `id` can't have the `name`; empty when it can.
+    [[nodiscard]] auto findNameProblem(const wxString& name, BuildTarget::Id id) const -> wxString;
 
     [[nodiscard]] auto tr(const wxString& key) const -> wxString;
 
     const Project& m_project;
-    BuildSettings& m_settings; ///< What the dialog edits.
-    std::size_t m_layer = 0;   ///< The selected one.
-    FlagView m_flags;          ///< Those of the selected layer.
+    BuildSettings& m_settings;  ///< What the dialog edits.
+    ProjectOptions& m_options;  ///< The same.
+    std::size_t m_selected = 0; ///< Entry of the list: 0 is *Default*, then come the targets.
 
-    Unowned<wxListBox> m_layers;
-    Unowned<wxStaticText> m_note; ///< What the selected layer is for.
+    Unowned<wxListBox> m_targets;
+    Unowned<wxBitmapButton> m_removeButton;
+    Unowned<wxBitmapButton> m_upButton;
+    Unowned<wxBitmapButton> m_downButton;
+    Unowned<wxTextCtrl> m_name;
+    Unowned<wxStaticText> m_note; ///< What the colours mean.
     Unowned<wxNotebook> m_tabs;
+
+    Unowned<wxStaticText> m_configurationLabel;
+    Unowned<wxChoice> m_configuration;
+    std::vector<wxString> m_configurations; ///< The slugs of its entries; empty for the first one.
     std::array<wxCheckBox*, kKnownFlags.size()> m_flagBoxes {};
+    Unowned<wxStaticText> m_otherFlagsLabel;
     Unowned<wxTextCtrl> m_otherFlags;
     Unowned<wxStaticText> m_subsystemLabel;
     Unowned<wxChoice> m_subsystem;
+    std::vector<std::optional<TargetSettings::Subsystem>> m_subsystems; ///< The values of its entries.
     Unowned<wxTextCtrl> m_outputName;
     std::vector<TextField> m_texts;
     std::vector<ListField> m_lists;
-    std::vector<wxWindow*> m_libraryOnly; ///< Hidden unless the project is a library.
+    std::vector<wxSizer*> m_libraryOnly; ///< Hidden unless the project is a library.
 };
 
 } // namespace fbide

@@ -97,13 +97,8 @@ public:
     virtual void setArtefact(const Document* doc, const std::filesystem::path& path) = 0;
 
     /// Compiler-configuration slug selected for `doc` — empty means "follow
-    /// the active configuration". Drives the toolbar/status-bar dropdown and
-    /// the build.
+    /// the active configuration".
     [[nodiscard]] virtual auto getConfigurationSlug(const Document* doc) const -> std::optional<wxString> = 0;
-
-    /// Set (or clear) the configuration slug selected for `doc`. The caller
-    /// owns the "matches active → empty" normalisation.
-    virtual void setConfigurationSlug(const Document* doc, std::optional<wxString> slug) = 0;
 
     /// Command line parameters for the program when it is run, as the user typed
     /// them. All standalone files share one text, which isn't stored.
@@ -115,13 +110,6 @@ public:
     /// reference is owned by the catalog and stays valid until it reloads.
     [[nodiscard]] auto getCompilerConfig(const Document* doc) const -> const ResolvedCompilerConfig&;
 
-    /// Entries to populate the build-configuration dropdown with: the
-    /// catalog's menu-visible compiler configurations (`alwaysInclude` keeps
-    /// a hidden-but-selected slug visible), or none for a file that can't be
-    /// compiled.
-    [[nodiscard]] virtual auto getMenuConfigurations(const wxString& alwaysInclude) const
-        -> std::vector<const ResolvedCompilerConfig*> = 0;
-
     /// Bitfield of `Capability` values this project supports, gating the
     /// build commands.
     [[nodiscard]] virtual auto getCapabilities() const -> std::uint8_t = 0;
@@ -130,9 +118,6 @@ protected:
     /// Bound to the single shared compiler-configuration catalog (owned by
     /// `CompilerManager`). Only subclasses construct a project.
     explicit ProjectBase(CompilerConfigCatalog& catalog);
-
-    /// The shared compiler-configuration catalog.
-    [[nodiscard]] auto catalog() const -> const CompilerConfigCatalog& { return m_catalog; }
 
 private:
     /// Project identity (assigned at construction).

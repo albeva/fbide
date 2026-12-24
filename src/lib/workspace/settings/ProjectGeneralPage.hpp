@@ -18,14 +18,14 @@ public:
     NO_COPY_AND_MOVE(ProjectGeneralPage)
 
     /// Construct without populating widgets; `create()` builds the UI. Changes
-    /// `settings` at once, which belong to the dialog.
-    ProjectGeneralPage(Context& ctx, wxWindow* parent, Project& project, BuildSettings& settings);
+    /// `settings` and `options` at once, which belong to the dialog.
+    ProjectGeneralPage(Context& ctx, wxWindow* parent, Project& project, BuildSettings& settings, ProjectOptions& options);
     /// Build the page widgets.
     void create() override;
     /// Reject an empty name; focuses the field and surfaces a warning.
     auto validate() -> bool override;
-    /// Store everything but the build settings with the project. Called after a
-    /// successful validate() from every panel in the dialog.
+    /// Store the name and the main file with the project. Called after a successful
+    /// validate() from every panel in the dialog.
     void apply() override;
 
 private:
@@ -36,15 +36,11 @@ private:
 
     Project& m_project;                            ///< The project being configured.
     BuildSettings& m_settings;                     ///< What the dialog edits.
+    ProjectOptions& m_options;                     ///< The same.
     wxString m_name;                               ///< Bound to the name field; committed on apply().
-    wxString m_parameters;                         ///< Bound to the field.
     std::vector<const Project::Node*> m_mainFiles; ///< The entries of `m_mainFile`; the first one is null.
-    std::vector<wxString> m_configurations;        ///< The slugs of the entries of `m_configuration`.
-    int m_usedConfiguration = 0;                   ///< The entry that was selected at first.
     Unowned<wxTextCtrl> m_nameField;               ///< Held to focus on a validation error.
     Unowned<wxChoice> m_mainFile;
-    Unowned<wxChoice> m_configuration;
-    Unowned<wxChoice> m_profile;
 };
 
 } // namespace fbide

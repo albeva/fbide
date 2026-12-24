@@ -20,11 +20,11 @@ using namespace fbide;
 namespace {
 /// Field widths tuned to typical content:
 ///   line:col (≤ "9999 : 999"), document type (longest is "Properties"),
-///   configuration (≈ "FBC 32bit GUI - Release"), EOL ("CRLF"), encoding
+///   configuration or target (≈ "FBC 32bit GUI"), EOL ("CRLF"), encoding
 ///   ("Windows-1252"). Tighter than the legacy values — the older
 ///   90/100/90/140 layout left a lot of empty space on the right.
 constexpr std::array kWidthsNoConfig { -1, 80, 90, 60, 110 };
-constexpr std::array kWidthsWithConfig { -1, 80, 90, 160, 60, 110 };
+constexpr std::array kWidthsWithConfig { -1, 80, 90, 130, 60, 110 };
 } // namespace
 
 void StatusBarHandler::create(wxFrame* frame) {
@@ -47,7 +47,7 @@ void StatusBarHandler::applyPreference() {
     // Empty menu list = nothing to pick from, so the cell would just sit
     // empty and the click would pop a zero-item menu. Drop it from the
     // layout entirely until the user marks at least one config visible
-    // again. An open project always has a profile to pick.
+    // again. An open project always has a target to pick.
     const bool hasEntries = !m_ctx.getCompilerManager().catalog().menuConfigs().empty()
                          || m_ctx.getWorkspaceManager().getProject() != nullptr;
     m_hasConfigField = prefOn && hasEntries;

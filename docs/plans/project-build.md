@@ -157,8 +157,9 @@ same type of output.
 - FBIde makes the command line from the result. So a target can turn off `-g` or choose `-e` where
   *Default* has `-exx`, although `fbc` can't undo these. Of flags that exclude each other, a target's
   own one replaces that of *Default*.
-- What a target has is only what differs from *Default*. Choosing the same as *Default* means
-  inheriting it again.
+- Choosing the same as *Default* means inheriting it again, so a target has only what differed
+  from it. When *Default* gets the same value later, the target keeps its own, and the dialog
+  still shows it as changed.
 - A define or a flag in the template of the compiler configuration can't be taken back by a project.
 
 **Order** of the arguments: those of the compiler configuration's template that stand
@@ -193,7 +194,8 @@ the name of the `.fbp`, which is also the default.
 
 **Refused flags**, because FBIde sets them or because they break the build: `-c`,
 `-o`, `-x`, `-m`, `-a`, `-b`, `-lib`, `-dll`, `-dylib`, `-r`, `-rr`, `-pp`, `-print`,
-`-prefix`, `-target`, `@file`, and a `.bas` file, which fbc would take as the main file.
+`-prefix`, `-target`, `@file`, a `.bas` file, which fbc would take as the main file, and an
+option without its value, which would take the next flag as that.
 `-target` belongs in the compiler configuration. A build stops when *Default* or any target has
 one of them, also a target that isn't used, and the message names the flag and the reason. The
 value of an option isn't checked.
@@ -215,6 +217,9 @@ because names like `cfg-2` mean something else on another machine.
 
 Its command template is used as it is: `<$file>` is replaced by the arguments that
 FBIde makes, so flags and wrappers in the template keep working.
+
+A configuration that was deleted, or that this computer doesn't have, is replaced by the active one, as
+for a standalone file.
 
 **One dropdown in the toolbar** picks what the next build uses. It shows *Default* and the targets
 when the project is what gets built, and the compiler configurations for a standalone file. So
@@ -449,10 +454,10 @@ General
     Run parameters:         [                        ]
 
 Build
-  +-----------+ Settings of Debug. Grey: as in Default. Bold: changed here.
+  +-----------+ Name: [ Debug      ] Grey: as in Default. Bold: changed here.
   | Default   | [ Compiler ][ Folders ][ Linker ][ Output ]
   | Debug     | +---------------------------------------------------+
-  | Release   | | Configuration: [ As in Default (Win64 Console)  v]|
+  | Release   | | Compiler configuration ...: [ As in Default (..) v]|
   | Win32 GUI | | +-----------------------------------------------+ |
   |           | | | Debugging                                     | |
   |           | | | [x] Add debug information ... [-g]            | |
@@ -473,17 +478,27 @@ Phase 4 adds the tab *Commands*, phase 5 the page *Dependencies*.
 
 **Build** has what can differ. The list on the left has *Default* and the targets, with buttons
 for add, copy, remove, up and down below it, like the list of configurations on FBIde's Compiler
-page. A target is renamed in the way that a configuration is there. *Default* can't be
-renamed or removed.
+page. The page opens with the chosen target. A target is renamed in the field *Name*. *Default* can't
+be renamed, moved or removed.
+
+- A copy has the settings and the compiler configuration of the original, and an id of its own. A copy
+  of *Default* has nothing of its own, so it is the same as *Default*.
+- Removing asks first. When the chosen target is removed, *Default* is chosen.
+- Nothing of this is stored before OK.
 
 The tabs show what a build of the selected target uses, and where each value comes from:
 
 - **Checkbox:** ticked or not as in the build. Grey text: as in *Default*. Bold: changed here. A
-  click on it changes it for this target, and a second click goes back to *Default*.
+  click on it changes it for this target, and a second click goes back to *Default*. A flag that
+  the target's own one replaces is bold too, as it isn't what *Default* has.
 - **Text:** empty, with the value of *Default* as a grey hint, or its own value. The label is bold then.
-- **List:** a grey line above the field names the entries of *Default*, the field has its own.
-  The label is bold when there are any.
-- **Dropdown:** the first entry is *As in Default (...)* with that value.
+- **List:** a grey line above the field names the entries of *Default*, without defines that the target
+  replaces. It is hidden when there are none. The field has the target's own entries. The label is bold
+  when there are any. Entries stay as typed, also one that *Default* has as well.
+- **Dropdown:** the first entry is *As in Default (...)* with that value, which isn't in the list again.
+  The label is bold for any other.
+- **Compiler configuration:** one that was deleted in FBIde's settings, or that this computer
+  doesn't have, is shown as *Not found, so the active one is used (...)*. It stays until another is chosen.
 
 On the page of *Default* nothing is grey or bold.
 
@@ -577,6 +592,7 @@ build=no
   and can be deleted without loss. These are choices the user made.
 - **`record.txt` per target**, not one per project: a file may include different things in
   each. With another compiler configuration a target is compiled again, as the command differs.
+- The folder of a target that was removed stays, as it may come back with another branch.
 - New projects get `session=.fbide/snake/session.ini`. The folder of the session file is
   the project's folder for all of this.
 - Our own `.gitignore` keeps objects out of git without touching the user's.
@@ -611,7 +627,8 @@ later phase, except that the file format reads and writes all keys from the star
 
 | Unit | Does | wx UI |
 |---|---|---|
-| `BuildSettings` | Struct with the values of `[build]` and `[dependencies]`; functions that combine a target with *Default*, make the arguments for `fbc` and find refused flags. `Project` has the main file, as it follows changes in the tree | no |
+| `BuildFlags` | Table of the flags with a checkbox; functions that read, combine and change flags, and find refused ones | no |
+| `BuildSettings` | Struct with the values of `[build]`, `[targets]` and `[dependencies]`; functions that combine a target with *Default* and make the arguments for `fbc`. `Project` has the main file, as it follows changes in the tree | no |
 | `ProjectOptions` | Struct with the values of `options.ini`; load and save | no |
 | `FbcOutput` | Functions that turn compiler output into messages and included files | no |
 | `BuildRecord` | Struct with what was built from what; reads and writes `record.txt` | no |
@@ -628,7 +645,7 @@ have no common base. They share `BuildReport` and the functions of `FbcOutput`.
 Points to watch:
 
 - **No synchronous `wxExecute` in a build.** It runs a nested event loop, which was behind the
-  startup crash in issue 127. `CompilerManager::askTarget` asks for the target and the version
+  startup crash in issue 127. `CompilerManager::askSystem` asks for the system and the version
   without it.
 - A process that fills its pipe waits until someone reads, and a pipe holds 4 KB on
   Windows. So `AsyncProcess` reads both streams every 10 ms while the process runs. That

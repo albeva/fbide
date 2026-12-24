@@ -5,24 +5,49 @@
 // https://github.com/albeva/fbide
 //
 #include "ProjectBuildPage.hpp"
+#include "SettingsText.hpp"
 #include "app/Context.hpp"
+#include "compiler/CompilerConfigCatalog.hpp"
+#include "compiler/CompilerManager.hpp"
 #include "config/ConfigManager.hpp"
 #include "utils/PathConversions.hpp"
 #include "workspace/Project.hpp"
 using namespace fbide;
 
 namespace {
-/// Sizes in device-independent pixels.
-constexpr int kLayerListWidth = 100;
+constexpr int kTargetListWidth = 150;
+constexpr int kNameWidth = 150;
 constexpr int kFlagListWidth = 420;
 constexpr int kFlagListHeight = 273;
 constexpr int kListHeight = 64; ///< Of a field for a list, four lines.
+
+/// Grey `text` that can still be read on `back`. The system's colour for disabled text
+/// is too weak for that, above all on a dark background.
+auto greyOf(const wxSystemColour text, const wxSystemColour back) -> wxColour {
+    const auto front = wxSystemSettings::GetColour(text);
+    const auto behind = wxSystemSettings::GetColour(back);
+    const auto blend = [](const unsigned char fg, const unsigned char bg) { return wxColour::AlphaBlend(fg, bg, 0.6); };
+    return { blend(front.Red(), behind.Red()), blend(front.Green(), behind.Green()), blend(front.Blue(), behind.Blue()) };
+}
+
+/// Set the font, but only when it is another one, as that draws the window again.
+void setBold(wxWindow* window, const bool bold) {
+    const auto font = window->GetFont();
+    if ((font.GetNumericWeight() >= wxFONTWEIGHT_BOLD) != bold) {
+        window->SetFont(bold ? font.Bold() : font.GetBaseFont());
+    }
+}
+
+auto trimmed(const wxString& text) -> wxString {
+    return text.Strip(wxString::both);
+}
 } // namespace
 
-ProjectBuildPage::ProjectBuildPage(Context& ctx, wxWindow* parent, const Project& project, BuildSettings& settings)
+ProjectBuildPage::ProjectBuildPage(Context& ctx, wxWindow* parent, const Project& project, BuildSettings& settings, ProjectOptions& options)
 : Panel(ctx, wxID_ANY, parent)
 , m_project(project)
-, m_settings(settings) {}
+, m_settings(settings)
+, m_options(options) {}
 
 auto ProjectBuildPage::tr(const wxString& key) const -> wxString {
     return getContext().tr("project.settings." + key);
@@ -34,9 +59,9 @@ auto ProjectBuildPage::tr(const wxString& key) const -> wxString {
 
 void ProjectBuildPage::create() {
     hbox({ .proportion = 1, .margin = false }, [&] {
-        createLayerList();
+        createTargetList();
         vbox({ .proportion = 1, .margin = false }, [&] {
-            m_note = text(wxEmptyString);
+            createNameRow();
             m_tabs = make_unowned<wxNotebook>(currentParent(), wxID_ANY);
             add(m_tabs, { .proportion = 1 });
             createCompilerTab();
@@ -45,46 +70,85 @@ void ProjectBuildPage::create() {
             createOutputTab();
         });
     });
-    loadLayer();
-    SetSizerAndFit(currentSizer());
-    updateVisibility(); // after the size is known, which has room for everything
+    SetSizerAndFit(currentSizer()); // while everything is visible, so there is room for it
+
+    // Open with the target that is built, as it is the one to look at most likely.
+    const auto& targets = m_settings.targets;
+    const auto chosen = std::ranges::find(targets, m_options.target, &BuildTarget::id);
+    select(chosen != targets.end() ? static_cast<std::size_t>(chosen - targets.begin()) + 1 : 0);
 }
 
-void ProjectBuildPage::createLayerList() {
-    wxArrayString names;
-    names.Add(tr("layers.all"));
-    for (const auto* platform : kBuildPlatformNames) {
-        names.Add(tr(wxString("layers.") + platform));
-    }
-    for (const auto* profile : kBuildProfileNames) {
-        names.Add(getContext().tr(wxString("project.profile.") + profile));
-    }
-    m_layers = make_unowned<wxListBox>(currentParent(), wxID_ANY, wxDefaultPosition, FromDIP(wxSize(kLayerListWidth, -1)), names, wxLB_SINGLE);
-    m_layers->SetSelection(0);
-    m_layers->Bind(wxEVT_LISTBOX, [this](const wxCommandEvent& event) {
-        if (event.GetSelection() != wxNOT_FOUND) {
-            storeLayer();
-            m_layer = static_cast<std::size_t>(event.GetSelection());
-            loadLayer();
+void ProjectBuildPage::createTargetList() {
+    vbox({ .margin = false }, [&] {
+        wxArrayString names;
+        names.Add(tr("targets.default"));
+        for (const auto& target : m_settings.targets) {
+            names.Add(target.name);
         }
+        m_targets = make_unowned<wxListBox>(currentParent(), wxID_ANY, wxDefaultPosition, FromDIP(wxSize(kTargetListWidth, -1)), names, wxLB_SINGLE);
+        m_targets->Bind(wxEVT_LISTBOX, [this](const wxCommandEvent& event) {
+            if (event.GetSelection() != wxNOT_FOUND) {
+                readOtherFlags();
+                select(static_cast<std::size_t>(event.GetSelection()));
+            }
+        });
+        add(m_targets, { .proportion = 1 });
+
+        hbox({ .margin = false }, [&] {
+            const auto addButton = [&](const wxArtID& art, const wxString& key, const auto& onClick) {
+                const auto button = iconButton(art, tr("targets." + key));
+                button->SetName("targets." + key);
+                button->Bind(wxEVT_BUTTON, [this, onClick](wxCommandEvent&) {
+                    readOtherFlags();
+                    onClick();
+                });
+                return button;
+            };
+            addButton(wxART_NEW, "add", [this] { addTarget(); });
+            addButton(wxART_COPY, "copy", [this] { copyTarget(); });
+            m_removeButton = addButton(wxART_DELETE, "remove", [this] { removeTarget(); });
+            m_upButton = addButton(wxART_GO_UP, "moveUp", [this] { moveTarget(-1); });
+            m_downButton = addButton(wxART_GO_DOWN, "moveDown", [this] { moveTarget(1); });
+        });
     });
-    add(m_layers);
+}
+
+void ProjectBuildPage::createNameRow() {
+    hbox({ .alignment = SmartBoxSizer::Alignment::Center, .margin = false }, [&] {
+        const auto label = text(tr("targets.name"), { .expand = false });
+        m_name = textField({ .expand = false });
+        m_name->SetName("targets.name");
+        m_name->SetMinSize(FromDIP(wxSize(kNameWidth, -1)));
+        m_name->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { renameTarget(); });
+        connect(label, m_name);
+        m_note = text(tr("targets.note"), { .expand = false });
+    });
 }
 
 void ProjectBuildPage::createCompilerTab() {
     page(m_tabs, tr("compiler.title"), [&] {
+        m_configurationLabel = row("compiler.configuration", [&] {
+            m_configuration = choice(wxArrayString {}, { .proportion = 1, .expand = false });
+            m_configuration->Bind(wxEVT_CHOICE, [this](const wxCommandEvent& event) {
+                const auto& slug = m_configurations[static_cast<std::size_t>(event.GetSelection())];
+                m_options.setConfiguration(selectedId(), slug);
+                mark(m_configurationLabel, !slug.empty());
+            });
+            return m_configuration;
+        });
         createFlagList();
-        hbox({ .alignment = SmartBoxSizer::Alignment::Center, .margin = false }, [&] {
-            const auto label = text(tr("compiler.others"), { .expand = false });
+        m_otherFlagsLabel = row("compiler.others", [&] {
             m_otherFlags = textField({ .proportion = 1, .expand = false });
-            m_otherFlags->SetName("compiler.others");
+            m_otherFlags->Bind(wxEVT_TEXT, [this](const wxCommandEvent& event) { mark(m_otherFlagsLabel, !event.GetString().empty()); });
             m_otherFlags->Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& event) {
                 event.Skip();
                 readOtherFlags();
             });
-            connect(label, m_otherFlags);
+            return m_otherFlags;
         });
-        listField("compiler.defines", { .control = nullptr, .value = &BuildLayer::defines });
+        alignLabels({ m_otherFlagsLabel });
+        alignLabels({ m_configurationLabel });
+        listField("compiler.defines", { .value = &TargetSettings::defines });
     });
 }
 
@@ -99,11 +163,6 @@ void ProjectBuildPage::createFlagList() {
 
     const auto sizer = make_unowned<wxBoxSizer>(wxVERTICAL);
     const int gap = FromDIP(SmartBoxSizer::DEFAULT_SIZE);
-    const auto addText = [&](const wxString& key) {
-        const auto label = make_unowned<wxStaticText>(list, wxID_ANY, tr("flags." + key));
-        sizer->Add(label, 0, wxLEFT | wxRIGHT | wxTOP, gap);
-        return label;
-    };
     const char* section = nullptr;
     for (std::size_t index = 0; index < kKnownFlags.size(); index++) {
         const auto& flag = kKnownFlags.at(index);
@@ -112,16 +171,16 @@ void ProjectBuildPage::createFlagList() {
                 sizer->AddSpacer(gap);
             }
             section = flag.section;
-            const auto title = addText(section);
+            const auto title = make_unowned<wxStaticText>(list, wxID_ANY, tr(wxString("flags.") + section));
             title->SetFont(title->GetFont().Bold());
-            if (index == 0) {
-                addText("debuggingNote"); // these are the ones where it matters
-            }
+            sizer->Add(title, 0, wxLEFT | wxRIGHT | wxTOP, gap);
         }
-        const auto box = make_unowned<wxCheckBox>(list, wxID_ANY, wxEmptyString);
+        const auto label = tr(wxString("flags.") + flag.key) + " [" + flag.flag + "]";
+        const auto box = make_unowned<wxCheckBox>(list, wxID_ANY, label);
         box->Bind(wxEVT_CHECKBOX, [this, index](const wxCommandEvent& event) {
             readOtherFlags();
-            m_flags.tick(index, event.IsChecked());
+            auto& own = selected();
+            changeFlag(isDefault() ? wxString {} : m_settings.defaults.flags, own.flags, own.flagsOff, index, event.IsChecked());
             showFlags();
         });
         m_flagBoxes.at(index) = box;
@@ -134,27 +193,25 @@ void ProjectBuildPage::createFlagList() {
 
 void ProjectBuildPage::createFoldersTab() {
     page(m_tabs, tr("folders.title"), [&] {
-        listField("folders.includes", { .control = nullptr, .value = &BuildLayer::includes, .isFolders = true });
-        listField("folders.libraryPaths", { .control = nullptr, .value = &BuildLayer::libraryPaths, .isFolders = true });
+        listField("folders.includes", { .value = &TargetSettings::includes, .isFolders = true });
+        listField("folders.libraryPaths", { .value = &TargetSettings::libraryPaths, .isFolders = true });
         text(tr("folders.note"));
     });
 }
 
 void ProjectBuildPage::createLinkerTab() {
     page(m_tabs, tr("linker.title"), [&] {
-        listField("linker.libraries", { .control = nullptr, .value = &BuildLayer::libraries });
-        const auto linker = textRow("linker.linkerFlags", { .control = nullptr, .value = &BuildLayer::linkerFlags });
-        const auto assembler = textRow("linker.assemblerFlags", { .control = nullptr, .value = &BuildLayer::assemblerFlags });
-        const auto compiler = textRow("linker.cFlags", { .control = nullptr, .value = &BuildLayer::cFlags });
-        hbox({ .alignment = SmartBoxSizer::Alignment::Center, .margin = false }, [&] {
-            m_subsystemLabel = text(tr("linker.subsystem"), { .expand = false });
+        listField("linker.libraries", { .value = &TargetSettings::libraries });
+        const auto linker = textRow("linker.linkerFlags", { .value = &TargetSettings::linkerFlags });
+        const auto assembler = textRow("linker.assemblerFlags", { .value = &TargetSettings::assemblerFlags });
+        const auto compiler = textRow("linker.cFlags", { .value = &TargetSettings::cFlags });
+        m_subsystemLabel = row("linker.subsystem", [&] {
             m_subsystem = choice(wxArrayString {}, { .proportion = 1, .expand = false });
-            m_subsystem->SetName("linker.subsystem");
-            connect(m_subsystemLabel, m_subsystem);
-            // The other fields stay where they are on the pages of systems without it.
-            for (auto* item : currentSizer()->GetChildren()) {
-                item->SetFlag(item->GetFlag() | wxRESERVE_SPACE_EVEN_IF_HIDDEN);
-            }
+            m_subsystem->Bind(wxEVT_CHOICE, [this](const wxCommandEvent& event) {
+                selected().subsystem = m_subsystems[static_cast<std::size_t>(event.GetSelection())];
+                mark(m_subsystemLabel, selected().subsystem.has_value());
+            });
+            return m_subsystem;
         });
         alignLabels({ linker, assembler, compiler, m_subsystemLabel });
     });
@@ -162,68 +219,94 @@ void ProjectBuildPage::createLinkerTab() {
 
 void ProjectBuildPage::createOutputTab() {
     page(m_tabs, tr("output.title"), [&] {
-        const auto name = textRow("output.name", { .control = nullptr, .value = &BuildLayer::name, .unset = m_project.defaultOutputName() });
+        const auto name = textRow("output.name", { .value = &TargetSettings::name, .unset = m_project.defaultOutputName() });
         m_outputName = m_texts.back().control;
-        alignLabels({
-            name,
-            textRow("output.folder", { .control = nullptr, .value = &BuildLayer::output, .isFolder = true, .unset = tr("output.projectFolder") }),
-            textRow("output.runDir", { .control = nullptr, .value = &BuildLayer::runDir, .isFolder = true, .unset = tr("output.programFolder") }),
-        });
+        const auto folder = textRow("output.folder", { .value = &TargetSettings::output, .isFolder = true, .unset = tr("output.projectFolder") });
+        const auto runDir = textRow("output.runDir", { .value = &TargetSettings::runDir, .isFolder = true, .unset = tr("output.programFolder") });
+        alignLabels({ name, folder, runDir });
         text(tr("output.note"));
-        m_libraryOnly = listField("output.publicIncludes", { .control = nullptr, .value = &BuildLayer::publicIncludes, .isFolders = true });
-        std::ranges::copy(
-            listField("output.publicDefines", { .control = nullptr, .value = &BuildLayer::publicDefines }),
-            std::back_inserter(m_libraryOnly)
-        );
+        m_libraryOnly = {
+            listField("output.publicIncludes", { .value = &TargetSettings::publicIncludes, .isFolders = true }),
+            listField("output.publicDefines", { .value = &TargetSettings::publicDefines }),
+        };
     });
 }
 
-auto ProjectBuildPage::textRow(const wxString& key, TextField field) -> Unowned<wxStaticText> {
+template<std::invocable Func>
+auto ProjectBuildPage::row(const wxString& key, Func&& addField) -> Unowned<wxStaticText> {
     Unowned<wxStaticText> label;
     hbox({ .alignment = SmartBoxSizer::Alignment::Center, .margin = false }, [&] {
         label = text(tr(key), { .expand = false });
-        field.control = textField({ .proportion = 1, .expand = false });
-        field.control->SetName(key);
-        connect(label, field.control);
+        wxControl* field = std::invoke(std::forward<Func>(addField));
+        field->SetName(key);
+        connect(label, field);
+    });
+    return label;
+}
+
+auto ProjectBuildPage::textRow(const wxString& key, TextField field) -> Unowned<wxStaticText> {
+    const auto label = row(key, [&] {
+        const auto control = textField({ .proportion = 1, .expand = false });
+        control->Bind(wxEVT_TEXT, [this, index = m_texts.size()](wxCommandEvent&) { readText(m_texts[index]); });
         if (field.isFolder) {
-            button("...", { .expand = false })->Bind(wxEVT_BUTTON, [this, control = field.control](wxCommandEvent&) {
+            button("...", { .expand = false })->Bind(wxEVT_BUTTON, [this, control](wxCommandEvent&) {
                 if (const auto folder = askFolder(); !folder.empty()) {
                     control->SetValue(folder);
                 }
             });
         }
+        field.control = control;
+        return control;
     });
+    field.label = label;
     m_texts.push_back(std::move(field));
     return label;
 }
 
-auto ProjectBuildPage::listField(const wxString& key, ListField field) -> std::vector<wxWindow*> {
-    std::vector<wxWindow*> windows;
-    const auto label = text(tr(key));
-    windows.push_back(label);
-    hbox({ .proportion = 1, .margin = false }, [&] {
-        field.control = textField({ .proportion = 1 }, wxID_ANY, wxTE_MULTILINE);
-        field.control->SetName(key);
-        field.control->SetMinSize(FromDIP(wxSize(-1, kListHeight)));
+auto ProjectBuildPage::listField(const wxString& key, ListField field) -> wxSizer* {
+    wxSizer* all = nullptr;
+    vbox({ .proportion = 1, .margin = false }, [&] {
+        all = currentSizer();
+        const auto label = text(tr(key));
+        const auto inherited = text("-", {}, wxID_ANY, wxST_ELLIPSIZE_END | wxST_NO_AUTORESIZE);
+        inherited->SetMinSize(wxSize(1, -1)); // a long list must not make the dialog wider
+        inherited->SetForegroundColour(greyOf(wxSYS_COLOUR_BTNTEXT, wxSYS_COLOUR_BTNFACE));
+        inherited->SetName(key + ".inherited");
+        hbox({ .proportion = 1, .margin = false }, [&] {
+            const auto control = textField({ .proportion = 1 }, wxID_ANY, wxTE_MULTILINE);
+            control->SetName(key);
+            control->SetMinSize(FromDIP(wxSize(-1, kListHeight)));
 #ifdef __WXOSX__
-        field.control->OSXDisableAllSmartSubstitutions(); // the compiler needs straight quotes
+            control->OSXDisableAllSmartSubstitutions(); // the compiler needs straight quotes
 #endif
-        connect(label, field.control);
-        windows.push_back(field.control);
-        if (field.isFolders) {
-            const auto adder = button(tr("folders.add"), { .expand = false });
-            adder->Bind(wxEVT_BUTTON, [this, control = field.control](wxCommandEvent&) {
-                if (const auto folder = askFolder(); !folder.empty()) {
-                    auto folders = splitLines(control->GetValue());
-                    folders.push_back(folder);
-                    control->SetValue(joinLines(folders));
-                }
-            });
-            windows.push_back(adder);
-        }
+            control->Bind(wxEVT_TEXT, [this, index = m_lists.size()](wxCommandEvent&) { readList(m_lists[index]); });
+            connect(label, control);
+            if (field.isFolders) {
+                button(tr("folders.add"), { .expand = false })->Bind(wxEVT_BUTTON, [this, control](wxCommandEvent&) {
+                    if (const auto folder = askFolder(); !folder.empty()) {
+                        auto folders = splitLines(control->GetValue());
+                        folders.push_back(folder);
+                        control->SetValue(joinLines(folders));
+                    }
+                });
+            }
+            field.control = control;
+        });
+        field.label = label;
+        field.inherited = inherited;
     });
     m_lists.push_back(field);
-    return windows;
+    return all;
+}
+
+void ProjectBuildPage::alignLabels(const std::vector<wxStaticText*>& labels) {
+    for (auto* label : labels) {
+        setBold(label, true);
+    }
+    Panel::alignLabels(labels);
+    for (auto* label : labels) {
+        setBold(label, false);
+    }
 }
 
 auto ProjectBuildPage::askFolder() -> wxString {
@@ -233,12 +316,13 @@ auto ProjectBuildPage::askFolder() -> wxString {
 }
 
 void ProjectBuildPage::updateVisibility() {
-    const bool isPlatform = m_layer > 0 && m_layer <= kBuildPlatformNames.size();
-    const bool hasSubsystem = !isPlatform || &layerAt(m_layer) == &m_settings.platforms.at(std::to_underlying(BuildPlatform::Windows));
-    m_subsystemLabel->Show(hasSubsystem);
-    m_subsystem->Show(hasSubsystem);
-    for (auto* window : m_libraryOnly) {
-        window->Show(m_settings.type != BuildSettings::OutputType::Executable);
+    for (auto* sizer : m_libraryOnly) {
+        sizer->ShowItems(m_settings.type != BuildSettings::OutputType::Executable);
+    }
+    for (const auto& field : m_lists) {
+        if (field.control->IsShown()) {
+            field.inherited->Show(!isDefault() && !(m_settings.defaults.*field.value).empty());
+        }
     }
     for (auto* tab : m_tabs->GetChildren()) {
         tab->Layout();
@@ -246,121 +330,278 @@ void ProjectBuildPage::updateVisibility() {
 }
 
 // ---------------------------------------------------------------------------
-// Layers
+// Values
 // ---------------------------------------------------------------------------
 
-auto ProjectBuildPage::layerAt(std::size_t index) const -> BuildLayer& {
-    if (index == 0) {
-        return m_settings.all;
-    }
-    index--;
-    if (index < m_settings.platforms.size()) {
-        return m_settings.platforms.at(index);
-    }
-    return m_settings.profiles.at(index - m_settings.platforms.size());
+auto ProjectBuildPage::selected() const -> TargetSettings& {
+    return isDefault() ? m_settings.defaults : m_settings.targets[m_selected - 1].settings;
 }
 
-void ProjectBuildPage::loadLayer() {
-    const auto& layer = layerAt(m_layer);
-    const auto& all = m_settings.all;
-    const bool isAll = m_layer == 0;
-    m_note->SetLabel(tr(isAll ? "layers.allNote" : "layers.otherNote"));
+auto ProjectBuildPage::selectedId() const -> BuildTarget::Id {
+    return isDefault() ? BuildTarget::Id {} : m_settings.targets[m_selected - 1].id;
+}
 
-    m_flags = splitFlags(layer.flags);
-    const auto flagsOfAll = splitFlags(all.flags);
-    for (std::size_t index = 0; index < kKnownFlags.size(); index++) {
-        const auto& flag = kKnownFlags.at(index);
-        auto label = tr(wxString("flags.") + flag.key) + " [" + flag.flag + "]";
-        if (!isAll && flagsOfAll.ticked.at(index)) {
-            label += ", " + tr("compiler.onInAll");
-        }
-        m_flagBoxes.at(index)->SetLabel(label);
-    }
-    showFlags();
+void ProjectBuildPage::mark(wxStaticText* label, const bool hasOwn) const {
+    setBold(label, hasOwn && !isDefault());
+}
 
+void ProjectBuildPage::select(const std::size_t index) {
+    const wxWindowUpdateLocker locker(this);
+    m_selected = index;
+    m_targets->SetSelection(static_cast<int>(index));
+    m_removeButton->Enable(!isDefault());
+    m_upButton->Enable(index > 1);
+    m_downButton->Enable(!isDefault() && index < m_settings.targets.size());
+
+    m_name->ChangeValue(isDefault() ? tr("targets.default") : m_settings.targets[index - 1].name);
+    m_name->Enable(!isDefault());
+    m_note->SetLabel(tr(isDefault() ? "targets.defaultNote" : "targets.note"));
+
+    const auto& own = selected();
+    const auto& defaults = m_settings.defaults;
     for (const auto& field : m_texts) {
-        if (field.unset) {
-            field.control->SetHint(isAll || (all.*field.value).empty() ? *field.unset : all.*field.value);
-        }
-        field.control->ChangeValue(layer.*field.value);
+        field.control->SetHint(isDefault() || (defaults.*field.value).empty() ? field.unset : defaults.*field.value);
+        field.control->ChangeValue(own.*field.value);
+        mark(field.label, !(own.*field.value).empty());
     }
     for (const auto& field : m_lists) {
-        field.control->ChangeValue(joinLines(layer.*field.value));
+        field.control->ChangeValue(joinLines(own.*field.value));
+        mark(field.label, !(own.*field.value).empty());
+        showInherited(field);
     }
-
-    // The first entry leaves it unset.
-    wxArrayString subsystems;
-    subsystems.Add(tr("linker.console"));
-    subsystems.Add(tr("linker.gui"));
-    subsystems.Insert(
-        isAll           ? tr("linker.asConfiguration")
-        : all.subsystem ? wxString::Format(tr("linker.asAllWith"), subsystems[std::to_underlying(*all.subsystem)])
-                        : tr("linker.asAll"),
-        0
-    );
-    m_subsystem->Set(subsystems);
-    m_subsystem->SetSelection(layer.subsystem ? std::to_underlying(*layer.subsystem) + 1 : 0);
+    showConfigurations();
+    showFlags();
+    showSubsystems();
     updateVisibility();
 }
 
-void ProjectBuildPage::storeLayer() {
-    auto& layer = layerAt(m_layer);
-    readOtherFlags();
-    layer.flags = joinFlags(layer.flags, m_flags);
-    for (const auto& field : m_texts) {
-        if (const auto value = field.control->GetValue(); value != layer.*field.value) {
-            layer.*field.value = field.isFolder ? cleanFolder(value) : value.Strip(wxString::both);
-        }
+void ProjectBuildPage::readText(const TextField& field) const {
+    const auto clean = field.isFolder ? cleanFolder : trimmed;
+    auto value = clean(field.control->GetValue());
+    if (!isDefault() && value == clean(m_settings.defaults.*field.value)) {
+        value.clear();
     }
-    for (const auto& field : m_lists) {
-        if (const auto value = field.control->GetValue(); value != joinLines(layer.*field.value)) {
-            layer.*field.value = splitLines(value);
-            if (field.isFolders) {
-                std::ranges::transform(layer.*field.value, (layer.*field.value).begin(), cleanFolder);
-            }
-        }
-    }
-    const auto subsystem = m_subsystem->GetSelection();
-    layer.subsystem = subsystem > 0 ? std::optional { static_cast<BuildLayer::Subsystem>(subsystem - 1) } : std::nullopt;
+    mark(field.label, !value.empty());
+    selected().*field.value = std::move(value);
 }
 
-void ProjectBuildPage::showFlags() {
-    for (std::size_t index = 0; index < kKnownFlags.size(); index++) {
-        m_flagBoxes.at(index)->SetValue(m_flags.ticked.at(index));
+void ProjectBuildPage::readList(const ListField& field) const {
+    auto items = splitLines(field.control->GetValue());
+    if (field.isFolders) {
+        std::ranges::transform(items, items.begin(), cleanFolder);
     }
-    m_otherFlags->ChangeValue(m_flags.others);
+    mark(field.label, !items.empty());
+    selected().*field.value = std::move(items);
+    showInherited(field); // a define may replace one of them
+}
+
+void ProjectBuildPage::showInherited(const ListField& field) const {
+    auto items = m_settings.defaults.*field.value;
+    if (field.value == &TargetSettings::defines || field.value == &TargetSettings::publicDefines) {
+        items = inheritedDefines(items, selected().*field.value);
+    }
+    wxString text;
+    for (const auto& item : items) {
+        text += (text.empty() ? "" : ", ") + item;
+    }
+    field.inherited->SetLabelText(wxString::Format(tr("targets.fromDefault"), text.empty() ? wxString("-") : text));
+    field.inherited->SetToolTip(joinLines(items));
 }
 
 void ProjectBuildPage::readOtherFlags() {
-    if (const auto text = m_otherFlags->GetValue(); text != m_flags.others) {
-        m_flags.setOthers(text);
+    auto& own = selected();
+    if (const auto text = m_otherFlags->GetValue(); text != splitFlags(own.flags).others) {
+        changeOtherFlags(isDefault() ? wxString {} : m_settings.defaults.flags, own.flags, own.flagsOff, text);
         showFlags();
     }
 }
 
-void ProjectBuildPage::goTo(const std::size_t layer, const Tab tab) {
-    selectTab();
-    m_layer = layer;
-    m_layers->SetSelection(static_cast<int>(layer));
-    m_tabs->SetSelection(std::to_underlying(tab));
-    loadLayer();
+void ProjectBuildPage::showFlags() {
+    const auto& own = selected();
+    const auto inherited = isDefault() ? wxString {} : m_settings.defaults.flags;
+    const auto used = splitFlags(combineFlags(inherited, own.flags, own.flagsOff));
+    const auto defaults = splitFlags(m_settings.defaults.flags);
+    const auto ownOn = splitFlags(own.flags);
+    const auto ownOff = splitFlags(own.flagsOff);
+    const auto black = wxSystemSettings::GetColour(wxSYS_COLOUR_LISTBOXTEXT);
+    const auto grey = greyOf(wxSYS_COLOUR_LISTBOXTEXT, wxSYS_COLOUR_LISTBOX);
+    for (std::size_t index = 0; index < kKnownFlags.size(); index++) {
+        auto* box = m_flagBoxes.at(index);
+        const bool isOn = used.ticked.at(index);
+        // Also when Default has the same since: the target keeps its own when that changes again.
+        const bool isChanged = !isDefault() && (isOn != defaults.ticked.at(index) || ownOn.ticked.at(index) || ownOff.ticked.at(index));
+        box->SetValue(isOn);
+        setBold(box, isChanged);
+        if (const auto& colour = isDefault() || isChanged ? black : grey; box->GetForegroundColour() != colour) {
+            box->SetForegroundColour(colour);
+            box->Refresh();
+        }
+    }
+    m_otherFlags->SetHint(splitFlags(combineFlags(inherited, {}, own.flagsOff)).others);
+    const auto others = splitFlags(own.flags).others;
+    m_otherFlags->ChangeValue(others);
+    mark(m_otherFlagsLabel, !others.empty());
+}
+
+void ProjectBuildPage::showConfigurations() {
+    const auto& catalog = getContext().getCompilerManager().catalog();
+    // One that isn't there any more is replaced by the active one, as in a build.
+    const auto resolve = [&](const wxString& slug) {
+        const auto* found = catalog.find(slug);
+        return found != nullptr ? found : &catalog.resolveByPinnedSlug(std::nullopt);
+    };
+    const auto own = m_options.getConfiguration(selectedId());
+    const auto ofDefault = m_options.getConfiguration({});
+    const auto* inherited = resolve(isDefault() ? wxString {} : ofDefault);
+    const auto* inheritedText = isDefault() ? "compiler.configurationActive" : ofDefault.empty() ? "targets.asDefaultActive" : "targets.asDefault";
+
+    m_configurations = { wxString {} };
+    m_configuration->Clear();
+    m_configuration->Append(wxString::Format(tr(inheritedText), inherited->displayName));
+    if (!own.empty() && catalog.find(own) == nullptr) {
+        m_configurations.push_back(own);
+        m_configuration->Append(wxString::Format(tr("compiler.configurationMissing"), resolve(own)->displayName));
+    }
+    for (const auto* config : catalog.menuConfigs(own)) {
+        if (config->slug == own || config->slug != inherited->slug) { // the first entry has that
+            m_configurations.push_back(config->slug);
+            m_configuration->Append(config->displayName);
+        }
+    }
+    m_configuration->SetSelection(static_cast<int>(std::ranges::find(m_configurations, own) - m_configurations.begin()));
+    mark(m_configurationLabel, !own.empty());
+}
+
+void ProjectBuildPage::showSubsystems() {
+    using Subsystem = TargetSettings::Subsystem;
+    const auto nameOf = [&](const Subsystem subsystem) { return tr(subsystem == Subsystem::Gui ? "linker.gui" : "linker.console"); };
+    const auto& own = selected().subsystem;
+    const auto inherited = isDefault() ? std::nullopt : m_settings.defaults.subsystem;
+
+    m_subsystems = { std::nullopt };
+    m_subsystem->Clear();
+    m_subsystem->Append(
+        isDefault() ? tr("linker.asConfiguration")
+                    : wxString::Format(tr("targets.asDefault"), inherited ? nameOf(*inherited) : tr("linker.ofConfiguration"))
+    );
+    for (const auto subsystem : { Subsystem::Console, Subsystem::Gui }) {
+        if (subsystem == own || subsystem != inherited) { // the first entry has that
+            m_subsystems.emplace_back(subsystem);
+            m_subsystem->Append(nameOf(subsystem));
+        }
+    }
+    m_subsystem->SetSelection(static_cast<int>(std::ranges::find(m_subsystems, own) - m_subsystems.begin()));
+    mark(m_subsystemLabel, own.has_value());
+}
+
+// ---------------------------------------------------------------------------
+// Targets
+// ---------------------------------------------------------------------------
+
+void ProjectBuildPage::insertTarget(BuildTarget target) {
+    m_targets->Append(target.name);
+    m_settings.targets.push_back(std::move(target));
+    select(m_settings.targets.size());
+}
+
+void ProjectBuildPage::addTarget() {
+    wxTextEntryDialog dlg(this, tr("targets.namePrompt"), tr("targets.add"));
+    while (dlg.ShowModal() == wxID_OK) {
+        const auto name = trimmed(dlg.GetValue());
+        if (const auto problem = findNameProblem(name, {}); !problem.empty()) {
+            wxMessageBox(problem, tr("targets.add"), wxICON_WARNING | wxOK, this);
+            continue;
+        }
+        insertTarget({ .id = m_settings.makeTargetId(), .name = name });
+        return;
+    }
+}
+
+void ProjectBuildPage::copyTarget() {
+    // A copy of Default has nothing of its own, and so is the same as that.
+    BuildTarget copy { .id = m_settings.makeTargetId(), .name = m_targets->GetStringSelection() };
+    if (!isDefault()) {
+        copy = m_settings.targets[m_selected - 1];
+        copy.id = m_settings.makeTargetId();
+        m_options.setConfiguration(copy.id, m_options.getConfiguration(selectedId()));
+    }
+    do {
+        copy.name = trimmed(copy.name + " " + tr("targets.copySuffix"));
+    } while (isNameTaken(copy.name, {}));
+    insertTarget(std::move(copy));
+}
+
+void ProjectBuildPage::removeTarget() {
+    const auto target = m_settings.targets.begin() + static_cast<std::ptrdiff_t>(m_selected) - 1;
+    const auto question = wxString::Format(tr("targets.removeConfirm"), target->name);
+    if (wxMessageBox(question, tr("targets.remove"), wxICON_QUESTION | wxYES_NO, this) != wxYES) {
+        return;
+    }
+    m_options.setConfiguration(target->id, {});
+    if (m_options.target == target->id) {
+        m_options.target = {};
+    }
+    m_settings.targets.erase(target);
+    m_targets->Delete(static_cast<unsigned>(m_selected));
+    select(0);
+}
+
+void ProjectBuildPage::moveTarget(const int by) {
+    const auto other = static_cast<std::size_t>(static_cast<int>(m_selected) + by);
+    std::swap(m_settings.targets[m_selected - 1], m_settings.targets[other - 1]);
+    for (const auto index : { m_selected, other }) {
+        m_targets->SetString(static_cast<unsigned>(index), m_settings.targets[index - 1].name);
+    }
+    select(other);
+}
+
+void ProjectBuildPage::renameTarget() {
+    auto& target = m_settings.targets[m_selected - 1];
+    target.name = trimmed(m_name->GetValue());
+    m_targets->SetString(static_cast<unsigned>(m_selected), target.name);
+}
+
+auto ProjectBuildPage::isNameTaken(const wxString& name, const BuildTarget::Id id) const -> bool {
+    return name.IsSameAs(kDefaultTargetName, false) || std::ranges::any_of(m_settings.targets, [&](const BuildTarget& other) {
+        return other.id != id && other.name.IsSameAs(name, false);
+    });
+}
+
+auto ProjectBuildPage::findNameProblem(const wxString& name, const BuildTarget::Id id) const -> wxString {
+    if (name.empty()) {
+        return tr("targets.nameRequired");
+    }
+    if (!isValidFileName(name)) {
+        return wxString::Format(tr("targets.nameInvalid"), name);
+    }
+    return isNameTaken(name, id) ? wxString::Format(tr("targets.nameTaken"), name) : wxString {};
 }
 
 auto ProjectBuildPage::validate() -> bool {
-    storeLayer();
-    const auto reject = [&](const std::size_t layer, const Tab tab, wxTextCtrl* field, const wxString& message) {
-        goTo(layer, tab);
+    readOtherFlags();
+    const auto reject = [&](const std::size_t index, const std::optional<Tab> tab, wxTextCtrl* field, const wxString& message) {
+        selectTab();
+        if (tab) {
+            m_tabs->SetSelection(std::to_underlying(*tab));
+        }
+        select(index);
         field->SetFocus();
         wxMessageBox(message, tr("title"), wxICON_WARNING | wxOK, this);
         return false;
     };
-    for (std::size_t index = 0; index < m_layers->GetCount(); index++) {
-        const auto& layer = layerAt(index);
-        if (const auto problem = describeRefusedFlag(layer.flags, getContext().getConfigManager().locale()); !problem.empty()) {
+    for (std::size_t index = 0; index <= m_settings.targets.size(); index++) {
+        if (index > 0) {
+            const auto& target = m_settings.targets[index - 1];
+            if (const auto problem = findNameProblem(target.name, target.id); !problem.empty()) {
+                return reject(index, std::nullopt, m_name, problem);
+            }
+        }
+        const auto& settings = index > 0 ? m_settings.targets[index - 1].settings : m_settings.defaults;
+        if (const auto problem = describeRefusedFlag(settings.flags, getContext().getConfigManager().locale()); !problem.empty()) {
             return reject(index, Tab::Compiler, m_otherFlags, problem);
         }
-        if (!isValidOutputName(layer.name)) {
-            return reject(index, Tab::Output, m_outputName, wxString::Format(tr("output.invalidName"), layer.name));
+        if (!isValidOutputName(settings.name)) {
+            return reject(index, Tab::Output, m_outputName, wxString::Format(tr("output.invalidName"), settings.name));
         }
     }
     return true;

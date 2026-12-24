@@ -6,16 +6,14 @@
 //
 #include "ProjectGeneralPage.hpp"
 #include "app/Context.hpp"
-#include "compiler/CompilerConfigCatalog.hpp"
-#include "compiler/CompilerManager.hpp"
 using namespace fbide;
 
-ProjectGeneralPage::ProjectGeneralPage(Context& ctx, wxWindow* parent, Project& project, BuildSettings& settings)
+ProjectGeneralPage::ProjectGeneralPage(Context& ctx, wxWindow* parent, Project& project, BuildSettings& settings, ProjectOptions& options)
 : Panel(ctx, wxID_ANY, parent)
 , m_project(project)
 , m_settings(settings)
-, m_name(project.getName())
-, m_parameters(project.getOptions().parameters) {}
+, m_options(options)
+, m_name(project.getName()) {}
 
 void ProjectGeneralPage::create() {
     const auto tr = [&](const wxString& key) { return getContext().tr("project.settings." + key); };
@@ -57,35 +55,7 @@ void ProjectGeneralPage::create() {
         oneCall->SetToolTip(tr("oneCallNote"));
     });
     vbox(tr("computer"), { .margin = false }, [&] {
-        labels.push_back(row("configuration", [&] {
-            const auto& catalog = getContext().getCompilerManager().catalog();
-            const auto used = m_project.getCompilerConfig(nullptr).slug;
-            wxArrayString names;
-            for (const auto* config : m_project.getMenuConfigurations(used)) {
-                if (config->slug == used) {
-                    m_usedConfiguration = static_cast<int>(names.size());
-                }
-                m_configurations.push_back(config->slug);
-                names.Add(
-                    config->slug != catalog.activeSlug()
-                        ? config->displayName
-                        : wxString::Format("%s (%s)", config->displayName, getContext().tr("dialogs.settings.compiler.active"))
-                );
-            }
-            m_configuration = choice(names, fill);
-            m_configuration->SetSelection(m_usedConfiguration);
-            return m_configuration;
-        }));
-        labels.push_back(row("profile", [&] {
-            wxArrayString names;
-            for (const auto* profile : kBuildProfileNames) {
-                names.Add(getContext().tr(wxString("project.profile.") + profile));
-            }
-            m_profile = choice(names, fill);
-            m_profile->SetSelection(std::to_underlying(m_project.getOptions().profile));
-            return m_profile;
-        }));
-        labels.push_back(row("parameters", [&] { return textField(m_parameters, fill); }));
+        labels.push_back(row("parameters", [&] { return textField(m_options.parameters, fill); }));
     });
     alignLabels(labels);
     updateMainFile();
@@ -137,16 +107,4 @@ auto ProjectGeneralPage::validate() -> bool {
 void ProjectGeneralPage::apply() {
     m_project.setName(m_name);
     m_project.setMainFile(m_mainFiles[static_cast<std::size_t>(m_mainFile->GetSelection())]);
-
-    auto& compiler = getContext().getCompilerManager();
-    auto options = m_project.getOptions();
-    if (const auto selected = m_configuration->GetSelection(); selected != m_usedConfiguration) {
-        options.configuration = compiler.catalog().normalizeForStorage(m_configurations[static_cast<std::size_t>(selected)]).value_or("");
-    }
-    options.profile = static_cast<BuildProfile>(m_profile->GetSelection());
-    options.parameters = m_parameters;
-    if (options != m_project.getOptions()) {
-        m_project.setOptions(std::move(options));
-        compiler.refreshConfigurationCombo();
-    }
 }

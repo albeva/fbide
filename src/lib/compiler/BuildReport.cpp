@@ -77,9 +77,9 @@ void BuildReport::addMessages(std::vector<FbcMessage> messages, const bool mayJu
 
 void BuildReport::addSystemInfo(const ResolvedCompilerConfig& config) const {
     wxString info = m_ctx.tr("dialogs.log.fbidePrefix") + wxString(cmake::project.version);
-    if (const auto* target = m_ctx.getCompilerManager().findTarget(config); target != nullptr && !target->version.empty()) {
+    if (const auto* system = m_ctx.getCompilerManager().findSystem(config); system != nullptr && !system->version.empty()) {
         info << "\n"
-             << m_ctx.tr("dialogs.log.fbcPrefix") + target->version;
+             << m_ctx.tr("dialogs.log.fbcPrefix") + system->version;
     }
     info << "\n"
          << m_ctx.tr("dialogs.log.osPrefix") + wxGetOsDescription();
