@@ -77,12 +77,15 @@ auto fbide::makeOutputArguments(const Project& project, const FbcSystem& system)
     return arguments;
 }
 
-auto fbide::copyUsedLibraries(const Project& project, const FbcSystem& system) -> std::filesystem::path {
+auto fbide::prepareOutputFolder(const std::filesystem::path& folder, const std::vector<std::filesystem::path>& libraries) -> std::filesystem::path {
     namespace fs = std::filesystem;
-    const auto folder = project.getOutputPath(system).parent_path();
-    for (const auto& library : project.getUsedLibraries(system).dynamic) {
+    std::error_code ec;
+    fs::create_directories(folder, ec);
+    if (ec) {
+        return folder;
+    }
+    for (const auto& library : libraries) {
         const auto copy = folder / library.filename();
-        std::error_code ec;
         if (samePath(copy, library)) {
             continue;
         }
@@ -168,10 +171,6 @@ auto fbide::findNameClash(const std::vector<const Project::Node*>& modules, cons
 // Construction
 // ---------------------------------------------------------------------------
 
-auto BuildTask::compilerLog() const -> CompilerLog& {
-    return m_ctx.getUIManager().getCompilerLog();
-}
-
 BuildTask::BuildTask(Context& ctx, ProjectBase& project, Document* source)
 : m_ctx(ctx)
 , m_project(&project)
@@ -237,7 +236,7 @@ void BuildTask::finishBuild() {
     // build (e.g. #cmdline "-dll") produces no exe at the expected path. Alert
     // instead of trying to run a file that was never created.
     if (!wxFileExists(m_compiledFile)) {
-        compilerLog().add(CompilerLogSection::RunResult, m_ctx.tr("messages.noExecutable"));
+        m_ctx.getUIManager().getCompilerLog().add(m_ctx.tr("messages.noExecutable"), CompilerLog::Style::Error);
         clearStatus();
         cleanupTempFiles();
         wxMessageBox(m_ctx.tr("messages.noExecutable"), m_ctx.tr("common.message"), wxICON_EXCLAMATION);
@@ -264,7 +263,10 @@ void BuildTask::run(const wxString& executablePath, const wxString& directory, c
     }
 
     const auto cmdStr = buildRunCommand(executablePath);
-    compilerLog().add(CompilerLogSection::RunCommand, cmdStr);
+    auto& log = m_ctx.getUIManager().getCompilerLog();
+    log.add(m_ctx.tr("commands.run.name") + ": " + wxFileName(executablePath).GetFullName(), CompilerLog::Style::Title);
+    log.add(cmdStr, CompilerLog::Style::Detail);
+    m_started = std::chrono::steady_clock::now();
 
     m_running = true;
     m_ctx.getUIManager().setCompilerState(UIState::Running);
@@ -285,7 +287,7 @@ void BuildTask::run(const wxString& executablePath, const wxString& directory, c
 
 void BuildTask::startCompiler(const CompileJob& job) {
     m_job = job;
-    m_report->start();
+    m_report->start(job.file);
 
     // Build command. The resolved config is captured at task construction
     // so a mid-build catalog change (e.g. user editing settings) cannot
@@ -294,7 +296,7 @@ void BuildTask::startCompiler(const CompileJob& job) {
     // ensureCompilable before this task is created.
     const auto cmdStr = job.command.build(m_config, m_ctx.getConfigManager());
 
-    compilerLog().add(CompilerLogSection::CompilerCommand, cmdStr);
+    m_report->logDetail(cmdStr);
 
     m_running = true;
     m_compiling = true;
@@ -310,32 +312,22 @@ void BuildTask::startCompiler(const CompileJob& job) {
 }
 
 void BuildTask::onCompileFinished(const ProcessResult& result) {
-    // Capture the compiler output verbatim and route it to the console.
-    if (!result.output.empty()) {
-        wxString outputText;
-        for (const auto& line : result.output) {
-            if (line.empty()) {
-                continue;
-            }
-            if (!outputText.empty()) {
-                outputText << "\n";
-            }
-            outputText << line;
-        }
-        compilerLog().add(CompilerLogSection::CompilerOutput, outputText);
-        m_report->addMessages(readMessages(result.output, toFsPath(m_job.directory)), getProject() != nullptr);
-    }
+    const auto directory = toFsPath(m_job.directory);
+    m_ctx.getUIManager().getCompilerLog().addOutput(result.output, directory);
+    m_report->addMessages(readMessages(result.output, directory), getProject() != nullptr);
 
-    if (!result || (m_stopped && !m_job.commands.after.empty())) {
-        onFailed(describeOutcome(m_stopped ? "project.build.stopped" : "project.build.failed"));
+    if (m_stopped && (!result || !m_job.commands.after.empty())) {
+        onFailed(m_report->summary(m_ctx.tr("project.build.stopped")), CompilerLog::Style::Warning);
+        return;
+    }
+    if (!result) {
+        onFailed(m_report->summary(m_ctx.tr(m_document == nullptr ? "project.build.failed" : "panels.log.failureMessage")));
         return;
     }
 
     if (m_job.output.empty()) {
         endBuild();
-        compilerLog().add(CompilerLogSection::CompileResult, m_ctx.tr("dialogs.log.successMessage"));
-        m_report->addSystemInfo(m_config);
-        showStatus(describeOutcome("project.build.checked"));
+        showOutcome(m_report->summary(m_ctx.tr("project.build.checked")), CompilerLog::Style::Success);
         return;
     }
 
@@ -362,11 +354,9 @@ void BuildTask::endBuild() {
     m_compiling = false;
 }
 
-void BuildTask::onFailed(const wxString& outcome) {
+void BuildTask::onFailed(const wxString& outcome, const CompilerLog::Style style) {
     endBuild();
-    compilerLog().add(CompilerLogSection::CompileResult, m_ctx.tr("dialogs.log.failureMessage"));
-    m_report->addSystemInfo(m_config);
-    showStatus(outcome);
+    showOutcome(outcome, style);
     cleanupTempFiles();
     if (m_onEnd) {
         m_onEnd(false);
@@ -374,14 +364,13 @@ void BuildTask::onFailed(const wxString& outcome) {
 }
 
 void BuildTask::onBuilt() {
-    auto outcome = m_ctx.tr("dialogs.log.successMessage");
     const bool isMade = m_job.buildFolder.empty() || recordOutput(m_job);
     if (!isMade && !m_isLast) { // the next project needs it
         auto text = m_ctx.tr("project.build.noResult");
         text.Replace("{file}", m_job.output);
         text.Replace("{code}", "0");
         m_report->addMessages({ { .severity = FbcSeverity::Error, .text = text } });
-        onFailed(describeOutcome("project.build.failed"));
+        onFailed(m_report->summary(m_ctx.tr("project.build.failed")));
         return;
     }
     m_report->addOutput();
@@ -391,17 +380,14 @@ void BuildTask::onBuilt() {
         m_onEnd(true);
         return;
     }
-    if (isMade) {
-        auto generatedLine = m_ctx.tr("dialogs.log.generatedExecutable");
-        generatedLine.Replace("{path}", m_compiledFile);
-        outcome += "\n" + generatedLine;
-    } else {
+    if (!isMade) {
         m_compiledFile.clear(); // what has its name is not from this build
     }
     endBuild();
-    compilerLog().add(CompilerLogSection::CompileResult, outcome);
-    m_report->addSystemInfo(m_config);
-    showStatus(describeOutcome("project.build.done"));
+    showOutcome(
+        m_report->summary(m_ctx.tr(m_document == nullptr ? "project.build.done" : "panels.log.successMessage")),
+        CompilerLog::Style::Success, toFsPath(m_compiledFile)
+    );
     if (m_onEnd) {
         m_onEnd(true);
     }
@@ -412,12 +398,13 @@ void BuildTask::onRunFinished(const ProcessResult& result) {
     // The program has exited — clear the "Running..." status.
     clearStatus();
 
+    auto& log = m_ctx.getUIManager().getCompilerLog();
     if (!result.launched) {
-        compilerLog().add(CompilerLogSection::RunResult, m_ctx.tr("dialogs.log.executionFailed"));
+        log.add(m_ctx.tr("panels.log.executionFailed"), CompilerLog::Style::Error);
     } else {
-        auto exitLine = m_ctx.tr("dialogs.log.exitCodeLine");
+        auto exitLine = m_ctx.tr("panels.log.exitCodeLine");
         exitLine.Replace("{code}", wxString::Format("%d", result.exitCode));
-        compilerLog().add(CompilerLogSection::RunResult, exitLine);
+        log.add(exitLine + " (" + describeTime(m_started) + ")");
     }
 
     if (!result.launched) {
@@ -494,13 +481,9 @@ void BuildTask::kill() {
     }
 }
 
-auto BuildTask::describeOutcome(const wxString& path) const -> wxString {
-    const bool isProject = m_document == nullptr;
-    return isProject ? m_report->summary(m_ctx.tr(path)) : wxString {};
-}
-
-void BuildTask::showStatus(const wxString& text) const {
-    m_ctx.getUIManager().getMainFrame()->SetStatusText(text);
+void BuildTask::showOutcome(const wxString& outcome, const CompilerLog::Style style, const std::filesystem::path& output) const {
+    m_report->logEnd(outcome, style, m_config, output);
+    m_ctx.getUIManager().getMainFrame()->SetStatusText(m_document == nullptr ? outcome : wxString {});
 }
 
 void BuildTask::clearStatus() const {

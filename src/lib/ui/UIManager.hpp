@@ -44,11 +44,11 @@ private:
 /**
  * Builds and owns the main application chrome: frame, menus, toolbar,
  * status bar, AUI dock, document notebook, sidebar notebook, and the
- * output console. Does not implement any command logic — handlers
+ * output pane. Does not implement any command logic — handlers
  * live on `CommandManager`.
  *
  * **Owns:** every wx control attached to the main frame plus the
- * `ArtiProvider` and the `CompilerLog` dialog.
+ * `ArtiProvider`.
  * **Owned by:** `Context`.
  * **Threading:** UI thread only.
  * **State model:** carries two `UIState` slots — `m_documentState`
@@ -65,7 +65,7 @@ public:
 
     /// Construct without building any UI; `createMainFrame` does that later.
     explicit UIManager(Context& ctx);
-    /// Destroy any lazily created chrome (compiler log dialog, etc.).
+    /// Detach the AUI manager from the frame.
     ~UIManager() override;
 
     /// Access the application context — for widgets that already hold a
@@ -107,15 +107,17 @@ public:
     /// Force editors to update settings.
     void updateSettings();
 
-    /// Toggle the output console pane's visibility.
-    void showConsole(bool show);
+    /// Show the messages of the compiler. Leaves the other tab in front when the user has it open.
+    void showConsole();
 
-    /// Apply the current `commands.configurationInStatusBar` preference:
-    /// adjust the status-bar field count and add or remove the toolbar
-    /// combobox (rebuilding the toolbar when a runtime toggle leaves it
-    /// out of step). Called once at startup, again from
+    /// Show the log of the compiler.
+    void showCompilerLog();
+
+    /// Bring status bar and toolbar in line with the `commands.configurationInStatusBar`
+    /// preference and the open project: adjust the status-bar field count, and rebuild
+    /// the toolbar when it should have other controls. Called once at startup, again from
     /// `updateSettings` so changes take effect without a restart, and when a
-    /// project was opened or closed.
+    /// project was opened, closed or changed.
     void refreshConfigurationDisplay();
 
     /// Access the status-bar handler — used by `Editor` to push line
@@ -132,7 +134,7 @@ public:
     /// Const overload of `getArtProvider`.
     [[nodiscard]] auto getArtProvider() const -> const ArtiProvider& { return *m_artProvider; }
 
-    /// Get the compiler log dialog, creating it lazily if needed.
+    /// Get the log of the compiler.
     [[nodiscard]] auto getCompilerLog() -> CompilerLog&;
 
     /// Freeze main window, returning object which will thaw when it goes out of scope
@@ -159,11 +161,18 @@ private:
     void configureMenuBar();
     /// Recursively populate a single menu by id from layout.
     void configureMenuItems(wxMenu* menu, const wxString& id, bool addSeparators);
-    /// Whether the toolbar should have the configuration combobox.
-    [[nodiscard]] auto wantsConfigurationCombo() const -> bool;
+    /// What decides which of the entries in `layout.ini` the toolbar has.
+    struct ToolbarContent final {
+        bool configurations = false; ///< Has the dropdown with compiler configurations or targets.
+        bool projects = false;       ///< Has the one with projects.
+        bool isProject = false;      ///< Has the commands that need a project, and not those for one file.
+
+        auto operator==(const ToolbarContent&) const -> bool = default;
+    };
+    /// What the toolbar should have now.
+    [[nodiscard]] auto getToolbarContent() const -> ToolbarContent;
     /// Build the toolbar from `layout.ini`. Re-entrant: a second call
-    /// rebuilds in place (used when the configuration combobox has to be
-    /// added or removed after a preference toggle).
+    /// rebuilds in place.
     void configureToolBar();
     /// Append the external-links submenu under Help.
     void generateExternalLinks(wxMenu* menu);
@@ -171,8 +180,10 @@ private:
     /// Create the multi-field status bar by delegating to
     /// `StatusBarHandler`.
     void createStatusBar();
-    /// Create AUI panes, document notebook, sidebar notebook, output console.
+    /// Create AUI panes, document notebook, sidebar notebook, output pane.
     void createLayout();
+    /// Show the output pane.
+    void showOutput();
     /// Sync the output-console pane's visibility with the `viewResult` command.
     void syncConsoleState(bool visible) const;
     /// Re-read system colours into every wxAUI art provider (dock,
@@ -198,10 +209,12 @@ private:
     wxAuiManager m_aui;                           ///< AUI dock manager for the frame.
     StatusBarHandler m_statusBar;                 ///< Status-bar field layout, content, and click routing.
     std::unique_ptr<ArtiProvider> m_artProvider;  ///< Icon/bitmap dispatch for menus + toolbar.
-    Unowned<CompilerLog> m_compilerLog;           ///< Compiler-log dialog (wx-parented, hidden until shown).
-    Unowned<OutputConsole> m_console;             ///< Build/run output pane.
+    Unowned<wxAuiNotebook> m_output;              ///< Output pane, with the next two as its tabs.
+    Unowned<OutputConsole> m_console;             ///< Messages of the compiler.
+    Unowned<CompilerLog> m_compilerLog;           ///< What was run for a build.
     Unowned<wxFrame> m_frame;                     ///< Top-level frame.
     Unowned<wxAuiToolBar> m_auiToolbar;           ///< AUI-managed toolbar pane.
+    ToolbarContent m_toolbarContent;              ///< What it was built with.
     Unowned<wxAuiNotebook> m_sideBar;             ///< Sidebar (Browser/Subs) notebook.
     std::vector<wxMenuItem*> m_externalLinkItems; ///< Live menu items in the dynamic external-links submenu.
 

@@ -112,6 +112,7 @@ target_sources(fbide_lib
     ui/utilities/FileDropTarget.cpp
     ui/utilities/SystemShell.cpp
     update/UpdateManager.cpp
+    utils/BackgroundWorker.cpp
     utils/ConsoleOutput.cpp
     utils/Identifier.cpp
     utils/PlatformTrash.cpp
@@ -249,6 +250,7 @@ target_sources(fbide_lib
     ui/utilities/FileDropTarget.hpp
     ui/utilities/SystemShell.hpp
     update/UpdateManager.hpp
+    utils/BackgroundWorker.hpp
     utils/ConsoleOutput.hpp
     workspace/BuildFlags.hpp
     workspace/BuildSettings.hpp

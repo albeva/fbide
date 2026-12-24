@@ -17,6 +17,7 @@ add_executable(tests
     unit/main.cpp
     unit/AppearanceTests.cpp
     unit/AutoIndentTests.cpp
+    unit/BackgroundWorkerTests.cpp
     unit/BasicTests.cpp
     unit/BuildCommandsTests.cpp
     unit/BuildFlagsTests.cpp

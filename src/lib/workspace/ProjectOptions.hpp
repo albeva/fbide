@@ -16,8 +16,12 @@ namespace fbide {
  * be restored by just opening some tabs again.
  */
 struct ProjectOptions final {
-    BuildTarget::Id target {}; ///< What to build. Invalid for *Default*, as is one that the project doesn't have.
-    wxString parameters {};    ///< Command line parameters for the program.
+    /// The file in the state folder of the project.
+    static constexpr auto kFileName = "options.ini";
+
+    BuildDependency::Id project {}; ///< Which of the projects that this one uses to build instead of it. Invalid for none.
+    BuildTarget::Id target {};      ///< What to build. Invalid for *Default*, as is one that the project doesn't have.
+    wxString parameters {};         ///< Command line parameters for the program.
     /// Slugs of the compiler configurations by target; that of *Default* has the invalid id.
     std::map<BuildTarget::Id, wxString> configurations {};
 
@@ -38,7 +42,8 @@ struct ProjectOptions final {
 
 /// Create the folder `dir` for the state that a project keeps per user. When this
 /// creates a `.fbide` folder, it gets a `.gitignore` that keeps all of it out of
-/// version control. Errors show when something is written to the folder.
+/// version control. It is hidden, and the system doesn't index the content of its files.
+/// Errors show when something is written to the folder.
 void createStateFolder(const std::filesystem::path& dir);
 
 } // namespace fbide

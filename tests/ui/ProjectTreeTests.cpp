@@ -1273,16 +1273,29 @@ protected:
         return result;
     }
 
-    /// What the dropdown in the toolbar offers, with the chosen one in brackets.
+    /// What a dropdown offers, with the chosen one in brackets.
+    [[nodiscard]] static auto entries(const wxComboBox& combo) -> wxString {
+        wxString result;
+        for (unsigned index = 0; index < combo.GetCount(); index++) {
+            const auto text = combo.GetString(index);
+            result += (result.empty() ? "" : " ") + (static_cast<int>(index) == combo.GetSelection() ? "[" + text + "]" : text);
+        }
+        return result;
+    }
+    /// That of the last one in the toolbar, which has the targets or compiler configurations.
     [[nodiscard]] auto offered() const -> wxString {
         const auto all = combos();
-        if (all.size() != 1) {
-            return wxString::Format("%zu dropdowns", all.size());
-        }
-        wxString result;
-        for (unsigned index = 0; index < all[0]->GetCount(); index++) {
-            const auto text = all[0]->GetString(index);
-            result += (result.empty() ? "" : " ") + (static_cast<int>(index) == all[0]->GetSelection() ? "[" + text + "]" : text);
+        return !all.empty() ? entries(*all.back()) : wxString { "no dropdown" };
+    }
+
+    /// Those of the commands to build with that have a button in the toolbar.
+    [[nodiscard]] auto buttons() const -> std::string {
+        const auto* bar = m_ctx->getCommandManager().find(+CommandId::Compile)->get<wxAuiToolBar>();
+        std::string result;
+        for (const auto [id, name] : { std::pair { CommandId::Compile, "compile " }, { CommandId::Rebuild, "rebuild " }, { CommandId::Clean, "clean " }, { CommandId::Run, "run " }, { CommandId::QuickRun, "quickRun " } }) {
+            if (bar->FindTool(+id) != nullptr) {
+                result += name + std::string(bar->GetToolEnabled(+id) ? "" : "(off) ");
+            }
         }
         return result;
     }
@@ -1309,6 +1322,19 @@ protected:
             result += console.GetItemText(row, 0) + "|" + toWxString(file) + "|" + console.GetItemText(row, 3) + "\n";
         }
         return result;
+    }
+
+    /// The text of the compiler log.
+    [[nodiscard]] auto log() const -> wxString { return m_ctx->getUIManager().getCompilerLog().GetText(); }
+
+    /// The progress bar.
+    [[nodiscard]] auto progress() const -> const wxGauge& {
+        for (const auto* child : m_ctx->getUIManager().getMainFrame()->GetStatusBar()->GetChildren()) {
+            if (const auto* gauge = dynamic_cast<const wxGauge*>(child)) {
+                return *gauge;
+            }
+        }
+        throw std::logic_error("no progress bar");
     }
 
     /// Wait until the compiler for a source with 'wait in it runs.
@@ -1433,10 +1459,12 @@ TEST_F(ProjectBuildTests, CommandsFollowTheProject) {
     std::ofstream(m_dir / "alone.bas") << "print 1\n";
     auto* alone = workspace.openFile(m_dir / "alone.bas");
     ASSERT_NE(alone, nullptr);
-    EXPECT_EQ(commands(), "cbrq"); // builds by itself
-    ASSERT_TRUE(documents().closeFile(*alone));
+    EXPECT_EQ(commands(), "cbr"); // is not what gets built
+    EXPECT_EQ(workspace.getActiveProject(), m_project);
 
     ASSERT_TRUE(workspace.closeProject());
+    EXPECT_EQ(commands(), "cbrq");
+    ASSERT_TRUE(documents().closeFile(*alone));
     EXPECT_EQ(commands(), "");
     EXPECT_FALSE(m_ctx->getCommandManager().find(+CommandId::CompilerLog)->enabled);
     open(); // has "readme.txt" open again
@@ -1465,23 +1493,24 @@ TEST_F(ProjectBuildTests, DropdownHasWhatIsBuilt) {
     EXPECT_NE(read(".fbide/options.ini").find("target=" + settings.targets[1].id.string().utf8_string()), std::string::npos);
     EXPECT_TRUE(m_project->getArtefact(nullptr).empty());
 
-    // A standalone file has a compiler configuration instead.
     std::ofstream(m_dir / "alone.bas") << "print 1\n";
     auto* alone = workspace.openFile(m_dir / "alone.bas");
-    const auto standard = catalog.canonical().displayName;
-    EXPECT_EQ(offered(), "[" + standard + "] Other");
-    combo->SetSelection(1);
-    event.SetInt(1);
-    combo->ProcessWindowEvent(event);
-    EXPECT_EQ(alone->getProject()->getCompilerConfig(alone).slug, slug);
-    EXPECT_EQ(m_project->getOptions().target, settings.targets[1].id);
-    EXPECT_EQ(combos().at(0), combo); // still the same control
-    EXPECT_EQ(combo->GetSize().x, width);
-    ASSERT_TRUE(documents().closeFile(*alone));
-    EXPECT_EQ(offered(), "Default Debug [Release]");
+    EXPECT_EQ(offered(), "Default Debug [Release]"); // the project is built
+    EXPECT_EQ(combos().at(0), combo);                // still the same control
 
+    // Without a project a standalone file has a compiler configuration instead.
     ASSERT_TRUE(workspace.closeProject());
     pump(20);
+    const auto standard = catalog.canonical().displayName;
+    EXPECT_EQ(offered(), "[" + standard + "] Other");
+    combo = combos().at(0);
+    combo->SetSelection(1);
+    wxCommandEvent other(wxEVT_COMBOBOX, combo->GetId());
+    other.SetInt(1);
+    combo->ProcessWindowEvent(other);
+    EXPECT_EQ(alone->getProject()->getCompilerConfig(alone).slug, slug);
+    EXPECT_EQ(combo->GetSize().x, width);
+    ASSERT_TRUE(documents().closeFile(*alone));
     EXPECT_EQ(offered(), "");
     EXPECT_FALSE(combos().at(0)->IsEnabled());
     // When all configurations are hidden there is nothing to choose, except in a project.
@@ -1493,6 +1522,19 @@ TEST_F(ProjectBuildTests, DropdownHasWhatIsBuilt) {
     open();
     pump(20);
     EXPECT_EQ(offered(), "Default Debug [Release]");
+}
+
+TEST_F(ProjectBuildTests, ToolbarHasWhatCanBeUsed) {
+    EXPECT_EQ(buttons(), "compile run ");
+    auto& toolbar = m_ctx->getConfigManager().layout()["toolbar"];
+    toolbar = "compile,rebuild,clean,run,quickRun"; // the user can add these two
+    ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
+    EXPECT_EQ(buttons(), "compile (off) run (off) quickRun (off) ");
+    std::ofstream(m_dir / "alone.bas") << "print 1\n";
+    m_ctx->getWorkspaceManager().openFile(m_dir / "alone.bas");
+    EXPECT_EQ(buttons(), "compile run quickRun ");
+    open();
+    EXPECT_EQ(buttons(), "compile rebuild clean run ");
 }
 
 TEST_F(ProjectBuildTests, TargetsWithoutAnEntryAreDefault) {
@@ -1515,7 +1557,6 @@ TEST_F(ProjectBuildTests, TargetIsChosenInTheStatusBar) {
     m_ctx->getUIManager().updateSettings();
     pump(20);
     EXPECT_EQ(combos().size(), 0U);
-    EXPECT_FALSE(compiler().hasConfigurationCombo());
     const auto settings = useTargets();
     EXPECT_EQ(compiler().configurationStatusLabel(), "Debug");
     chooseTarget(Release);
@@ -1527,10 +1568,10 @@ TEST_F(ProjectBuildTests, TargetIsChosenInTheStatusBar) {
 
     std::ofstream(m_dir / "alone.bas") << "print 1\n";
     auto* alone = m_ctx->getWorkspaceManager().openFile(m_dir / "alone.bas");
-    EXPECT_EQ(compiler().configurationStatusLabel(), compiler().catalog().canonical().displayName);
-    ASSERT_TRUE(documents().closeFile(*alone));
     EXPECT_EQ(compiler().configurationStatusLabel(), "Release");
     ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
+    EXPECT_EQ(compiler().configurationStatusLabel(), compiler().catalog().canonical().displayName);
+    ASSERT_TRUE(documents().closeFile(*alone));
     EXPECT_EQ(compiler().configurationStatusLabel(), "");
 }
 
@@ -1624,6 +1665,7 @@ TEST_F(ProjectBuildTests, RunsWithParametersInTheChosenFolder) {
     }
 
     // Standalone files have their own text.
+    ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
     std::ofstream(m_dir / "alone.bas") << "print 1\n";
     auto* alone = m_ctx->getWorkspaceManager().openFile(m_dir / "alone.bas");
     alone->getProject()->setParameters("-a");
@@ -1698,13 +1740,15 @@ TEST_F(ProjectBuildTests, IntellisenseFollowsTheSettings) {
     EXPECT_TRUE(becomes("fromInclude withDemo withOptimized withLinux ")) << known();
 }
 
-TEST_F(ProjectBuildTests, OneQuestionSavesAllFilesOfTheProject) {
+TEST_F(ProjectBuildTests, OneQuestionSavesAllFiles) {
     const auto save = m_ctx->tr("project.build.save");
     auto& workspace = m_ctx->getWorkspaceManager();
     write("readme.txt", "");
     ASSERT_TRUE(m_project->addExisting(m_root / "readme.txt").has_value());
     std::ofstream(m_dir / "alone.bas") << "print 1\n";
-    auto* alone = workspace.openFile(m_dir / "alone.bas");
+    auto& unnamed = documents().newFile();
+    unnamed.getEditor()->SetText("changed");
+    auto* alone = workspace.openFile(m_dir / "alone.bas"); // a command may use it
     alone->getEditor()->SetText("changed");
     const std::array docs { workspace.openFile(m_root / "readme.txt"), workspace.openFile(m_root / "main.bas") };
     const auto change = [&] {
@@ -1717,22 +1761,22 @@ TEST_F(ProjectBuildTests, OneQuestionSavesAllFilesOfTheProject) {
         const DialogAnswer no(wxID_NO);
         compiler().compile();
         EXPECT_EQ(no.count(), 1);
-        EXPECT_TRUE(docs[0]->isModified() && docs[1]->isModified());
+        EXPECT_TRUE(docs[0]->isModified() && docs[1]->isModified() && alone->isModified());
     }
     {
         const BuildAnswers yes; // and don't ask again
         compiler().compile();
         EXPECT_EQ(yes.log().Freq('\n'), 2) << yes.log(); // the other is about the missing compiler
         EXPECT_TRUE(yes.log().StartsWith(save)) << yes.log();
-        EXPECT_FALSE(docs[0]->isModified() || docs[1]->isModified());
-        EXPECT_TRUE(alone->isModified());
+        EXPECT_FALSE(docs[0]->isModified() || docs[1]->isModified() || alone->isModified());
+        EXPECT_TRUE(unnamed.isModified());
     }
     change();
     const BuildAnswers yes;
     compiler().compile();
     EXPECT_EQ(yes.log().Freq('\n'), 1) << yes.log();
     EXPECT_FALSE(docs[0]->isModified() || docs[1]->isModified());
-    alone->markSaved(); // else closing FBIde asks
+    unnamed.markSaved(); // else closing FBIde asks
 }
 
 TEST_F(ProjectBuildTests, ProjectIsReplacedDuringTheQuestion) {
@@ -1921,6 +1965,100 @@ TEST_F(ProjectBuildTests, StopEndsAllCompilers) {
     EXPECT_EQ(build(), "Build done: 2 files compiled"); // the other one is kept
 }
 
+TEST_F(ProjectBuildTests, StoppedOrClosedAtAnyTime) {
+    // The work before the first compiler and after the last one is done in the background. Whatever the user does
+    // meanwhile, the next build has to be right.
+    useFakeCompiler();
+    build();
+    for (int events = 0; events < 24; events++) {
+        write("main.bas", std::to_string(events).c_str());
+        const auto action = events % 2 == 0 ? &CompilerManager::compile : &CompilerManager::rebuild;
+        (compiler().*action)();
+        pumpUntil([count = events / 2]() mutable { return count-- == 0; });
+        compiler().killProcess();
+        ASSERT_TRUE(finish());
+        const auto end = outcome();
+        EXPECT_TRUE(end.StartsWith("Build stopped") || end.StartsWith("Build done")) << end;
+    }
+    write("main.bas", "'error\n");
+    EXPECT_EQ(build(), "Build failed: 1 error");
+    write("main.bas", "");
+    EXPECT_TRUE(build().StartsWith("Build done"));
+    EXPECT_EQ(build(), "Up to date");
+
+    for (int events = 0; events < 12; events++) {
+        write("main.bas", std::to_string(events).c_str());
+        compiler().rebuild();
+        pumpUntil([count = events]() mutable { return count-- == 0; });
+        ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
+        ASSERT_TRUE(pumpUntil([&] { return !m_ctx->getCommandManager().find(+CommandId::KillProcess)->enabled; }));
+        m_project = m_ctx->getWorkspaceManager().loadProject(m_root / "demo.fbp");
+        ASSERT_NE(m_project, nullptr);
+    }
+    EXPECT_TRUE(build().StartsWith("Build done") || status() == "Up to date");
+    EXPECT_EQ(build(), "Up to date");
+}
+
+TEST_F(ProjectBuildTests, Progress) {
+    useFakeCompiler();
+    EXPECT_FALSE(progress().IsShown());
+    write("main.bas", "'wait");
+    compiler().compile();
+    ASSERT_TRUE(waitFor("main.bas"));
+    ASSERT_TRUE(pumpUntil([&] { return progress().IsShown() && progress().GetValue() == progress().GetRange() / 2; })); // 2 of 4 steps
+    letGo("main.bas");
+    ASSERT_TRUE(finish());
+    EXPECT_FALSE(progress().IsShown());
+}
+
+TEST_F(ProjectBuildTests, LogOfABuild) {
+    useFakeCompiler();
+    write("src/util.bas", "'warning\n");
+    write("main.bas", "'error\n");
+    build();
+    auto text = log();
+    EXPECT_TRUE(text.StartsWith("Build: Demo\n[1/4] ")) << text;
+    EXPECT_TRUE(text.Contains("[1/4] ") && text.Contains("[3/4] ") && !text.Contains("[4/4] ")) << text;
+    EXPECT_TRUE(text.Contains("main.bas (failed, ")) << text;
+    EXPECT_TRUE(text.Contains(" s) - not built yet\n")) << text;
+    EXPECT_TRUE(text.Contains("\nBuild failed: 1 error, 1 warning (")) << text;
+
+    write("main.bas", "");
+    build();
+    text = log();
+    EXPECT_TRUE(text.Contains("[1/2] main.bas (") && text.Contains("[2/2] Linking ")) << text;
+    EXPECT_FALSE(text.Contains("util.bas (")) << text;
+    EXPECT_TRUE(text.Contains("\nGenerated file: " + toWxString(program()) + "\nFBIde ")) << text;
+    EXPECT_TRUE(text.Contains("\nBuild done: 1 file compiled (")) << text;
+    build();
+    text = log();
+    EXPECT_TRUE(text == "Build: Demo\nUp to date\n") << text;
+
+    build(&CompilerManager::compileAndRun);
+    text = log();
+    EXPECT_TRUE(text.Contains("\n\nRun: demo.exe\n") && text.AfterLast('\n').empty()) << text;
+    EXPECT_TRUE(text.Contains("\nExit code: ")) << text;
+}
+
+TEST_F(ProjectBuildTests, TabsOfTheOutput) {
+    useFakeCompiler();
+    auto& ui = m_ctx->getUIManager();
+    auto& log = ui.getCompilerLog();
+    auto& list = ui.getOutputConsole();
+    build();
+    EXPECT_FALSE(log.IsShownOnScreen() || list.IsShownOnScreen()); // nothing to see
+    write("main.bas", "'error\n");
+    build();
+    EXPECT_TRUE(list.IsShownOnScreen());
+    ui.showCompilerLog();
+    EXPECT_TRUE(log.IsShownOnScreen());
+    build();
+    EXPECT_TRUE(log.IsShownOnScreen()); // the user has chosen it
+    m_ctx->getCommandManager().find(+CommandId::Result)->setChecked(false);
+    build();
+    EXPECT_TRUE(list.IsShownOnScreen());
+}
+
 TEST_F(ProjectBuildTests, FileIsChangedDuringTheBuild) {
     useFakeCompiler();
     write("src/util.bas", "'wait");
@@ -1971,6 +2109,7 @@ TEST_F(ProjectBuildTests, StandaloneFileThatCannotBeCompiledIsNotRun) {
     useFakeCompiler();
     m_ctx->getConfigManager().config()["compiler"]["compileCommand"] = R"("<$fbc>" -fails "<$file>")";
     compiler().catalog().reload();
+    ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
     std::ofstream(m_dir / "alone.bas") << "print 1\n";
     auto* alone = m_ctx->getWorkspaceManager().openFile(m_dir / "alone.bas");
     alone->getProject()->setArtefact(alone, m_dir / "alone.bas"); // anything that exists
@@ -1994,14 +2133,14 @@ TEST_F(ProjectBuildTests, CleanDeletesOnlyWhatABuildHasMade) {
         EXPECT_EQ(build(), oneCall ? "Build done" : "Build done: 3 files compiled");
         const auto folder = m_project->getBuildFolder();
         ASSERT_TRUE(fs::exists(program()) && fs::exists(folder));
-        compiler().clean();
+        build(&CompilerManager::clean);
         EXPECT_EQ(status(), "Cleaned");
         EXPECT_FALSE(fs::exists(program()) || fs::exists(folder));
         EXPECT_TRUE(m_project->getArtefact(nullptr).empty());
 
         // A file of the user that has the name of the output.
         std::ofstream(program()) << "mine";
-        compiler().clean();
+        build(&CompilerManager::clean);
         EXPECT_TRUE(status().StartsWith("Cleaned, except ")) << status();
         EXPECT_TRUE(fs::exists(program()));
         fs::remove(program());
@@ -2022,7 +2161,7 @@ TEST_F(ProjectBuildTests, OutputWasNotMade) {
         EXPECT_EQ(build(), expected);
         EXPECT_TRUE(fs::exists(m_root / "other.exe"));
         EXPECT_TRUE(m_project->getArtefact(nullptr).empty()); // nothing for Run
-        compiler().clean();
+        build(&CompilerManager::clean);
         EXPECT_TRUE(status().StartsWith("Cleaned, except ")) << status();
         EXPECT_TRUE(fs::exists(program()));
         fs::remove(m_root / "other.exe");
@@ -2064,6 +2203,7 @@ TEST_F(ProjectBuildTests, OneCallKeepsTheLock) {
 
 TEST_F(ProjectBuildTests, QuickRunKeepsTheProgramForRun) {
     useFakeCompiler();
+    ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
     auto& command = m_ctx->getConfigManager().config()["compiler"]["compileCommand"];
     std::ofstream(m_dir / "alone.bas") << "print 1\n";
     auto* alone = m_ctx->getWorkspaceManager().openFile(m_dir / "alone.bas");
@@ -2188,17 +2328,6 @@ protected:
         return text;
     }
 
-    /// The text of the compiler log.
-    [[nodiscard]] auto log() -> wxString {
-        auto& window = m_ctx->getUIManager().getCompilerLog();
-        window.Show();
-        pump(300); // it is drawn with a delay
-        const auto* text = dynamic_cast<wxTextCtrl*>(window.GetChildren().front());
-        const auto result = text->GetValue();
-        window.Hide();
-        return result;
-    }
-
     static constexpr auto kBefore = "echo before>>order.txt";
     static constexpr auto kAfter = "echo after>>order.txt";
     /// The separator is that of the system.
@@ -2274,6 +2403,32 @@ TEST_F(ProjectCommandTests, FailingCommandBefore) {
         EXPECT_FALSE(fs::exists(program()));
     }
     EXPECT_NE(lockBuildFolder(m_project->getBuildFolder()), nullptr);
+}
+
+TEST_F(ProjectCommandTests, MessagesOfAFailingCommand) {
+    const auto fail = [&](const char* output) {
+        write("output.txt", output);
+#ifdef __WXMSW__
+        setCommands("type output.txt& exit 2", {});
+#else
+        setCommands("cat output.txt; exit 2", {});
+#endif
+        EXPECT_EQ(build(), "The command before the build failed with exit code 2");
+        return messages().AfterFirst('\n');
+    };
+    write("lib/a.c", "int f() {\n  return b;\n}\n");
+    m_ctx->getWorkspaceManager().openFile(m_root / "main.bas");
+    EXPECT_EQ(fail("cc lib/a.c\nlib/a.c: In function 'f':\nlib/a.c:2:10: error: 'b' undeclared\n    2 |   return b;\n      |          ^\n"
+                   "lib/a.c:1:1: warning: old\ngone.c:4:1: error: x\nmake: *** [Makefile:3: a.o] Error 1\n"),
+        "2|a.c|'b' undeclared\n||gone.c:4:1: error: x\n");
+    const auto* document = m_ctx->getDocumentManager().getActive();
+    ASSERT_NE(document, nullptr);
+    EXPECT_EQ(document->getFilePath(), m_root / "lib" / "a.c");
+    EXPECT_EQ(m_ctx->getWorkspaceManager().getActiveProject(), m_project); // is still what gets built
+
+    // Without an error that it knows, the last lines may tell.
+    EXPECT_EQ(fail("1\n2\n3\n\n4\nTraceback\nValueError: 5\n\n"), "||2\n||3\n||4\n||Traceback\n||ValueError: 5\n");
+    EXPECT_EQ(fail(""), "");
 }
 
 TEST_F(ProjectCommandTests, FailingCommandAfter) {
@@ -2524,13 +2679,13 @@ TEST_F(ProjectCommandTests, OutputInTheLog) {
     compiler().compile();
     ASSERT_TRUE(waitFor("w1.txt"));
     const auto during = log(); // while it runs
-    EXPECT_TRUE(during.Contains("Command before the build:\n" + m_project->getBuildSettings().defaults.before + "\none\n" + umlauts + "\n")) << during;
+    EXPECT_TRUE(during.Contains("Before the build: " + m_project->getBuildSettings().defaults.before + "\none\n" + umlauts + "\n")) << during;
     EXPECT_TRUE(during.Contains(wxString::FromUTF8("grüß 日本\n"))) << during;
     letGo("w1.txt");
     ASSERT_TRUE(finish());
     const auto after = log();
     EXPECT_TRUE(after.Contains("Exit code: 0 (")) << after;
-    EXPECT_LT(after.Find("Exit code: 0"), after.Find("not built before")) << after;
+    EXPECT_LT(after.Find("Exit code: 0"), after.Find("not built yet")) << after;
 }
 
 TEST_F(ProjectCommandTests, LongLineInTheLog) {
@@ -2552,7 +2707,7 @@ TEST_F(ProjectCommandTests, LongLineInTheLog) {
 
 TEST_F(ProjectCommandTests, MuchOutput) {
     setCommands("\"" + wxStandardPaths::Get().GetExecutablePath() + "\" --write-output 100000 done.txt", {});
-    m_ctx->getUIManager().getCompilerLog().Show();
+    m_ctx->getUIManager().showCompilerLog();
     compiler().compile();
     auto longest = std::chrono::milliseconds {};
     auto last = std::chrono::steady_clock::now();
@@ -3003,8 +3158,7 @@ TEST_F(ProjectDependencyTests, UnsavedFilesOfAllAreSaved) {
     const BuildAnswers yes;
     EXPECT_EQ(build(), "Build done: 5 files compiled");
     EXPECT_EQ(read("../base/base.bas"), "'typed");
-    EXPECT_TRUE(alone->isModified());
-    alone->markSaved(); // else closing FBIde asks
+    EXPECT_FALSE(alone->isModified());
 }
 
 TEST_F(ProjectDependencyTests, DynamicLibraryAndProgram) {
@@ -3043,7 +3197,7 @@ TEST_F(ProjectDependencyTests, LogNamesTheProjects) {
     const auto base = text.Find("base.fbp");
     const auto engine = text.Find("engine.fbp");
     EXPECT_TRUE(base != wxNOT_FOUND && base < engine && engine < text.Find("demo.fbp")) << text;
-    EXPECT_EQ(text.Replace("Compilation successful", ""), 1) << text;
+    EXPECT_EQ(text.Replace("Build done", ""), 1) << text;
 }
 
 // --- the projects that the open one uses, in the tree ----------------------------
@@ -3281,6 +3435,138 @@ TEST_F(ProjectUsedTests, OpenProjectIsTheOneToBuild) {
     EXPECT_TRUE(fs::exists(m_dir / "base" / "libbase.a"));
 }
 
+TEST_F(ProjectUsedTests, AnotherOneIsChosenToBuild) {
+    const auto projects = [&] { return combos().size() == 2 ? entries(*combos().front()) : wxString {}; };
+    const auto pick = [&](const std::size_t dropdown, const int index) {
+        auto* combo = combos().at(dropdown);
+        combo->SetSelection(index);
+        wxCommandEvent event(wxEVT_COMBOBOX, combo->GetId());
+        event.SetInt(index);
+        combo->ProcessWindowEvent(event);
+    };
+    use({});
+    EXPECT_EQ(combos().size(), 1U);
+    make("tool", "defines=TOOL\n[targets]\nq7Lm2Xc=Release\nu8Kd4Wm=debug\n", "base");
+    auto settings = useTargets();
+    settings.dependencies = { { .id = BuildDependency::Id::generate(), .path = "../engine/engine.fbp" }, { .id = BuildDependency::Id::generate(), .path = "../tool/tool.fbp" } };
+    m_project->setBuildSettings(settings);
+    m_project->setParameters("demo");
+    EXPECT_EQ(projects(), "[Demo] engine tool base");
+    EXPECT_FALSE(workspace().hasOwnOptions(*used("tool")));
+
+    // Its targets are offered, and the first time that with the same name is chosen.
+    pick(0, 2);
+    EXPECT_EQ(projects(), "Demo engine [tool] base");
+    EXPECT_EQ(workspace().getProjectToBuild(), used("tool"));
+    EXPECT_TRUE(workspace().hasOwnOptions(*used("tool")));
+    EXPECT_EQ(offered(), "Default Release [debug]");
+    std::ignore = steps();
+    EXPECT_EQ(build(), "Build done: 2 files compiled");
+    EXPECT_EQ(steps(), "compile base.bas,link,compile tool.bas,link,");
+    EXPECT_FALSE(fs::exists(program()));
+
+    // It has its own target and parameters.
+    pick(1, 1);
+    EXPECT_EQ(offered(), "Default [Release] debug");
+    EXPECT_EQ(m_project->getTarget()->name, "Debug");
+    workspace().getActiveProject()->setParameters("tool");
+    EXPECT_EQ(build(&CompilerManager::rebuild), "Build done: 1 file compiled");
+    EXPECT_EQ(build(&CompilerManager::compileAndRun), "");
+    EXPECT_NE(lastRun().find("\ntool\n"), std::string::npos) << lastRun();
+
+    // Files are compiled as in the build of the chosen one, or else of the open one.
+    workspace().openFile(source("tool"));
+    EXPECT_EQ(build(&CompilerManager::compileFile), "File compiled");
+    EXPECT_TRUE(log().Contains("TOOL")) << log();
+    EXPECT_EQ(&workspace().getBuildRoot(*used("base")), used("tool"));
+    EXPECT_EQ(&workspace().getBuildRoot(*used("engine")), m_project);
+    workspace().openFile(m_root / "main.bas");
+    EXPECT_EQ(build(&CompilerManager::compileFile), "File compiled");
+    EXPECT_FALSE(log().Contains("TOOL")) << log();
+    EXPECT_EQ(commands(), "cbr");
+    EXPECT_EQ(build(), "Up to date");
+    build(&CompilerManager::clean);
+    EXPECT_FALSE(fs::exists(m_dir / "tool" / "tool.exe"));
+
+    reopen();
+    EXPECT_EQ(projects(), "Demo engine [tool] base");
+    EXPECT_EQ(offered(), "Default [Release] debug");
+    pick(0, 1);
+    EXPECT_EQ(commands(), "c"); // a library
+    EXPECT_EQ(offered(), "[Default]");
+    pick(0, 0);
+    EXPECT_EQ(offered(), "Default [Debug] Release");
+    EXPECT_EQ(m_project->getParameters(), "demo");
+
+    // The open one takes its place when it is gone.
+    pick(0, 2);
+    use({ "engine" });
+    EXPECT_EQ(projects(), "[Demo] engine base");
+    EXPECT_EQ(workspace().getActiveProject(), m_project);
+    use({});
+    EXPECT_EQ(combos().size(), 1U);
+    EXPECT_EQ(offered(), "Default [Debug] Release");
+}
+
+TEST_F(ProjectUsedTests, ChosenOneLeavesDuringItsBuild) {
+    write("../engine/engine.bas", "'wait");
+    choose(top(Engine), +CommandId::Compile);
+    EXPECT_EQ(workspace().getProjectToBuild(), used("engine"));
+    ASSERT_TRUE(waitFor("../engine/engine.bas"));
+    EXPECT_EQ(buttons(), "compile (off) run (off) ");
+    workspace().setProjectToBuild(*m_project); // the build goes on
+    letGo("../engine/engine.bas");
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(outcome(), "Build done: 2 files compiled");
+
+    write("../engine/engine.bas", "'wait\n'again");
+    fs::remove(m_dir / "engine" / "engine.bas.started");
+    fs::remove(m_dir / "engine" / "engine.bas.go");
+    choose(top(Engine), +CommandId::Compile);
+    ASSERT_TRUE(waitFor("../engine/engine.bas"));
+    use({});
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(outcome(), "Build stopped");
+}
+
+#ifdef __WXMSW__
+TEST_F(ProjectUsedTests, MenuOfAProjectBuildsIt) {
+    // Reads the menu, and closes it.
+    const auto menu = [&](const int index) {
+        std::string result;
+        const auto onOpen = [&](wxMenuEvent& event) {
+            for (const auto* item : event.GetMenu()->GetMenuItems()) {
+                if (item->IsSeparator()) {
+                    break;
+                }
+                result += item->GetItemLabelText().ToStdString() + (item->IsEnabled() ? "|" : " (off)|");
+            }
+            ::PostMessageW(m_tree->GetHWND(), WM_CANCELMODE, 0, 0);
+        };
+        m_tree->Bind(wxEVT_MENU_OPEN, onOpen);
+        wxTreeEvent event(wxEVT_TREE_ITEM_MENU, m_tree, top(index));
+        m_tree->ProcessWindowEvent(event);
+        m_tree->Unbind(wxEVT_MENU_OPEN, onOpen);
+        return result;
+    };
+    EXPECT_EQ(menu(Demo), "Build|Build & Run|Run|Rebuild|Clean|");
+    EXPECT_EQ(menu(Engine), "Build|Rebuild|Clean|"); // a library
+    EXPECT_EQ(workspace().getProjectToBuild(), m_project);
+
+    choose(top(Engine), +CommandId::Rebuild);
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(outcome(), "Build done: 2 files compiled");
+    EXPECT_EQ(workspace().getProjectToBuild(), used("engine"));
+    choose(top(Engine), +CommandId::Clean);
+    ASSERT_TRUE(finish());
+    EXPECT_FALSE(fs::exists(m_dir / "engine" / "libengine.a"));
+    choose(top(Demo), +CommandId::CompileAndRun);
+    ASSERT_TRUE(finish());
+    EXPECT_NE(lastRun(), "");
+    EXPECT_EQ(workspace().getProjectToBuild(), m_project);
+}
+#endif
+
 TEST_F(ProjectUsedTests, IntellisenseUsesTheSettingsOfItsProject) {
     use({});
     make("base", "type=staticLibrary\nincludes=inc\ndefines=INSIDE\n");
@@ -3339,7 +3625,7 @@ TEST_F(ProjectUsedTests, TabsFollowTheirProjects) {
     workspace().openFile(m_root / "main.bas");
     auto* doc = workspace().openFile(source("engine"));
     EXPECT_EQ(tabs(), "demo/main.bas *engine/engine.bas");
-    EXPECT_FALSE(offered().Contains("Release")) << offered();
+    EXPECT_EQ(offered(), "Default [Debug] Release");
     doc->getEditor()->SetText("'typed");
     use({ "engine" });
     EXPECT_EQ(tabs(), "demo/main.bas !engine/engine.bas");
@@ -3353,7 +3639,7 @@ TEST_F(ProjectUsedTests, TabsFollowTheirProjects) {
     use({});
     EXPECT_EQ(tabs(), "demo/main.bas *!engine/engine.bas");
     EXPECT_EQ(doc->getEditor()->GetText(), "'typed");
-    EXPECT_FALSE(offered().Contains("Release")) << offered();
+    EXPECT_EQ(offered(), "Default [Debug] Release");
     ASSERT_TRUE(documents().saveFile(*doc));
     EXPECT_EQ(read("../engine/engine.bas"), "'typed");
     EXPECT_EQ(none.count(), 0);

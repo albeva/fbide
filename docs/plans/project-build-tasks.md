@@ -40,8 +40,9 @@ notes describe the code as it is now.
   `starts_with`, no `std::print`.
 - `std::unique_ptr` for what we own, `Unowned` / `make_unowned` for what wxWidgets owns. No
   raw `new` or `delete`.
-- Platform-neutral. The strings that users see go into `resources/ide/locales/en.ini` only;
-  other languages fall back to it.
+- Platform-neutral. The strings that users see go into `resources/ide/locales/en.ini` first.
+  A text that another language lacks shows as blank, so all of them need it before a release.
+  `resources/scripts/check_locales.py` lists what is missing.
 - Match the style, naming and comment density of the code around. Comments say why, not
   what.
 - Paths as `std::filesystem::path`, converted with `utils/PathConversions.hpp`. Compare them
@@ -99,7 +100,7 @@ before.
 ### 1C Build and run a project
 
 - Compile, Compile and Run, Run work for the open project with *build in one call*, also
-  when no file is open. A standalone file that is active still builds by itself.
+  when no file is open. (Later: whichever file is active, also a standalone one.)
 - Save all changed files of the project first, with one question.
 - Output name, folder and type are used. The toolbar's configuration dropdown works for a
   project and is stored in `options.ini`.
@@ -366,7 +367,7 @@ All in `src/lib/compiler/`, without processes and UI.
 
 | What | Where |
 |---|---|
-| What to compile and link, with commands and reasons | `planBuild` returns `BuildPlan` (`BuildPlan.hpp`) |
+| What to compile and link, with commands and reasons | `describeBuild`, then `planBuild` returns `BuildPlan` (`BuildPlan.hpp`) |
 | Write down a finished step | `finishCompile`, `finishLink` |
 | What the last build made | `BuildRecord::load`, `save` (`BuildRecord.hpp`) |
 | Folder for it, and the lock | `Project::getBuildFolder`, `lockBuildFolder` |
@@ -374,7 +375,7 @@ All in `src/lib/compiler/`, without processes and UI.
 | Arguments that both ways to build share | `makeOutputArguments` (`BuildTask.hpp`), `makePathArgument` (`DocumentPath.hpp`) |
 | Tests with a real compiler | `BuildPlanFbcTests`, with its path in `FBIDE_TEST_FBC` |
 
-- `planBuild` and the two `finish` functions change the record, so call them on the UI thread and use
+- `planBuild` and the two `finish` functions change the record, so only the background thread calls them, with
   the same plan and record for the whole build. `planBuild` also writes to the build folder.
 - The project may be closed or changed while the steps run: they need only the plan and the record.
 - A `finishCompile` takes 4 ms with 80 to 140 included files. The first one of a build, which hashes
@@ -394,10 +395,12 @@ All in `src/lib/compiler/`.
 |---|---|
 | Order of a build: save, checks, main file, locks, commands that Windows can't run, Clean for Rebuild | `CompilerManager::buildProject` |
 | Then for each project: command *before* | `CompilerManager::buildNext` |
-| The rest: modules, then one call or steps | `CompilerManager::continueBuild` |
-| Run the steps of a plan | `BuildRunner`. `next` starts what can be started, `onDone` gets each result, `finish` is the end of every build |
+| The rest: modules, output folder, then one call or steps | `CompilerManager::continueBuild`, `prepareOutput`, `buildInOneCall`, `buildInSteps` |
+| Whether the project is still open and the same, after each part that takes a while | `CompilerManager::canGoOn` |
+| Plan and run the steps | `BuildRunner`. `next` starts what can be started, `onProcessEnd` gets each result, `checkCompile` and `checkLink` look at it in the background, `onChecked` shows it, `finish` is the end of every build |
+| Work on the background thread | `BackgroundWorker` (`utils/BackgroundWorker.hpp`), owned by `CompilerManager` |
 | What Run starts after the build | `BuildTask::prepare` forgets the last program, `finishBuild` sets the new one and runs it. `m_task` exists for a build in steps, too |
-| Output list, jump to the first error, summary | `BuildReport` |
+| Output list, jump to the first error, log, progress, summary | `BuildReport`; the tab is `CompilerLog`, the bar is in `StatusBarHandler` |
 | Messages of the linker, with sources in place of objects | `parseLinkerLine`, with `LinkStep::objects` |
 | Clean, Compile File, record of a build in one call | `cleanBuild`, `makeCheck`, `recordOutput` (`BuildPlan.hpp`) |
 | Closing the project, closing FBIde | `CompilerManager::stopBuild`, `shutDown` |
@@ -410,8 +413,6 @@ For all packages:
   still runs.
 - `AsyncProcess` with `redirect` is for compilers: it has a lower priority on Windows, and `kill`
   ends the children by a job object. `kill` returns at once; the callback comes later.
-- After a jump into an include that isn't in the project, that file is active and counts as a standalone
-  one, so Compile builds it and not the project.
 - Not tested on Linux and macOS: that Stop ends the children there. wxWidgets kills the process group,
   which `fbc` and its children share.
 
@@ -464,9 +465,9 @@ All in `src/lib/compiler/`.
 | Those of the open project | `Project::getDependencies`; `loadDependencies` reads them again, `refreshDependencies` only when a `.fbp` has changed |
 | What all projects of a build write, and two that write the same | `findWrittenFiles`, `findClash` (`BuildTask.hpp`) |
 | Paths on other computers, which FBIde doesn't touch by itself | `isNetworkPath` (`DocumentPath.hpp`); `getTargetSettings` with `isLookup` |
-| Libraries to link, their folders, dynamic libraries to copy | `Project::getUsedLibraries`; `copyUsedLibraries` (`BuildTask.hpp`) |
+| Libraries to link, their folders, dynamic libraries to copy | `Project::getUsedLibraries`; `prepareOutputFolder` (`BuildTask.hpp`) |
 | Public include folders and defines of the libraries | in `Project::getTargetSettings`, so builds, `DocumentManager::compilerInputs` and `getModules` have them |
-| One project after the other | `CompilerManager::ProjectBuild`, with `buildNext`, `continueBuild`, `onProjectBuilt`, `endBuild` |
+| One project after the other | `CompilerManager::ProjectBuild`, with `buildNext`, `continueBuild`, `onProjectBuilt`, `endBuild`. Clean has one without projects, so that nothing else starts |
 | Tests | `ProjectDependenciesTests` (unit); `ProjectDependencyTests`, `ProjectDependencyFbcTests`, `ProjectDependenciesPageTests` (`tests/ui`) |
 
 - `m_build` lives from the first step to the end, also for a project without dependencies. `BuildRunner` and
@@ -495,11 +496,15 @@ All in `src/lib/compiler/`.
 | Top items, and items by project and id | `ProjectTreeView::sync`, `placeItem`, `Key` |
 | Tests | `ProjectUsedTests`, `ProjectDependencyFbcTests.LibraryIsEditedInTheTree` (`tests/ui`), `FollowWhatIsRenamedAndDeleted` (unit) |
 
-- Which project is meant: build commands, dropdown, title and session take the open one (`getProject`). Settings for
-  a file, Save As and saving a changed option take the one of the document. Closing, saving before a build and
-  `contains` take all.
-- `getActiveProject` is never a used project. It is the open one for a file of any project.
-- A live used project is loaded with `Project::read`, so `session()` is null, and its options stay empty.
+- Which project is meant: title and session take the open one (`getProject`). Build commands and the dropdown with the
+  targets take the one that the user chose (`getProjectToBuild`). Settings for
+  a file, Save As and saving a changed option take the one of the document. Closing and `contains` take all.
+- `getActiveProject` is `getProjectToBuild` while a project is open, and else the one for standalone files.
+- A build keeps the id of its project, `m_build->project`. The user can choose another one while it runs, so ask
+  `CompilerManager::findBuilt` and not `getProjectToBuild`. A project that leaves calls `stopBuild` first.
+- A file is compiled as in a build of `getBuildRoot`, with the settings of `getBuildProject`.
+- A live used project is loaded with `Project::read` and `loadOptions`, so `session()` is null. `getDependencies` is null
+  until it is the one to build, or its settings change.
 - While projects follow a change on disk, `withProjectsFollowing` holds back the updates. Else one whose
   path has changed already would seem to be gone to one that hasn't followed yet.
 - A document moves between projects with `Project::releaseDocument` and `adoptDocument`, and keeps its tab. That writes

@@ -59,7 +59,18 @@ public:
     /// pinned slug of the active document or project changes.
     void refreshConfigurationField() const;
 
+    /// Show a progress bar at the end of the message, until `endProgress`. It comes after a moment, as
+    /// most builds of a few files are done by then.
+    void startProgress();
+    /// How much is done, from 0 to 1. Before the first call the bar only shows that something is.
+    void setProgress(const double share) { m_share = share; }
+    void endProgress();
+
 private:
+    void drawProgress();
+    /// Put the bar at the end of the field for the message.
+    void placeProgress() const;
+
     void onClick(wxMouseEvent& event);
 
     /// Open the appropriate popup for `doc` based on which field was
@@ -90,6 +101,10 @@ private:
     wxFrame* m_frame = nullptr;
     wxStatusBar* m_bar = nullptr;
     bool m_hasConfigField = false;
+    Unowned<wxGauge> m_progress;   ///< Child of the status bar. Hidden when nothing is built.
+    std::optional<double> m_share; ///< See `setProgress`.
+    int m_progressTicks = 0;       ///< Of the timer, since `startProgress`.
+    wxTimer m_progressTimer;       ///< Runs from `startProgress` to `endProgress`.
 };
 
 } // namespace fbide

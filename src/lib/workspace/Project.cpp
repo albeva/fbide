@@ -26,7 +26,6 @@ using namespace fbide;
 namespace fs = std::filesystem;
 
 namespace {
-constexpr auto kOptionsFile = "options.ini";
 
 // Ordering for a folder's children: folders before files, then
 // case-insensitive by filename. Names differing only by case still get a fixed
@@ -232,11 +231,16 @@ auto Project::setSessionFile(const wxString& file) -> bool {
     }
     const auto path = toFsPath(file).lexically_normal();
     if (path.has_root_path() || !path.has_filename() || path == "." || !isUnderRoot(m_root->path / path)
-        || samePath(path.filename(), kOptionsFile)) {
+        || samePath(path.filename(), ProjectOptions::kFileName)) {
         return false;
     }
     m_sessionFile = file;
     return true;
+}
+
+void Project::loadOptions() {
+    m_options = ProjectOptions::load(getStateFolder() / ProjectOptions::kFileName);
+    m_modules.reset(); // the target decides which files are included
 }
 
 void Project::setOptions(ProjectOptions options) {
@@ -251,7 +255,7 @@ void Project::setOptions(ProjectOptions options) {
     if (m_projectFile.empty()) {
         return;
     }
-    if (const auto path = getStateFolder() / kOptionsFile; !m_options.save(path)) {
+    if (const auto path = getStateFolder() / ProjectOptions::kFileName; !m_options.save(path)) {
         wxLogError("Failed to write project options '%s'", toWxString(path));
     }
 }
@@ -1179,7 +1183,7 @@ auto Project::loadFrom(const fs::path& projectFile, CompilerConfigCatalog& catal
     auto& project = *loaded;
     project->m_session = std::make_unique<ProjectSession>(project->getSessionPath());
     project->m_session->load();
-    project->m_options = ProjectOptions::load(project->getStateFolder() / kOptionsFile);
+    project->loadOptions();
     project->loadDependencies();
     return loaded;
 }

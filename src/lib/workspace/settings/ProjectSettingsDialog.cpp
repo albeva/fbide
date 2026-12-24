@@ -77,7 +77,7 @@ auto ProjectSettingsDialog::applyChanges() -> bool {
     m_buildPage->apply();
     m_dependenciesPage->apply();
     m_project.setBuildSettings(m_settings);
-    if (&m_project == m_ctx.getWorkspaceManager().getProject()) { // else they come from the open one
+    if (m_ctx.getWorkspaceManager().hasOwnOptions(m_project)) { // else they come from its user
         m_project.setOptions(m_options);
     }
     m_ctx.getCompilerManager().refreshConfigurationCombo();

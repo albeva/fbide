@@ -78,9 +78,7 @@ private:
         }
         auto project = std::move(*loaded);
         if (const auto* target = m_user.getTarget()) {
-            const auto& targets = project->m_buildSettings.targets;
-            const auto same = std::ranges::find_if(targets, [&](const BuildTarget& other) { return other.name.IsSameAs(target->name, false); });
-            project->m_options.target = same != targets.end() ? same->id : BuildTarget::Id {};
+            project->m_options.target = project->m_buildSettings.findTargetId(target->name);
         }
         project->m_options.setConfiguration({}, m_user.getConfigurationSlug(nullptr).value_or(wxString {}));
         project->m_used = load(project->getRoot()->path, project->m_buildSettings.dependencies);

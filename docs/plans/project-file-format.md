@@ -11,7 +11,7 @@ belongs to the user is in the **state folder**: `session.ini` and `options.ini`.
 ```
 project-root/
 ├── snake.fbp                  # committed: project structure
-├── .fbide/                    # per-user state of all projects in this folder
+├── .fbide/                    # hidden: per-user state of all projects in this folder
 │   ├── .gitignore             # contains "*"
 │   └── snake/                 # state folder of snake.fbp
 │       ├── session.ini        # auto: per-user UI state
@@ -258,12 +258,15 @@ disk.
 ## State folder
 
 Created with the first file written to it. If that creates `.fbide`, it gets a
-`.gitignore` with `*`. An existing `.fbide` is left as it is, and other folders never get
-one.
+`.gitignore` with `*`. On Windows it is also hidden, and has the attribute that keeps the content of
+its files out of the search index, which all that is created in there takes over. On other
+systems the dot is enough for both. An existing `.fbide` is left as it is, so the user can
+change all of this, and other folders never get any of it.
 
 ### `options.ini` — choices of the user
 
 ```ini
+project=h3Vn5Qs
 target=q7Lm2Xc
 parameters=--level 3
 [configurations]
@@ -271,6 +274,8 @@ default=cfg-1
 q7Lm2Xc=cfg-2
 ```
 
+- `project` — which of the projects that this one uses is built instead of it: its id in `[dependencies]`, which
+  can also be that of a used project. Missing for this one, which also takes the place of one that isn't there.
 - `target` — id of the chosen target; missing for *Default*. An id that the project doesn't have
   means *Default* too, and is kept.
 - `parameters` — command line parameters for the program.
@@ -278,8 +283,8 @@ q7Lm2Xc=cfg-2
   that isn't there has that of `default`, and without that it is the active one of FBIde.
 
 Written at once when a value changes, never otherwise. Read when the project is opened.
-Missing or invalid values have their default. That of a project which another one uses is neither read nor
-written there. The file is written as a whole, so the
+Missing or invalid values have their default. That of a project which another one uses counts only
+while it is the one to build. The file is written as a whole, so the
 session file should be in a folder that FBIde has for itself. Read and written by
 `ProjectOptions` (`src/lib/workspace/ProjectOptions.cpp`).
 

@@ -1916,6 +1916,26 @@ TEST_F(ProjectBuildFileTest, SessionDirectlyInTheStateFolderWorks) {
     expectError("format=1\nsession=.fbide/options.ini\n", Kind::InvalidEntry, "session=.fbide/options.ini");
 }
 
+#ifdef __WXMSW__
+TEST_F(ProjectBuildFileTest, NewStateFolderIsHiddenAndNotIndexed) {
+    auto text = demo();
+    text.Replace(".fbide/session.ini", ".fbide/demo/session.ini");
+    const auto folder = rootDir() / ".fbide";
+    const auto has = [](const fs::path& path, const DWORD attribute) { return (GetFileAttributesW(path.c_str()) & attribute) != 0; };
+    load(text).value()->session()->save();
+    EXPECT_TRUE(has(folder, FILE_ATTRIBUTE_HIDDEN));
+    EXPECT_FALSE(has(folder / "demo", FILE_ATTRIBUTE_HIDDEN));
+    for (const auto* name : { "", ".gitignore", "demo", "demo/session.ini" }) {
+        EXPECT_TRUE(has(folder / name, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED)) << name;
+    }
+
+    // Only once: the user may prefer to see it.
+    SetFileAttributesW(folder.c_str(), FILE_ATTRIBUTE_NORMAL);
+    load(text).value()->session()->save();
+    EXPECT_FALSE(has(folder, FILE_ATTRIBUTE_HIDDEN));
+}
+#endif
+
 TEST_F(ProjectBuildFileTest, NewStateFolderIsKeptOutOfVersionControl) {
     auto text = demo();
     text.Replace(".fbide/session.ini", ".fbide/demo/session.ini");

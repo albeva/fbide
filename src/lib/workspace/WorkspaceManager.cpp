@@ -333,14 +333,63 @@ auto WorkspaceManager::getDocumentOf(const Project::Node& file) const -> Documen
     return *file.document();
 }
 
+auto WorkspaceManager::getProjectToBuild() const -> Project* {
+    if (m_project != nullptr) {
+        const auto chosen = m_project->getOptions().project;
+        for (const auto& used : m_usedProjects) {
+            if (used.id == chosen && used.project != nullptr) {
+                return used.project.get();
+            }
+        }
+    }
+    return m_project.get();
+}
+
+void WorkspaceManager::setProjectToBuild(Project& project) {
+    if (&project == getProjectToBuild()) {
+        return;
+    }
+    const auto used = std::ranges::find_if(m_usedProjects, [&project](const UsedProject& other) { return other.project.get() == &project; });
+    auto options = m_project->getOptions();
+    options.project = used != m_usedProjects.end() ? used->id : BuildDependency::Id {};
+    m_project->setOptions(std::move(options));
+
+    std::error_code ec;
+    if (const auto* target = m_project->getTarget(); target != nullptr && !std::filesystem::exists(project.getStateFolder() / ProjectOptions::kFileName, ec)) {
+        auto own = project.getOptions();
+        own.target = project.getBuildSettings().findTargetId(target->name);
+        project.setOptions(std::move(own));
+    }
+    project.refreshDependencies();
+    syncActiveProject();
+    m_ctx.getDocumentManager().refreshIntellisenseConfig();
+}
+
+namespace {
+/// The copy of `project` for a build of `user`. Null when that doesn't use it.
+auto findCopy(const Project& user, const Project& project) -> const Project* {
+    if (user.getDependencies() == nullptr) {
+        return nullptr; // was loaded just now
+    }
+    const auto& copies = user.getDependencies()->projects;
+    const auto found = std::ranges::find_if(copies, [&project](const auto& copy) { return samePath(copy->getProjectFile(), project.getProjectFile()); });
+    return found != copies.end() ? found->get() : nullptr;
+}
+} // namespace
+
+auto WorkspaceManager::getBuildRoot(const Project& project) const -> Project& {
+    auto* chosen = getProjectToBuild();
+    return &project == chosen || findCopy(*chosen, project) != nullptr ? *chosen : *m_project;
+}
+
 auto WorkspaceManager::getBuildProject(const ProjectBase& project) const -> const ProjectBase& {
-    if (m_project == nullptr || project.isEphemeral() || &project == m_project.get()) {
+    if (m_project == nullptr || project.isEphemeral()) {
         return project;
     }
-    const auto& file = static_cast<const Project&>(project).getProjectFile();
-    const auto& copies = m_project->getDependencies()->projects;
-    const auto found = std::ranges::find_if(copies, [&file](const auto& copy) { return samePath(copy->getProjectFile(), file); });
-    return found != copies.end() ? **found : project;
+    const auto& whole = static_cast<const Project&>(project);
+    const auto& root = getBuildRoot(whole);
+    const auto* copy = &whole != &root ? findCopy(root, whole) : nullptr;
+    return copy != nullptr ? *copy : project;
 }
 
 void WorkspaceManager::updateUsedProjects() {
@@ -369,9 +418,11 @@ void WorkspaceManager::updateUsedProjects() {
     }
     for (const auto& gone : previous) {
         if (gone.project != nullptr) {
+            m_ctx.getCompilerManager().stopBuild(*gone.project);
             releaseDocuments(*gone.project);
         }
     }
+    getProjectToBuild()->refreshDependencies();
     claimOpenDocuments();
 }
 
@@ -382,6 +433,7 @@ auto WorkspaceManager::loadUsedProject(const std::filesystem::path& file, const 
         auto loaded = Project::read(file, m_ctx.getCompilerManager().catalog(), m_ctx.getConfigManager());
         if (loaded) {
             auto& project = *loaded;
+            project->loadOptions();
             project->onChange([this, changed = project.get()] { onProjectChanged(*changed); });
             return { .id = {}, .file = file, .project = std::move(project) };
         }
@@ -514,7 +566,9 @@ auto WorkspaceManager::confirmCloseProject() -> bool {
 }
 
 void WorkspaceManager::dropProject() {
-    m_ctx.getCompilerManager().stopBuild(*m_project);
+    for (const auto* project : getProjects()) {
+        m_ctx.getCompilerManager().stopBuild(*project);
+    }
     pauseProjectSave(true); // not while only some of the documents are open
     // This keeps a persistent-project document alive (editor-less) under its node;
     // the documents are destroyed with the project below.
@@ -667,6 +721,7 @@ auto WorkspaceManager::saveProjectFile(Project& project) -> bool {
         saved = project.save(Project::SaveMode::Overwrite);
         if (saved && !isOpenOne) {
             m_project->loadDependencies();
+            getProjectToBuild()->refreshDependencies();
             m_ctx.getDocumentManager().refreshIntellisenseConfig();
         }
     }
@@ -705,6 +760,7 @@ void WorkspaceManager::onProjectSaveDue() {
         if (used.project == nullptr || !isOutdated(used.project.get())) {
             continue;
         }
+        m_ctx.getCompilerManager().stopBuild(*used.project);
         const auto docs = releaseDocuments(*used.project); // the project gets them back below
         used.project = loadUsedProject(used.file, m_project->getProjectFile()).project;
         for (auto* doc : docs) {
@@ -877,8 +933,11 @@ auto WorkspaceManager::contains(const ProjectBase* project) const -> bool {
 }
 
 auto WorkspaceManager::getActiveProject() const -> ProjectBase* {
-    auto* doc = m_ctx.getDocumentManager().getActive();
-    return doc != nullptr && doc->getNode() == nullptr ? doc->getProject() : m_project.get();
+    if (auto* project = getProjectToBuild(); project != nullptr) {
+        return project;
+    }
+    const auto* doc = m_ctx.getDocumentManager().getActive();
+    return doc != nullptr ? doc->getProject() : nullptr;
 }
 
 void WorkspaceManager::onActiveDocumentChanged(Document* doc) {

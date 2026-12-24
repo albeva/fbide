@@ -7,6 +7,9 @@
 #include "ProjectOptions.hpp"
 #include <wx/ffile.h>
 #include <wx/sstream.h>
+#ifdef __WXMSW__
+#include <wx/msw/wrapwin.h>
+#endif
 #include "utils/PathConversions.hpp"
 
 using namespace fbide;
@@ -40,6 +43,7 @@ auto ProjectOptions::load(const fs::path& path) -> ProjectOptions {
     }
     wxFileConfig cfg(in, wxConvUTF8);
     cfg.SetExpandEnvVars(false); // '$' and '%' are for the program
+    options.project = BuildDependency::Id::parse(cfg.Read("/project", wxEmptyString)).value_or(BuildDependency::Id {});
     options.target = BuildTarget::Id::parse(cfg.Read("/target", wxEmptyString)).value_or(BuildTarget::Id {});
     options.parameters = cfg.Read("/parameters", wxEmptyString);
 
@@ -57,6 +61,9 @@ auto ProjectOptions::load(const fs::path& path) -> ProjectOptions {
 
 auto ProjectOptions::save(const fs::path& path) const -> bool {
     wxFileConfig cfg(wxEmptyString, wxEmptyString, wxEmptyString, wxEmptyString, 0);
+    if (project) {
+        cfg.Write("/project", project.string());
+    }
     if (target) {
         cfg.Write("/target", target.string());
     }
@@ -81,9 +88,12 @@ void fbide::createStateFolder(const fs::path& dir) {
         top = top.parent_path();
     }
     std::error_code ec;
-    const bool isNew = top.has_relative_path() && !fs::exists(top, ec);
-    fs::create_directories(dir, ec);
-    if (isNew && !ec) {
+    if (top.has_relative_path() && !fs::exists(top, ec) && fs::create_directories(top, ec)) {
+#ifdef __WXMSW__
+        // Elsewhere the dot is enough for both. All that is created in there is not indexed either.
+        SetFileAttributesW(top.c_str(), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED);
+#endif
         std::ofstream(top / ".gitignore", std::ios::binary) << "*\n";
     }
+    fs::create_directories(dir, ec);
 }

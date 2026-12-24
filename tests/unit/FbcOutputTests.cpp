@@ -7,8 +7,10 @@
 // The samples are output of fbc 1.10.1 on Windows, with shorter paths.
 //
 #include <gtest/gtest.h>
+#include "compiler/BuildReport.hpp"
 #include "compiler/FbcOutput.hpp"
 #include "document/DocumentPath.hpp"
+#include "utils/PathConversions.hpp"
 
 using namespace fbide;
 namespace fs = std::filesystem;
@@ -113,6 +115,92 @@ TEST(FbcOutputTests, KeepsNonAsciiNames) {
     EXPECT_EQ(msg.text, wxString::FromUTF8("\xc3\xa4"));
 }
 
+TEST(FbcOutputTests, ParsesGcc) {
+    auto msg = parse("sub/m.c:2:43: error: 'nothing' undeclared (first use in this function)");
+    EXPECT_EQ(msg.severity, FbcSeverity::Error);
+    EXPECT_EQ(msg.file, at("sub/m.c"));
+    EXPECT_EQ(msg.line, 2);
+    EXPECT_EQ(msg.number, -1);
+    EXPECT_EQ(msg.text, "'nothing' undeclared (first use in this function)");
+
+    msg = parse(R"(C:\my src\w.bas:11:6: warning: conflicting types; expected 'int(const char *, ...)' [-Wx])");
+    EXPECT_EQ(msg.severity, FbcSeverity::Warning);
+    EXPECT_EQ(msg.file, at(R"(C:\my src\w.bas)"));
+    EXPECT_EQ(msg.line, 11);
+
+    EXPECT_EQ(parse("sub/n.c:1:10: fatal error: nofile.h: No such file or directory").text, "nofile.h: No such file or directory");
+    for (const auto* line : { "w.c:1:1: note: 'printf' is declared in header '<stdio.h>'", "sub/m.c: In function 'main':", "a.c: At top level:",
+             "In file included from sub/m.c:1:", "a.asm: Assembler messages:" }) {
+        EXPECT_EQ(parse(line).severity, FbcSeverity::Note) << line;
+    }
+}
+
+TEST(FbcOutputTests, ParsesAssembler) {
+    const auto msg = parse("obj/a.asm:32: Error: no such instruction: `nosuch eax,5'");
+    EXPECT_EQ(msg.severity, FbcSeverity::Error);
+    EXPECT_EQ(msg.file, at("obj/a.asm"));
+    EXPECT_EQ(msg.line, 32);
+    EXPECT_EQ(msg.text, "no such instruction: `nosuch eax,5'");
+    EXPECT_EQ(parse("a.asm:3: Warning: x").severity, FbcSeverity::Warning);
+}
+
+/// What the user gets to see of the output of a compiler.
+class ReadMessagesTests : public testing::Test {
+protected:
+    void SetUp() override {
+        const auto name = wxFileName::CreateTempFileName("fbide_messages_test");
+        wxRemoveFile(name);
+        m_root = fs::canonical(toFsPath(name).parent_path()) / toFsPath(name).filename();
+        fs::create_directories(m_root);
+        std::ofstream(m_root / "a.bas") << "'";
+    }
+    void TearDown() override {
+        std::error_code ec;
+        fs::remove_all(m_root, ec);
+    }
+    /// The messages, each as severity, file, line, and text.
+    [[nodiscard]] auto read(const std::initializer_list<const char*> text, const fs::path& source = {}) const -> std::string {
+        std::string result;
+        for (const auto& msg : readMessages(lines(text), m_root, source)) {
+            constexpr std::array names { "", "note", "warning", "error" };
+            result += std::string(names.at(static_cast<std::size_t>(msg.severity))) + "|" + msg.file.filename().string() + "|"
+                    + std::to_string(msg.line) + "|" + msg.text.utf8_string() + "\n";
+        }
+        return result;
+    }
+    fs::path m_root;
+};
+
+TEST_F(ReadMessagesTests, WarningsAboutGeneratedCode) {
+    EXPECT_EQ(read({
+                  "obj/a-x1.c: In function 'F':",
+                  "obj/a-x1.c:1746:4: warning: 'I$1' may be used uninitialized",
+                  " 1746 |  if( X$1 <= 0ll ) goto label$14;",
+                  "      |    ^",
+                  "obj/a-x1.c:1767:8: note: 'I$1' was declared here",
+                  "21767 |  int64 I$1;",
+                  "a.bas(3) warning 4(2): Suspicious pointer assignment",
+                  " text that the program printed with #print",
+              }),
+        "warning|a.bas|3|Suspicious pointer assignment\n||-1| text that the program printed with #print\n");
+}
+
+TEST_F(ReadMessagesTests, GccNamesTheSource) { // with debug information
+    EXPECT_EQ(read({
+                  "a.bas:11:6: warning: conflicting types",
+                  "   11 | h(1)",
+                  "      |      ^",
+                  "a.bas:11:1: note: declared here",
+              }),
+        "warning|a.bas|11|conflicting types\n");
+}
+
+TEST_F(ReadMessagesTests, ErrorsInGeneratedCode) {
+    const auto lines = { "obj/a-x1.asm: Assembler messages:", "obj/a-x1.asm:32: Error: no such instruction: `x'" };
+    EXPECT_EQ(read(lines), "error||-1|obj/a-x1.asm:32: Error: no such instruction: `x'\n");
+    EXPECT_EQ(read(lines, m_root / "a.bas"), "error|a.bas|-1|no such instruction: `x'\n");
+}
+
 TEST(FbcOutputTests, OtherLinesKeepTheirText) {
     const auto samples = lines({
         R"(C:\fb\bin\win64\ld.exe: obj/undef.o:fake:(.text+0x9): undefined reference to `NOPE')",
@@ -123,6 +211,9 @@ TEST(FbcOutputTests, OtherLinesKeepTheirText) {
         "print (1) error 2 of 3",
         "(1) error 2: no file",
         "a.bas(1) error : no number",
+        "make: *** [Makefile:3: m.o] Error 1",
+        "12:30:15: error",
+        "gcc.exe: error: a.c: No such file or directory",
         "\ttext with a tab",
     });
     for (const auto& line : samples) {

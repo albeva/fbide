@@ -55,7 +55,7 @@ void ProjectGeneralPage::create() {
         oneCall->SetName("oneCall");
         oneCall->SetToolTip(tr("oneCallNote"));
     });
-    if (&m_project == getContext().getWorkspaceManager().getProject()) { // is the one that runs
+    if (getContext().getWorkspaceManager().hasOwnOptions(m_project)) { // can be run
         vbox(tr("computer"), { .margin = false }, [&] {
             labels.push_back(row("parameters", [&] { return textField(m_options.parameters, fill); }));
         });

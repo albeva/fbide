@@ -131,7 +131,7 @@ void ProjectBuildPage::createNameRow() {
 
 void ProjectBuildPage::createCompilerTab() {
     page(m_tabs, tr("compiler.title"), [&] {
-        if (&m_project == getContext().getWorkspaceManager().getProject()) { // the others are built with that of the open one
+        if (getContext().getWorkspaceManager().hasOwnOptions(m_project)) { // the others are built with that of their user
             m_configurationLabel = row("compiler.configuration", [&] {
                 m_configuration = choice(wxArrayString {}, { .proportion = 1, .expand = false });
                 m_configuration->SetMinSize(FromDIP(wxSize(kConfigurationWidth, -1)));

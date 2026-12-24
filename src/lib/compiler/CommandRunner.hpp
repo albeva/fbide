@@ -52,18 +52,23 @@ public:
 private:
     void onOutput(const wxArrayString& lines);
     void onEnd(const ProcessResult& result);
+    /// Show in the output list that the command failed, and why.
+    void showFailure(const wxString& failure);
 
     Context& m_ctx;
     BuildReport& m_report;
     When m_when;
     Callback m_onDone;
     wxString m_command;
+    std::filesystem::path m_directory; ///< Where it runs.
     std::chrono::steady_clock::time_point m_started {};
     AsyncProcess* m_process = nullptr; ///< Deletes itself.
     bool m_stopped = false;            ///< The user ended it.
     std::size_t m_logged = 0;          ///< Number of characters in the log.
     std::size_t m_leftOut = 0;         ///< Number of lines that were too many for it, without `m_last`.
     std::deque<wxString> m_last;       ///< The latest of these, for the end of the log.
+    wxArrayString m_errors;            ///< The first lines that are an error in a file.
+    std::deque<wxString> m_ending;     ///< The last lines of all.
 };
 
 } // namespace fbide

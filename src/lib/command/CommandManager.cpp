@@ -23,6 +23,7 @@
 #include "help/HelpManager.hpp"
 #include "settings/SettingsDialog.hpp"
 #include "sidebar/SideBarManager.hpp"
+#include "ui/CompilerLog.hpp"
 #include "ui/UIManager.hpp"
 #include "ui/utilities/SystemShell.hpp"
 #include "update/UpdateManager.hpp"
@@ -333,7 +334,9 @@ void CommandManager::onCut(wxCommandEvent&) {
 }
 
 void CommandManager::onCopy(wxCommandEvent&) {
-    if (auto* doc = m_ctx.getDocumentManager().getActive()) {
+    if (auto& log = m_ctx.getUIManager().getCompilerLog(); log.HasFocus()) {
+        log.Copy();
+    } else if (auto* doc = m_ctx.getDocumentManager().getActive()) {
         doc->getEditor()->Copy();
     }
 }
@@ -345,7 +348,9 @@ void CommandManager::onPaste(wxCommandEvent&) {
 }
 
 void CommandManager::onSelectAll(wxCommandEvent&) {
-    if (auto* doc = m_ctx.getDocumentManager().getActive()) {
+    if (auto& log = m_ctx.getUIManager().getCompilerLog(); log.HasFocus()) {
+        log.SelectAll();
+    } else if (auto* doc = m_ctx.getDocumentManager().getActive()) {
         doc->getEditor()->SelectAll();
     }
 }
@@ -425,7 +430,7 @@ void CommandManager::onMinimap(wxCommandEvent& event) {
 }
 
 void CommandManager::onCompilerLog(wxCommandEvent&) {
-    m_ctx.getCompilerManager().showCompilerLog();
+    m_ctx.getUIManager().showCompilerLog();
 }
 
 void CommandManager::onCompile(wxCommandEvent&) {

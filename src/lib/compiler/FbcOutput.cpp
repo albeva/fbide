@@ -36,6 +36,50 @@ auto resolve(const std::filesystem::path& directory, const std::string_view name
     return (directory / toFsPath(wxString::FromUTF8(name.data(), name.size()))).lexically_normal();
 }
 
+/// Parse a line of gcc, such as "a.c:3:7: error: text", or of the assembler, "a.asm:3: Error: text".
+auto parseGccLine(const std::string_view view, const std::filesystem::path& directory) -> std::optional<FbcMessage> {
+    using enum FbcSeverity;
+    constexpr std::array<std::pair<std::string_view, FbcSeverity>, 8> kinds { {
+        { "error: ", Error },
+        { "fatal error: ", Error },
+        { "warning: ", Warning },
+        { "note: ", Note },
+        { "Error: ", Error },
+        { "Fatal error: ", Error },
+        { "Warning: ", Warning },
+        { "Info: ", Note },
+    } };
+    for (auto colon = view.find(':'); colon != std::string_view::npos; colon = view.find(':', colon + 1)) {
+        auto rest = view.substr(colon + 1);
+        const int line = takeNumber(rest);
+        if (colon == 0 || line < 0) {
+            continue;
+        }
+        if (auto column = rest; take(column, ":") && takeNumber(column) >= 0) {
+            rest = column;
+        }
+        if (!take(rest, ": ")) {
+            continue;
+        }
+        for (const auto& [name, severity] : kinds) {
+            if (take(rest, name)) {
+                return FbcMessage {
+                    .file = resolve(directory, view.substr(0, colon)),
+                    .line = line,
+                    .severity = severity,
+                    .text = wxString::FromUTF8(rest.data(), rest.size()),
+                };
+            }
+        }
+    }
+    // Lines that say where the next message belongs
+    if (view.starts_with("In file included from ") || view.ends_with(": At top level:") || view.ends_with(": Assembler messages:")
+        || (view.find(": In function ") != std::string_view::npos && view.ends_with(':'))) {
+        return FbcMessage { .severity = Note, .text = wxString::FromUTF8(view.data(), view.size()) };
+    }
+    return std::nullopt;
+}
+
 /// Remove the name of the linker from the start of `text`, such as `C:\fb\bin\ld.exe: `.
 auto takeLinker(std::string_view& text) -> bool {
     for (const std::string_view tool : { "ld.exe:", "ar.exe:", "ld:", "ar:" }) {
@@ -106,7 +150,7 @@ auto fbide::parseFbcLine(const wxString& line, const std::filesystem::path& dire
             .text = wxString::FromUTF8(rest.data(), rest.size()),
         };
     }
-    return { .text = line };
+    return parseGccLine(view, directory).value_or(FbcMessage { .text = line });
 }
 
 auto fbide::parseFbcIncludes(

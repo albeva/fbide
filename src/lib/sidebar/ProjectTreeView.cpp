@@ -8,6 +8,9 @@
 #include "DragLabel.hpp"
 #include "FileIcons.hpp"
 #include "app/Context.hpp"
+#include "command/CommandEntry.hpp"
+#include "command/CommandId.hpp"
+#include "command/CommandManager.hpp"
 #include "config/ConfigManager.hpp"
 #include "document/Document.hpp"
 #include "document/DocumentManager.hpp"
@@ -30,6 +33,9 @@ constexpr int kMenuActionBase = FileActions::OwnerFirst;
 constexpr int kMenuActionLast = kMenuActionBase + static_cast<int>(Project::Action::Settings);
 /// Opens a project that the open one uses in place of that.
 constexpr int kMenuOpenProject = kMenuActionLast + 1;
+
+/// The commands in the menu of a project.
+constexpr std::array kBuildCommands { CommandId::Compile, CommandId::CompileAndRun, CommandId::Run, CommandId::Rebuild, CommandId::Clean };
 
 /// How often a drag checks for scrolling and for a folder to open.
 constexpr int kDragTickMs = 100;
@@ -90,6 +96,9 @@ ProjectTreeView::ProjectTreeView(wxWindow* parent, Context& ctx)
 , m_ctx(ctx)
 , m_actions(ctx, this) {
     SetImageList(FileIcons::images());
+    for (const auto id : kBuildCommands) {
+        Bind(wxEVT_MENU, &ProjectTreeView::onBuildCommand, this, +id);
+    }
     m_dragTimer.Bind(wxEVT_TIMER, &ProjectTreeView::onDragTimer, this);
     wxTheApp->Bind(wxEVT_ACTIVATE_APP, &ProjectTreeView::onActivateApp, this);
     AddRoot(wxEmptyString); // is hidden, the projects are below it
@@ -465,6 +474,10 @@ void ProjectTreeView::onItemMenu(wxTreeEvent& event) {
             }
         }
     };
+    if (node->parent == nullptr) {
+        appendBuildCommands(menu, project);
+        menu.AppendSeparator();
+    }
     if (node->isFolder()) {
         append({ Action::AddFolder, Action::AddSourceFile, Action::AddHeaderFile, Action::AddExisting });
         menu.AppendSeparator();
@@ -506,6 +519,25 @@ void ProjectTreeView::appendBuildItems(wxMenu& menu, const Node& node) const {
         item->Check(project.isExcluded(&node));
         item->Enable(!project.isExcluded(node.parent)); // else the folder has the say
     }
+}
+
+void ProjectTreeView::appendBuildCommands(wxMenu& menu, const Project& project) const {
+    auto& commands = m_ctx.getCommandManager();
+    const bool isIdle = commands.find(+CommandId::Rebuild)->isEnabled();
+    for (const auto id : kBuildCommands) {
+        const bool runs = id == CommandId::CompileAndRun || id == CommandId::Run;
+        if (runs && (project.getCapabilities() & +ProjectBase::Capability::Run) == 0) {
+            continue; // a library
+        }
+        menu.Append(+id, m_ctx.tr("commands." + commands.find(+id)->name + ".name"))->Enable(isIdle);
+    }
+}
+
+void ProjectTreeView::onBuildCommand(wxCommandEvent& event) {
+    if (const auto* node = nodeFor(GetSelection()); node != nullptr) {
+        m_ctx.getWorkspaceManager().setProjectToBuild(projectOf(*node));
+    }
+    event.Skip();
 }
 
 void ProjectTreeView::onMenuAction(wxCommandEvent& event) {

@@ -93,6 +93,18 @@ public:
     /// The currently open persistent project, or nullptr when none is open.
     [[nodiscard]] auto getProject() const -> Project* { return m_project.get(); }
 
+    /// The project that is built and run: the open one, or the one of those it uses that the user
+    /// chose instead. Null when none is open.
+    [[nodiscard]] auto getProjectToBuild() const -> Project*;
+
+    /// Choose `project`, which is one of `getProjects`. From then on it is built as if it were open
+    /// itself, with its own `options.ini`. The first time it gets the target with the same name as that of the open one.
+    void setProjectToBuild(Project& project);
+
+    /// Whether the user can choose the target, compiler configuration and run parameters of `project`:
+    /// for the open one, and the one to build. The others are built with those of their user.
+    [[nodiscard]] auto hasOwnOptions(const Project& project) const -> bool { return &project == m_project.get() || &project == getProjectToBuild(); }
+
     /// The projects that the open one uses, each once: first its own `[dependencies]`, in
     /// that order, then those of each of them. They are for the tree and the editor. A
     /// build uses the copies in `Project::getDependencies`.
@@ -113,8 +125,12 @@ public:
     /// that has the file.
     [[nodiscard]] auto getDocumentOf(const Project::Node& file) const -> Document&;
 
-    /// The project with the settings to compile the files of `project` with. For a used one
-    /// that is the copy with the target and the compiler configuration of the open project;
+    /// The project whose build compiles the files of `project`: the one to build, or the open one when
+    /// that doesn't use `project`.
+    [[nodiscard]] auto getBuildRoot(const Project& project) const -> Project&;
+
+    /// The project with the settings to compile the files of `project` with. For one that is used
+    /// by its `getBuildRoot`, that is the copy with the target and the compiler configuration of that;
     /// don't keep it. Else it is `project` itself.
     [[nodiscard]] auto getBuildProject(const ProjectBase& project) const -> const ProjectBase&;
 
@@ -207,9 +223,8 @@ public:
     /// names an owned project.
     [[nodiscard]] auto contains(const ProjectBase* project) const -> bool;
 
-    /// What Compile and Run work with — the shared ephemeral for a standalone
-    /// document, or the open persistent project for a file of any project. When no
-    /// document is active it is the open project too, or `nullptr` without one.
+    /// What Compile and Run work with — `getProjectToBuild` while a project is open, whichever
+    /// document is active. Else the shared ephemeral, or `nullptr` when no document is active.
     /// Pure query: it does not touch the ephemeral's build context — call
     /// `onActiveDocumentChanged` first to keep that in sync.
     [[nodiscard]] auto getActiveProject() const -> ProjectBase*;

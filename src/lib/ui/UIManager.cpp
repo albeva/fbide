@@ -181,23 +181,6 @@ void UIManager::createMainFrame() {
     refreshConfigurationDisplay();
     m_aui.Update();
 
-    // Create the compiler log dialog up-front, hidden. BuildTask
-    // populates it as soon as compilation starts, so showing the
-    // dialog later only flips visibility — content is already there.
-    m_compilerLog = make_unowned<CompilerLog>(m_frame, m_ctx.tr("dialogs.log.title"));
-    m_compilerLog->create(m_ctx);
-    m_compilerLog->Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& event) {
-        // Hide instead of destroy on a normal (vetoable) user close, but let
-        // a forced close through — e.g. the macOS dock "Quit", which walks
-        // every top-level window: vetoing it there crashes the shutdown.
-        if (!event.CanVeto()) {
-            event.Skip();
-            return;
-        }
-        event.Veto();
-        m_compilerLog->Hide();
-    });
-
     m_frame->Show();
 }
 
@@ -246,8 +229,8 @@ void UIManager::refreshAuiArt() const {
     if (auto* art = m_ctx.getDocumentManager().notebook().GetArtProvider()) {
         art->UpdateColoursFromSystem();
     }
-    if (m_sideBar != nullptr) {
-        if (auto* art = m_sideBar->GetArtProvider()) {
+    for (const auto* notebook : { m_sideBar.get(), m_output.get() }) {
+        if (auto* art = notebook != nullptr ? notebook->GetArtProvider() : nullptr) {
             art->UpdateColoursFromSystem();
         }
     }
@@ -420,10 +403,7 @@ void UIManager::configureToolBar() {
         const auto& items = cfg.layout().at("toolbar");
         const auto& commands = cfg.locale().at("commands");
 
-        // The configuration combobox is one of two mutually exclusive
-        // surfaces — when the user routes configurations to the status
-        // bar, the combobox is omitted entirely rather than created and
-        // hidden.
+        m_toolbarContent = getToolbarContent();
         const bool firstBuild = (m_auiToolbar == nullptr);
 
         if (firstBuild) {
@@ -432,13 +412,13 @@ void UIManager::configureToolBar() {
                 wxAUI_TB_DEFAULT_STYLE | wxAUI_TB_GRIPPER | wxAUI_TB_OVERFLOW
             );
         } else {
-            // Rebuild in place (the preference toggled at runtime). Drop
-            // the combobox and every tool, then re-add from layout below
-            // so the combobox lands at its layout position — wxAuiToolBar
+            // Rebuild in place. Drop
+            // the comboboxes and every tool, then re-add from layout below
+            // so all land at their layout position — wxAuiToolBar
             // has no positional insert. Command→toolbar binds stay valid
             // (same toolbar object, same tool ids re-added), so we re-sync
             // each tool's state via update() instead of re-pushing binds.
-            m_ctx.getCompilerManager().destroyConfigurationCombo();
+            m_ctx.getCompilerManager().destroyCombos();
             m_auiToolbar->Clear();
         }
 
@@ -460,10 +440,13 @@ void UIManager::configureToolBar() {
             const auto help = locale.get_or("help", "");
 
             // Configuration is a custom control (combobox), not a tool
-            // button, and only present in the toolbar-hosted mode.
-            // CompilerManager owns the widget; UIManager just hosts it.
+            // button. The one with the projects comes before it.
+            // CompilerManager owns the widgets; UIManager just hosts them.
             if (entry->id == +CommandId::Configuration && entry->kind == wxITEM_DROPDOWN) {
-                if (wantsConfigurationCombo()) {
+                if (m_toolbarContent.projects) {
+                    m_auiToolbar->AddControl(m_ctx.getCompilerManager().createProjectCombo(m_auiToolbar), name);
+                }
+                if (m_toolbarContent.configurations) {
                     m_auiToolbar->AddControl(
                         m_ctx.getCompilerManager().createConfigurationCombo(m_auiToolbar),
                         name
@@ -478,14 +461,17 @@ void UIManager::configureToolBar() {
                 continue;
             }
 
+            if (firstBuild) {
+                entry->binds.push_back(m_auiToolbar); // also for one that comes later
+            }
+            const bool needsProject = entry->id == +CommandId::Rebuild || entry->id == +CommandId::Clean;
+            if (m_toolbarContent.isProject ? entry->id == +CommandId::QuickRun : needsProject) {
+                continue; // can't be used now
+            }
             m_auiToolbar->AddTool(entry->id, name, bitmap, help, entry->kind);
             m_auiToolbar->SetToolLongHelp(entry->id, help);
-            if (firstBuild) {
-                entry->binds.push_back(m_auiToolbar);
-            } else {
-                // Re-sync enabled / checked onto the freshly re-added tool.
-                entry->update();
-            }
+            // Sync enabled / checked onto the freshly added tool.
+            entry->update();
         }
 
         m_auiToolbar->Realize();
@@ -514,20 +500,23 @@ void UIManager::createStatusBar() {
     m_statusBar.create(m_frame);
 }
 
-auto UIManager::wantsConfigurationCombo() const -> bool {
-    // Only when there is something to pick: a menu-visible configuration, or the
-    // targets of the open project. An empty combobox is just dead toolbar real
-    // estate.
+auto UIManager::getToolbarContent() const -> ToolbarContent {
+    // A combobox only when there is something to pick. For the configurations that is
+    // a menu-visible one, or the targets of the open project.
     const bool inStatusBar = m_ctx.getConfigManager().config().get_or("commands.configurationInStatusBar", false);
-    return !inStatusBar
-        && (m_ctx.getWorkspaceManager().getProject() != nullptr || !m_ctx.getCompilerManager().catalog().menuConfigs().empty());
+    const auto projects = m_ctx.getWorkspaceManager().getProjects();
+    return {
+        .configurations = !inStatusBar && (!projects.empty() || !m_ctx.getCompilerManager().catalog().menuConfigs().empty()),
+        .projects = projects.size() > 1,
+        .isProject = !projects.empty(),
+    };
 }
 
 void UIManager::refreshConfigurationDisplay() {
     // Rebuild the toolbar whenever the current state diverges from the wanted
-    // one — covers both the pref toggle and the catalog-emptied /
-    // catalog-refilled transitions.
-    if (m_ctx.getCompilerManager().hasConfigurationCombo() != wantsConfigurationCombo()) {
+    // one — covers the pref toggle, the catalog-emptied / catalog-refilled
+    // transitions, and projects that come and go.
+    if (m_toolbarContent != getToolbarContent()) {
         configureToolBar();
     }
     m_statusBar.applyPreference();
@@ -546,17 +535,26 @@ void UIManager::createLayout() {
             .PaneBorder(false)
     );
 
-    // Console / output pane (bottom, hidden by default)
-    m_console = make_unowned<OutputConsole>(m_frame.get(), m_ctx);
+    // Output pane (bottom, hidden by default)
+    m_output = make_unowned<wxAuiNotebook>(
+        m_frame, wxID_ANY,
+        wxDefaultPosition, wxDefaultSize,
+        wxAUI_NB_TOP | wxAUI_NB_SCROLL_BUTTONS
+    );
+    m_console = make_unowned<OutputConsole>(m_output.get(), m_ctx);
     m_console->create();
+    m_output->AddPage(m_console, m_ctx.tr("panels.results.columns.message"));
+    m_compilerLog = make_unowned<CompilerLog>(m_output.get(), m_ctx);
+    m_compilerLog->create();
+    m_output->AddPage(m_compilerLog, m_ctx.tr("panels.log.title"));
 
     auto* entry = m_ctx.getCommandManager().find(+CommandId::Result);
     if (entry == nullptr) {
-        wxLogError("Entry is missing for the result console");
+        wxLogError("Entry is missing for the output pane");
         return;
     }
     m_aui.AddPane(
-        m_console,
+        m_output,
         wxAuiPaneInfo()
             .Name(entry->name)
             .Caption(m_ctx.tr("panels.results.title"))
@@ -657,11 +655,28 @@ void UIManager::syncProjectCommands() {
 void UIManager::setCompilerState(const UIState state) {
     m_compilerState = state;
     syncBuildCommands();
+    if (state == UIState::Compiling) {
+        m_statusBar.startProgress();
+    } else {
+        m_statusBar.endProgress();
+    }
 }
 
-void UIManager::showConsole(const bool show) {
+void UIManager::showConsole() {
+    if (!m_aui.GetPane(m_output).IsShown()) {
+        m_output->SetSelection(static_cast<std::size_t>(m_output->GetPageIndex(m_console)));
+        showOutput();
+    }
+}
+
+void UIManager::showCompilerLog() {
+    m_output->SetSelection(static_cast<std::size_t>(m_output->GetPageIndex(m_compilerLog)));
+    showOutput();
+}
+
+void UIManager::showOutput() {
     if (auto* entry = m_ctx.getCommandManager().find(+CommandId::Result)) {
-        entry->setChecked(show);
+        entry->setChecked(true);
     }
 }
 
@@ -743,6 +758,7 @@ void UIManager::updateSettings() {
     for (auto* doc : m_ctx.getWorkspaceManager().documents()) {
         doc->updateSettings();
     }
+    m_compilerLog->updateSettings();
     // Start/stop the auto-reload watcher if its toggle changed.
     m_ctx.getDocumentManager().refreshAutoReload();
     refreshConfigurationDisplay();

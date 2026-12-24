@@ -12,16 +12,17 @@ namespace fbide {
 /// How bad a line of compiler output is.
 enum class FbcSeverity : std::uint8_t {
     None, ///< Not a message about a source file.
+    Note, ///< Of gcc: explains the message before or after it.
     Warning,
     Error,
 };
 
 /// One line of compiler output.
 struct FbcMessage final {
-    std::filesystem::path file {}; ///< Source file. Empty for severity `None`.
+    std::filesystem::path file {}; ///< Source file. Empty for severity `None`, and for some notes.
     int line = -1;                 ///< Line in the file, -1 if the message has none.
     FbcSeverity severity = FbcSeverity::None;
-    int number = -1;  ///< Number of the error or warning, -1 for severity `None`.
+    int number = -1;  ///< Number of the error or warning, -1 when it is not from fbc.
     wxString text {}; ///< The message. The whole line for severity `None`.
 };
 
@@ -38,8 +39,9 @@ struct LinkedObjects final {
     std::unordered_map<wxString, std::filesystem::path> sources {};
 };
 
-/// Parse a line such as `src\a.bas(3) warning 4(2): text`. A relative file name
-/// starts at `directory`, the one `fbc` was started in. Doesn't access the disk.
+/// Parse a line such as `src\a.bas(3) warning 4(2): text`, or one of gcc or the assembler, such as
+/// `a.c:3:7: warning: text`. A relative file name starts at `directory`, the one that the
+/// compiler was started in. Doesn't access the disk.
 [[nodiscard]] auto parseFbcLine(const wxString& line, const std::filesystem::path& directory) -> FbcMessage;
 
 /// Parse the output of a `fbc -showincludes` run that compiled `source`. Both it

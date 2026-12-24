@@ -108,6 +108,8 @@ struct BuildSettings final {
 
     /// The target with this `id`; null for *Default*, and when there is none.
     [[nodiscard]] auto findTarget(BuildTarget::Id id) const -> const BuildTarget*;
+    /// The id of the target that is called `name`, ignoring case. Invalid when there is none.
+    [[nodiscard]] auto findTargetId(const wxString& name) const -> BuildTarget::Id;
 
     /// Whoever changes the dependencies of a project calls this. The file has them in the
     /// order of their ids, which mean nothing, so the order has to come from the paths.

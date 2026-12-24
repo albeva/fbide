@@ -27,6 +27,11 @@ auto BuildSettings::findTarget(const BuildTarget::Id id) const -> const BuildTar
     return it != targets.end() ? &*it : nullptr;
 }
 
+auto BuildSettings::findTargetId(const wxString& name) const -> BuildTarget::Id {
+    const auto it = std::ranges::find_if(targets, [&name](const BuildTarget& target) { return target.name.IsSameAs(name, false); });
+    return it != targets.end() ? it->id : BuildTarget::Id {};
+}
+
 void BuildSettings::sortDependencies() {
     std::ranges::sort(dependencies, {}, &BuildDependency::path);
 }

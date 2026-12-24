@@ -234,9 +234,9 @@ A configuration that was deleted, or that this computer doesn't have, is replace
 for a standalone file.
 
 **One dropdown in the toolbar** picks what the next build uses. It shows *Default* and the targets
-when the project is what gets built, and the compiler configurations for a standalone file. So
-nothing moves when the user goes from one to the other. The same with the setting that puts the
-configurations into the status bar: field and menu have the targets for a project.
+while a project is open, and else the compiler configurations for the active file. The same with the setting
+that puts the configurations into the status bar: field and menu have the targets for a project.
+Before it is the one with the [project to build](#project-to-build), when there are several.
 
 ### Incremental and parallel build
 
@@ -314,8 +314,11 @@ Reading the record is another 5 ms.
 
 - As many compiles at once as the processor has threads. Adjustable in FBIde's
   settings, page Compiler, as it depends on the machine (`processes` in `[build]`, 0 for automatic).
-- They are started bit by bit, 20 ms at a time, as starting one blocks the UI for about 6 ms. On
-  Windows they run with a lower priority than FBIde.
+- They are started bit by bit, 20 ms at a time with a pause of 10 ms, as starting one blocks the UI for about
+  6 ms, and wxWidgets can't do it on another thread. On Windows they run with a lower priority than FBIde.
+- **All other work is done on a background thread**, as many users have old computers, where it takes much
+  longer than in the measurements here: planning, reading what each compiler has made, the record, the output
+  folder with copies of libraries, and Clean.
 - An error in one module doesn't stop the others. Linking is skipped.
 - A module is recorded only after success, so an interrupted build is never taken as
   complete. The record is saved however the build ends, so the next one goes on from there.
@@ -330,19 +333,20 @@ build of FBIde.
 
 | Build | Time |
 |---|---|
-| First, or after a change in an include that all have | 16 to 19 s |
+| First, or after a change in an include that all have | 5 to 19 s, with the same program on the same computer |
 | After a change in one module | 1.8 s |
 | Without a change | below 0.1 s |
 | In one call | 120 s |
 
-The longest time that the UI was blocked, in four first builds each:
+The longest time that the UI was blocked in a first build, and how often it was more than 50 ms. *Before* is
+without the background thread and with the log in a window, measured on the same day:
 
-| | Log closed | Log open |
-|---|---|---|
-| Without warnings | 0.16 to 0.24 s | 0.15 to 0.40 s |
-| 2,000 warnings | 0.32 to 0.60 s | 0.21 to 0.57 s |
+| | Messages, before | Messages | Log, before | Log |
+|---|---|---|---|---|
+| Without warnings | 0.15 to 0.16 s, 13 times | up to 0.06 s, 0 or 1 times | 0.15 s, 17 times | up to 0.08 s, 0 to 7 times |
+| 2,000 warnings | 0.22 s, 14 times | 0.05 s, in half of the builds once 0.23 s | 0.37 s, 20 times | 0.10 s, 10 to 15 times |
 
-It was more than 50 ms about 10 to 25 times per build.
+What is left is starting the compilers and drawing the new lines.
 
 ### Build in one call
 
@@ -364,22 +368,57 @@ effect there. The setting *Build in one call* still counts, at that price.
 - **Status bar:** `Compiling 3 of 12: src/util.bas`, with the file that takes longest so far, then
   `Build failed: 2 errors, 1 warning (1.4 s)` or `Build done: 3 files compiled (1.4 s)`. Nothing
   for a standalone file.
+- **Progress bar** at the end of that text, after 0.3 s, so that it doesn't flash for a quick build. It has the
+  share of the steps that are done. With several projects each gets an equal part, as the steps of the later
+  ones aren't known yet. While there is nothing to count, it only moves: during the plan, for a standalone
+  file, and in one call.
 - **Output list:** errors and warnings with an icon, grouped by module, shown as soon
   as that module is done. A failed link names the source file, not the object file.
   With debug information the linker also knows the line. The file is shown relative to the root of the open
   project, such as `src/net.bas` or `../engine/draw.bas`, and absolute on another drive. For a standalone file
   it is relative to its folder, or absolute when it isn't in there. The list keeps the whole path for the
   double click, and its column grows with the texts.
-- **Compiler log:** every command with its reason, output and time.
+- **Messages of gcc and the assembler**, which `fbc` uses for files that it makes and then deletes. An error in
+  such a file, for example in an `asm` block, is shown for the module that it was made from, without a line. A
+  warning is only in the log, as it is about C code that the user hasn't written: a build of the FreeBASIC
+  compiler with `-O 2` has 56 of them. When gcc names a source file, as it does with `-g`, the message is
+  like one of `fbc`. Code and notes that gcc adds to a message are only in the log.
+- **Compiler log**, a tab next to the output list. View > Show log or a right click on the list goes there. The
+  output pane opens by itself for messages only, with the list, and never changes the tab that the user sees.
+  For each step the log has one line, then the command in grey, then what the compiler wrote, with errors and
+  warnings in colour. A double click on a message opens the file. The last line is that of the status bar. It
+  scrolls along unless the user has scrolled up or selected something. See the [example](#example-of-the-log).
 - **Jump to the first error**, not to a warning, once per build. Not when the user has typed,
   moved the caret or gone to another file since the build started.
-- **Commands:** the status bar has `Before the build: tools\make-version.cmd`. The log has the command,
+- **Commands:** status bar and log have `Before the build: tools\make-version.cmd`. The log has
   what it writes while it runs, its exit code and time. When it fails, status bar and output list
-  say which one did, with the exit code.
+  say which one did, with the exit code. The list then has the errors that the command wrote in the form of
+  `fbc` or gcc, 100 at most, or else its last 5 lines. Relative names start at the project folder, so a file
+  can be opened when a tool in another folder writes the full path.
 - **Nothing to do** is reported as `Up to date`.
 - **Several projects:** the progress starts with the name of the project, such as `engine: Compiling 1 of 3:
-  draw.bas`. The log has a line with the path of the `.fbp` before the steps of each. The summary counts all
+  draw.bas`. The log has a title and the path of the `.fbp` before the steps of each. The summary counts all
   of them, without the files of those built in one call.
+
+#### Example of the log
+
+```
+Build: Demo (Debug)
+[1/3] src/util.bas (0.2 s) - changed: inc/util.bi
+"C:\FreeBASIC\fbc64.exe" -showincludes -c -g -exx -o .fbide\build\d4Rb9nW\obj\util-k3Lm8Xc.o src\util.bas
+src\util.bas(3) warning 1(1): Passing scalar as pointer
+[2/3] main.bas (0.3 s) - changed: inc/util.bi
+"C:\FreeBASIC\fbc64.exe" -showincludes -c -m main -g -exx -o .fbide\build\d4Rb9nW\obj\main-p9Tn2Hd.o main.bas
+[3/3] Linking bin/Debug/demo.exe (0.4 s)
+"C:\FreeBASIC\fbc64.exe" -x bin\Debug\demo.exe -g -exx .fbide\build\d4Rb9nW\obj\main-p9Tn2Hd.o ...
+Generated file: C:\Projects\demo\bin\Debug\demo.exe
+FBIde 0.5.3, FreeBASIC Compiler - Version 1.10.1 (2023-12-24), built for win64 (64bit), Windows 11
+Build done: 2 files compiled, 1 warning (0.8 s)
+
+Run: demo.exe
+"C:\Projects\demo\bin\Debug\demo.exe"
+Exit code: 0 (5.3 s)
+```
 
 `FbcOutput` reads the messages. A file or folder name may contain parentheses, such as
 `d (x86)`, and the line number may be missing. `ResourceScript` reads those of GoRC, which have several
@@ -387,20 +426,41 @@ lines, and those of `windres`, which other builds of `fbc` use. **Not tested** w
 
 ### Commands
 
+While a project is open, all of them work with the project, whichever file is active, also a standalone one. So a
+standalone file can't be compiled then: it needs another window, or the project closed.
+
 | Command | In a project |
 |---|---|
-| Compile, Compile and Run, Run | The project, whichever of its files is active, or when no file is open |
+| Build, Build & Run, Run | The project |
 | Rebuild *(new)* | Clean, then build. The projects it uses are only brought up to date |
 | Clean *(new)* | Delete objects, record and output of the chosen target. Not in the projects it uses, and not the copies of their dynamic libraries |
 | Compile File *(new)* | Look for errors in the active `.bas`, with the settings of its own project. No link, and nothing is recorded |
 | Stop | Ends all running compilers and scripts |
 | Quick Run | Not available: it runs a copy of one file, which isn't the program |
 
-With a file of a [used project](#in-the-tree) active, all of them but Compile File are those of the open project,
-and so is the dropdown.
+They are in the Run menu. The toolbar has buttons for Build, Run, Build & Run and, only without a project, Quick Run.
+Rebuild and Clean have icons too, so they can be added to `toolbar` in `layout.ini`, and show only with a project.
+The top item of each project in the tree has Build, Build & Run, Run, Rebuild and Clean in its menu, and makes that
+project the one to build. In the code, Build is still `CommandId::Compile`.
 
 Libraries can only be compiled, not run. Rebuild, Clean and Compile File are off for a standalone
 file.
+
+#### Project to build
+
+A project that uses others is a workspace. The toolbar then has a second dropdown with all projects of the tree,
+which picks the one that the commands work with. At first that is the open one.
+
+- The chosen one is built and run **as if it were open itself**: with its own targets, compiler configuration and run
+  parameters, which come from its own `options.ini` and are stored there. The dropdown with the targets has its targets.
+- The first time, when it has no `options.ini` yet, it gets the target with the same name as that of the open project.
+- The choice is stored in the `options.ini` of the open project, as the id in `[dependencies]`. When that
+  project is gone or can't be loaded, the open one takes its place.
+- The projects that it uses are built with it, as always. The open one isn't.
+- Choosing another one doesn't stop a build. When the project that is built leaves the workspace, its build ends.
+- **Compile File** and IntelliSense use the settings that a file has in a build of the chosen project, or in one of
+  the open project when the chosen one doesn't use the file.
+- Tabs, session and tree stay those of the open project.
 
 **Run needs a build that succeeded.** When the last build failed or was stopped, Run asks whether to
 compile first, as when nothing was built yet. Else an older program would start without a word.
@@ -414,15 +474,16 @@ file can't be deleted, for example as the program runs, there is a message, the 
 next try, and Rebuild stops. What a link left that was stopped stays, too.
 
 **Compile File is off for a `.bi`.** An include has no meaning without the files that include it.
-Compile checks it with these.
+Build checks it with these.
 
-When another FBIde builds the project, Compile, Rebuild and Clean say so and do nothing.
+When another FBIde builds the project, Build, Rebuild and Clean say so and do nothing.
 
-A standalone file that is active still builds by itself, as today. When it is one that
-can't be compiled, such as a text file, the commands are off, also with a project open.
+Without a project the active file builds by itself. When it is one that
+can't be compiled, such as a text file, the commands are off.
 
-Unsaved files of the project are saved before the build, after one question for all
-of them. A setting turns the question off.
+Unsaved files are saved before the build, after one question for all
+of them. A setting turns the question off. That includes files of no project, as the build may use them: an include
+from another folder, or a C file that a command compiles. Only a file without a name stays as it is.
 
 ### Projects that use other projects
 
@@ -474,7 +535,8 @@ comes before that in the command line.
   FreeBSD and macOS.
 - A build has a private copy of each dependency: a `Project` loaded from its `.fbp`, which gets target and compiler
   configuration in memory. So all functions that use the chosen target work for it. The copy never writes
-  a file, and its own choice in `options.ini` doesn't count. Its build folder is the
+  a file, and its own choice in `options.ini` doesn't count, unless it is the [project to build](#project-to-build) itself.
+  Its build folder is the
   one that it has when it is opened itself, so nothing is compiled twice.
 - A library without modules, which has only include files, can't be built. Its folder belongs into the include
   folders of the project then.
@@ -497,7 +559,8 @@ says why. It has no menu. FBIde tries again when the user comes back from anothe
   drag, exclude, main file, settings. Nothing can be dragged from one project to another. The menu of
   its top item also has *Open Project*, which opens it in place of the open one.
 - **Its settings dialog** leaves out *This computer* and the compiler configuration, as a build takes neither
-  from it. So nothing is ever written to its `options.ini`.
+  from it. The [project to build](#project-to-build) has both. Nothing is written to the `options.ini` of a project
+  before it is chosen as that.
 - **Its `.fbp`** is saved after each change, like that of the open project. When another program has changed it, the same
   question comes with its path, and *Load from Disk* loads only this project again. Its open files without unsaved
   changes take their type, encoding and line endings from there. A `.fbp` of a used project that is gone isn't written again:
@@ -508,7 +571,7 @@ says why. It has no menu. FBIde tries again when the user comes back from anothe
   a file that has two names on disk can have two tabs. Type, encoding and line endings are stored in each project that has
   the file and is in the tree, when the file is saved or they are chosen.
 - **Compile File** and IntelliSense use the settings of the file's own project, with the target and
-  compiler configuration that the open one gives it.
+  compiler configuration that it has in a build of the project to build.
 - **When the open project doesn't use it any more**, it leaves the tree. Its open files stay open as
   standalone ones, unsaved changes included. A standalone file that belongs to a new one moves into it.
 - **Renaming, moving or deleting** in FBIde: all projects in the tree follow, also when it is a `.fbp` or a folder around it.
@@ -527,7 +590,7 @@ The session is that of the open project. It has the open files of all, see
 ### Commands before and after the build
 
 One command line each, for the shell of the system. Anything longer goes into a script file. Each
-target can have its own. They belong to Compile, Compile and Run, and Rebuild of a project, and not to
+target can have its own. They belong to Build, Build & Run, and Rebuild of a project, and not to
 Compile File, Clean, Run or a standalone file.
 
 - They run in the project root, with the environment of FBIde and these variables. Paths are absolute.
@@ -562,7 +625,7 @@ such as 1252, Node in UTF-8. Nothing tells which one it is. So each line that is
 that, and any other one in the code page of the console. Umlauts of Python and `fbc` are wrong then.
 
 **Much output.** The log gets the first 500,000 characters, then only the last 50 lines and how many were
-left out. 200,000 lines take 5 s in a debug build, with the log open, and block the UI for up to 0.4 s.
+left out.
 
 **Network folders.** `cmd` can't run in a folder such as `\\server\share`, and would use that of Windows.
 So a project there that has commands isn't built, with a message.
@@ -756,7 +819,7 @@ build=no
 ├── .gitignore                    # contains "*"
 └── snake/
     ├── session.ini               # tabs, carets, tree
-    ├── options.ini               # chosen target, compiler configurations, run parameters
+    ├── options.ini               # project to build, chosen target, compiler configurations, run parameters
     └── build/
         └── a4Tn8Rw/              # id of the target, or `default`
             ├── record.txt
@@ -771,7 +834,8 @@ build=no
 - The folder of a target that was removed stays, as it may come back with another branch.
 - New projects get `session=.fbide/snake/session.ini`. The folder of the session file is
   the project's folder for all of this.
-- Our own `.gitignore` keeps objects out of git without touching the user's.
+- Our own `.gitignore` keeps objects out of git without touching the user's. The folder is hidden and not
+  indexed, see [state folder](project-file-format.md#state-folder).
 
 `record.txt` has one entry per line. Modules refer to files by number, from 0, as many include
 the same ones. The first one is the source:
@@ -812,18 +876,24 @@ later phase, except that the file format reads and writes all keys from the star
 | `ResourceScript` | Functions that find the files a `.rc` uses, and read the messages of resource compilers | no |
 | `BuildCommands` | Struct with the commands of a build and their variables; a function for the call of the shell | no |
 | `CommandRunner` | Runs one of these commands, with its output in the log | yes |
-| `BuildReport` | Shows how a build goes: output list, jump to the first error, versions in the log, summary | yes |
+| `BuildReport` | Shows how a build goes: output list, jump to the first error, log, progress, summary | yes |
 | `BuildRunner` | Runs the plan with several `AsyncProcess`; shows progress | yes |
 | `BuildTask` | One `fbc` call for a standalone file, a project in one call, or Compile File; runs the program | yes |
 | `ProjectDependencies` | Struct with the projects that one needs, in the order in which they are built, and what is wrong with them; the function that loads them | no |
 | `CompilerManager` | Starts builds: questions, checks, locks, one project after the other, the command *before* | yes |
 
-`planBuild` gets the project and the record, looks at the files, and returns a list of steps with
-the commands to run. So the rules above can be tested without a compiler. `BuildRunner` and `BuildTask`
+`describeBuild` turns the project into a `BuildRequest`, without a look at a file. `planBuild` gets that and the
+record, looks at the files, and returns a list of steps with the commands to run. So the rules above can be
+tested without a compiler, and planning works on another thread while the project is changed or closed. `BuildRunner` and `BuildTask`
 have no common base. They share `BuildReport`, `CommandRunner` and the functions of `FbcOutput`.
 
 Points to watch:
 
+- **Threads.** `CompilerManager` has one `BackgroundWorker` (`utils`). It does one thing after the other, and hands
+  each result to the UI thread. What it works with must not be used on the UI thread meanwhile, so it gets no
+  `Project`, `Document` or `Context`: their data can change, and `Context::tr` isn't made for two threads. The
+  build record belongs to it alone. After each such step `CompilerManager::canGoOn` looks whether the project is
+  still there.
 - **No synchronous `wxExecute` in a build.** It runs a nested event loop, which was behind the
   startup crash in issue 127. `CompilerManager::askSystem` asks for the system and the version
   without it.

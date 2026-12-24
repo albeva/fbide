@@ -25,6 +25,11 @@ namespace {
 ///   90/100/90/140 layout left a lot of empty space on the right.
 constexpr std::array kWidthsNoConfig { -1, 80, 90, 60, 110 };
 constexpr std::array kWidthsWithConfig { -1, 80, 90, 130, 60, 110 };
+
+constexpr int kProgressWidth = 160;
+constexpr int kProgressRange = 1000;
+constexpr int kProgressTickMs = 100;
+constexpr int kTicksBeforeShown = 3;
 } // namespace
 
 void StatusBarHandler::create(wxFrame* frame) {
@@ -36,6 +41,13 @@ void StatusBarHandler::create(wxFrame* frame) {
     m_bar->SetStatusWidths(static_cast<int>(kWidthsWithConfig.size()), kWidthsWithConfig.data());
     frame->SetStatusText(m_ctx.tr("common.welcome"));
     m_bar->Bind(wxEVT_LEFT_DOWN, &StatusBarHandler::onClick, this);
+    m_progress = make_unowned<wxGauge>(m_bar, wxID_ANY, kProgressRange, wxDefaultPosition, wxDefaultSize, wxGA_HORIZONTAL | wxGA_SMOOTH);
+    m_progress->Hide();
+    m_progressTimer.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { drawProgress(); });
+    m_bar->Bind(wxEVT_SIZE, [this](wxSizeEvent& event) {
+        placeProgress();
+        event.Skip();
+    });
     applyPreference();
 }
 
@@ -107,6 +119,45 @@ void StatusBarHandler::refreshConfigurationField() const {
         return;
     }
     m_bar->SetStatusText(m_ctx.getCompilerManager().configurationStatusLabel(), cfgField);
+}
+
+void StatusBarHandler::startProgress() {
+    if (!m_progressTimer.IsRunning()) {
+        m_share.reset();
+        m_progressTicks = 0;
+        m_progressTimer.Start(kProgressTickMs);
+    }
+}
+
+void StatusBarHandler::endProgress() {
+    m_progressTimer.Stop();
+    if (m_progress != nullptr) {
+        m_progress->Hide();
+    }
+}
+
+void StatusBarHandler::drawProgress() {
+    if (++m_progressTicks < kTicksBeforeShown) {
+        return;
+    }
+    if (!m_share) {
+        m_progress->Pulse();
+    } else if (const int value = static_cast<int>(*m_share * kProgressRange); value != m_progress->GetValue()) {
+        m_progress->SetValue(value);
+    }
+    if (!m_progress->IsShown()) {
+        placeProgress();
+        m_progress->Show();
+    }
+}
+
+void StatusBarHandler::placeProgress() const {
+    wxRect rect;
+    if (m_bar->GetFieldRect(0, rect)) {
+        const int width = std::min(m_bar->FromDIP(kProgressWidth), rect.width / 2);
+        const int margin = m_bar->FromDIP(4);
+        m_progress->SetSize(rect.GetRight() - width - margin, rect.y + margin, width, rect.height - (2 * margin));
+    }
 }
 
 void StatusBarHandler::onClick(wxMouseEvent& event) {

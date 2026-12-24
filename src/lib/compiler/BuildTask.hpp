@@ -15,9 +15,7 @@
 
 namespace fbide {
 class Context;
-class CompilerLog;
 class Document;
-enum class CompilerLogSection : std::size_t;
 
 /// One call of fbc.
 struct CompileJob final {
@@ -30,6 +28,7 @@ struct CompileJob final {
     std::filesystem::path importLibrary {}; ///< See `Project::getImportLibraryPath`.
     std::int64_t started = 0;               ///< See `startOneCall`. An older output isn't from this.
     BuildCommands commands {};              ///< The one after the build runs when the output was made.
+    wxString file {};                       ///< For the log, when it only looks for errors: the source.
 
     /// Compile the standalone file `source` to an executable next to it.
     [[nodiscard]] static auto forFile(const wxString& source) -> CompileJob;
@@ -45,9 +44,9 @@ struct CompileJob final {
 /// make it from: sources, or objects. Has the libraries of the projects that it uses.
 [[nodiscard]] auto makeOutputArguments(const Project& project, const FbcSystem& system) -> std::vector<wxString>;
 
-/// Copy the dynamic libraries of the projects that `project` uses next to its output, except those that
-/// are there with the same content. Returns the one that could not be copied, or an empty path.
-[[nodiscard]] auto copyUsedLibraries(const Project& project, const FbcSystem& system) -> std::filesystem::path;
+/// Create the `folder` for an output, and copy the dynamic libraries of the projects that it uses there, except
+/// those that are there with the same content. Returns what failed, the folder or a library, or an empty path.
+[[nodiscard]] auto prepareOutputFolder(const std::filesystem::path& folder, const std::vector<std::filesystem::path>& libraries) -> std::filesystem::path;
 
 /// A file that a build makes, besides those in the build folder.
 struct WrittenFile final {
@@ -153,8 +152,8 @@ private:
     /// The compiler has succeeded, and so has the command after the build, if there is one.
     void onBuilt();
 
-    /// The build has failed: show that, `outcome` in the status bar.
-    void onFailed(const wxString& outcome);
+    /// The build has failed: show `outcome`, see `showOutcome`.
+    void onFailed(const wxString& outcome, CompilerLog::Style style = CompilerLog::Style::Error);
 
     /// The build of what this has compiled has ended, whatever the result.
     void endBuild();
@@ -165,41 +164,36 @@ private:
     /// Build the run command from config template and executable path.
     [[nodiscard]] auto buildRunCommand(const wxString& executablePath) const -> wxString;
 
-    /// The compiler-log window — owns the section content and rendering.
-    [[nodiscard]] auto compilerLog() const -> CompilerLog&;
-
     /// Clean up temp files from quick run.
     void cleanupTempFiles();
 
-    void showStatus(const wxString& text) const;
-
-    /// How the build of a project ended, `path` in the locale, with what it reported. Nothing for
-    /// a standalone file.
-    [[nodiscard]] auto describeOutcome(const wxString& path) const -> wxString;
+    /// Show in the log how the build ended, and for a project in the status bar as well. `output` is what it has made.
+    void showOutcome(const wxString& outcome, CompilerLog::Style style, const std::filesystem::path& output = {}) const;
 
     /// Clear the status bar text (compile / run finished).
     void clearStatus() const;
 
-    Context& m_ctx;                    ///< Application context.
-    ProjectBase* m_project;            ///< ProjectBase this task is bound to (validated via WorkspaceManager).
-    ProjectBase::Id m_projectId;       ///< Tells `m_project` from a later one at the same address.
-    Document* m_document;              ///< Document being built (validated via DocumentManager); null for a project.
-    ResolvedCompilerConfig m_config;   ///< Snapshot captured at construction — stable across compile + run.
-    BuildReport m_ownReport;           ///< Output list and log.
-    BuildReport* m_report;             ///< That one, or the one from `take`.
-    bool m_isLast = true;              ///< See `take`.
-    std::function<void(bool)> m_onEnd; ///< See `take`.
-    CompileJob m_job;                  ///< What is compiled.
-    bool m_running = false;            ///< True while a process is in flight.
-    bool m_compiling = false;          ///< True while that is the compiler, or the command after the build.
-    bool m_stopped = false;            ///< True when the user ended it.
-    bool m_shouldRun = false;          ///< True when a successful compile should chain into run.
-    bool m_isQuickRun = false;         ///< True for QuickRun (compile to temp file + run).
-    wxString m_compiledFile;           ///< Path of the file that is compiled or run.
-    wxString m_runDirectory;           ///< Folder to run the compiled file in.
-    Project::BuildInputs m_inputs;     ///< What a project is built with, to notice when that changes meanwhile.
-    AsyncProcess* m_process = nullptr; ///< In-flight async process (self-deleting).
-    std::unique_ptr<CommandRunner> m_command; ///< The command after the build, while it runs.
+    Context& m_ctx;                                     ///< Application context.
+    ProjectBase* m_project;                             ///< ProjectBase this task is bound to (validated via WorkspaceManager).
+    ProjectBase::Id m_projectId;                        ///< Tells `m_project` from a later one at the same address.
+    Document* m_document;                               ///< Document being built (validated via DocumentManager); null for a project.
+    ResolvedCompilerConfig m_config;                    ///< Snapshot captured at construction — stable across compile + run.
+    BuildReport m_ownReport;                            ///< Output list and log.
+    BuildReport* m_report;                              ///< That one, or the one from `take`.
+    bool m_isLast = true;                               ///< See `take`.
+    std::function<void(bool)> m_onEnd;                  ///< See `take`.
+    CompileJob m_job;                                   ///< What is compiled.
+    bool m_running = false;                             ///< True while a process is in flight.
+    bool m_compiling = false;                           ///< True while that is the compiler, or the command after the build.
+    bool m_stopped = false;                             ///< True when the user ended it.
+    bool m_shouldRun = false;                           ///< True when a successful compile should chain into run.
+    bool m_isQuickRun = false;                          ///< True for QuickRun (compile to temp file + run).
+    wxString m_compiledFile;                            ///< Path of the file that is compiled or run.
+    wxString m_runDirectory;                            ///< Folder to run the compiled file in.
+    std::chrono::steady_clock::time_point m_started {}; ///< When the program was.
+    Project::BuildInputs m_inputs;                      ///< What a project is built with, to notice when that changes meanwhile.
+    AsyncProcess* m_process = nullptr;                  ///< In-flight async process (self-deleting).
+    std::unique_ptr<CommandRunner> m_command;           ///< The command after the build, while it runs.
 };
 
 } // namespace fbide

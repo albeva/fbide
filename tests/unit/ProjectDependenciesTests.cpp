@@ -452,21 +452,27 @@ TEST_F(ProjectDependenciesTests, DynamicLibrariesAreCopied) {
     make("local", std::string(kDynamic) + "output=../app/out\n");
     make("app", "output=out\n", { "core", "local" });
     open();
-    fs::create_directories(m_dir / "app" / "out");
-    EXPECT_EQ(names({ copyUsedLibraries(*m_project, m_system) }), "core/bin/core.dll"); // not there
+    const auto prepare = [&] {
+        return prepareOutputFolder(m_project->getOutputPath(m_system).parent_path(), m_project->getUsedLibraries(m_system).dynamic);
+    };
+    EXPECT_EQ(names({ prepare() }), "core/bin/core.dll"); // not there
+    EXPECT_TRUE(fs::is_directory(m_dir / "app" / "out"));
 
     const auto copy = m_dir / "app" / "out" / "core.dll";
     write("core/bin/core.dll", "one");
     write("app/out/local.dll", "is in the right folder already");
-    EXPECT_TRUE(copyUsedLibraries(*m_project, m_system).empty());
+    EXPECT_TRUE(prepare().empty());
     EXPECT_EQ(fs::file_size(copy), 3U);
     EXPECT_EQ(fs::last_write_time(copy), fs::last_write_time(m_dir / "core" / "bin" / "core.dll"));
 
     const auto time = fs::last_write_time(copy) - std::chrono::hours(1);
     fs::last_write_time(copy, time);
-    EXPECT_TRUE(copyUsedLibraries(*m_project, m_system).empty());
+    EXPECT_TRUE(prepare().empty());
     EXPECT_EQ(fs::last_write_time(copy), time); // the same content
     write("core/bin/core.dll", "two");
-    EXPECT_TRUE(copyUsedLibraries(*m_project, m_system).empty());
+    EXPECT_TRUE(prepare().empty());
     EXPECT_NE(fs::last_write_time(copy), time);
+
+    write("app/file", "");
+    EXPECT_EQ(prepareOutputFolder(m_dir / "app" / "file", {}), m_dir / "app" / "file"); // no folder
 }

@@ -147,6 +147,11 @@ private:
     void onItemMenu(wxTreeEvent& event);
     /// Append Set as Main File and Exclude from Build, as far as they apply.
     void appendBuildItems(wxMenu& menu, const Node& node) const;
+    /// The commands to build and run `project`, for the menu of its top item.
+    void appendBuildCommands(wxMenu& menu, const Project& project) const;
+    /// One of these was picked: the project of the selected item becomes the one to build.
+    /// `CommandManager` does the rest.
+    void onBuildCommand(wxCommandEvent& event);
     /// EVT_MENU_RANGE handler for the context-menu items, which act on the
     /// selected node.
     void onMenuAction(wxCommandEvent& event);

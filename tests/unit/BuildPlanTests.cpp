@@ -101,10 +101,14 @@ protected:
 
     [[nodiscard]] auto recordPath() const -> fs::path { return m_project->getBuildFolder() / "record.txt"; }
 
-    [[nodiscard]] auto plan(BuildRecord& record) const -> BuildPlan {
+    [[nodiscard]] auto describe() const -> BuildRequest {
         const auto modules = m_project->getModules();
-        return planBuild(*m_project, modules, m_project->getMainFile(modules), m_system, *m_config, record);
+        return describeBuild(*m_project, modules, m_project->getMainFile(modules), m_system, *m_config);
     }
+    [[nodiscard]] auto plan(BuildRecord& record) const -> BuildPlan {
+        return planBuild(describe(), record, false);
+    }
+    [[nodiscard]] auto clean() const -> CleanResult { return cleanBuild(BuiltFiles::of(*m_project, m_system)); }
 
     /// Whether the build ends before `step`, as if the user stopped it.
     using Stop = std::function<bool(const std::string& step)>;
@@ -535,12 +539,28 @@ TEST_F(BuildPlanTests, IncludeOutsideOfTheProject) {
 }
 
 TEST_F(BuildPlanTests, NamesThatTheCompilerCannotRead) {
-    BuildRecord record;
-    EXPECT_EQ(plan(record).unreadable, "");
+    EXPECT_EQ(describe().unreadable, "");
 #ifdef __WXMSW__
     add("\xE6\x97\xA5\xE6\x9C\xAC.bas");
-    EXPECT_FALSE(plan(record).unreadable.empty());
+    EXPECT_FALSE(describe().unreadable.empty());
 #endif
+}
+
+TEST_F(BuildPlanTests, ProjectGoneWhilePlanning) {
+    build();
+    writeFile(at("src/b.bas"), "2");
+    auto request = describe();
+    m_project.reset();
+    auto record = BuildRecord::load(request.buildFolder / BuildRecord::kFileName, m_root);
+    const auto plan = planBuild(std::move(request), record, false);
+    ASSERT_EQ(plan.compile.size(), 1U);
+    EXPECT_EQ(shortName(plan.compile.front().source, m_root), "src/b.bas");
+}
+
+TEST_F(BuildPlanTests, StoppedWhilePlanning) {
+    BuildRecord record;
+    EXPECT_FALSE(plan(record).compile.empty());
+    EXPECT_TRUE(planBuild(describe(), record, true).compile.empty());
 }
 
 // --- linking ----------------------------------------------------------------
@@ -585,7 +605,7 @@ TEST_F(BuildPlanTests, CleanIsForTheChosenTarget) {
     build();
     m_project->setOptions({ .target = release.id });
     build();
-    std::ignore = cleanBuild(*m_project, m_system);
+    std::ignore = clean();
     EXPECT_FALSE(fs::exists(at("release/app.exe")));
     EXPECT_TRUE(fs::exists(at("bin/app.exe")));
     m_project->setOptions({});
@@ -751,11 +771,11 @@ TEST_F(BuildPlanTests, CleanDeletesWhatABuildHasMade) {
     write("bin/other.txt", "");
     write(".fbide/session.ini", "");
     ASSERT_TRUE(fs::exists(output) && fs::exists(library));
-    const auto result = cleanBuild(*m_project, m_system);
+    const auto result = clean();
     EXPECT_TRUE(result.failed.empty() && result.kept.empty());
     EXPECT_FALSE(fs::exists(output) || fs::exists(library) || fs::exists(m_project->getBuildFolder()));
     EXPECT_TRUE(fs::exists(at("bin/other.txt")) && fs::exists(at(".fbide/session.ini")) && fs::exists(at("main.bas")));
-    std::ignore = cleanBuild(*m_project, m_system); // nothing there
+    std::ignore = clean(); // nothing there
 }
 
 TEST_F(BuildPlanTests, CleanKeepsWhatIsNotOurs) {
@@ -763,19 +783,19 @@ TEST_F(BuildPlanTests, CleanKeepsWhatIsNotOurs) {
     changeSettings([](auto& settings) { settings.defaults.output = "../documents"; });
     const auto output = m_project->getOutputPath(m_system);
     writeFile(output, "mine");
-    EXPECT_EQ(cleanBuild(*m_project, m_system).kept, output);
+    EXPECT_EQ(clean().kept, output);
     EXPECT_EQ(readFile(output), "mine");
 
     build(); // replaces it, which no build can avoid
     writeFile(output, "mine again");
-    EXPECT_EQ(cleanBuild(*m_project, m_system).kept, output);
+    EXPECT_EQ(clean().kept, output);
     EXPECT_EQ(readFile(output), "mine again");
     EXPECT_FALSE(fs::exists(m_project->getBuildFolder()));
     fs::remove(output);
 
     // A folder with that name.
     fs::create_directories(output / "content");
-    std::ignore = cleanBuild(*m_project, m_system);
+    std::ignore = clean();
     EXPECT_TRUE(fs::exists(output / "content"));
     fs::remove_all(output.parent_path());
 }
@@ -783,7 +803,7 @@ TEST_F(BuildPlanTests, CleanKeepsWhatIsNotOurs) {
 TEST_F(BuildPlanTests, CleanKeepsOtherFilesInTheBuildFolder) {
     build();
     writeFile(m_project->getBuildFolder() / "notes.txt", "");
-    std::ignore = cleanBuild(*m_project, m_system);
+    std::ignore = clean();
     EXPECT_TRUE(fs::exists(m_project->getBuildFolder() / "notes.txt"));
     EXPECT_FALSE(fs::exists(recordPath()));
 }
@@ -792,7 +812,7 @@ TEST_F(BuildPlanTests, CleanAfterAFailedLink) {
     build();
     write("src/b.bas", "other");
     build({}, [](const auto& step) { return step == "link"; });
-    std::ignore = cleanBuild(*m_project, m_system);
+    std::ignore = clean();
     EXPECT_FALSE(fs::exists(m_project->getOutputPath(m_system))); // the one from before
 }
 
@@ -808,7 +828,7 @@ TEST_F(BuildPlanTests, CleanAfterABuildInOneCall) {
     job.started = startOneCall(job.buildFolder);
     writeFile(output, "made in one call");
     EXPECT_TRUE(recordOutput(job));
-    EXPECT_TRUE(cleanBuild(*m_project, m_system).kept.empty());
+    EXPECT_TRUE(clean().kept.empty());
     EXPECT_FALSE(fs::exists(output));
 }
 
@@ -828,16 +848,16 @@ TEST_F(BuildPlanTests, CleanKeepsWhatTheCompilerDidNotMake) {
     auto job = CompileJob::forProject(*m_project, modules, modules[0], m_system);
     job.started = startOneCall(job.buildFolder);
     EXPECT_FALSE(recordOutput(job));
-    EXPECT_EQ(cleanBuild(*m_project, m_system).kept, output);
+    EXPECT_EQ(clean().kept, output);
     EXPECT_TRUE(fs::exists(output) && fs::exists(library));
 
     build(); // makes the output, but not the import library
-    EXPECT_EQ(cleanBuild(*m_project, m_system).kept, library);
+    EXPECT_EQ(clean().kept, library);
     EXPECT_FALSE(fs::exists(output));
     job.started = startOneCall(job.buildFolder);
     writeFile(output, "made");
     EXPECT_TRUE(recordOutput(job));
-    EXPECT_EQ(cleanBuild(*m_project, m_system).kept, library);
+    EXPECT_EQ(clean().kept, library);
     EXPECT_FALSE(fs::exists(output));
 }
 
@@ -847,10 +867,10 @@ TEST_F(BuildPlanTests, CleanWhileTheProgramRuns) {
     const auto output = m_project->getOutputPath(m_system);
     {
         const wxFile open(toWxString(output)); // can't be deleted then
-        EXPECT_EQ(cleanBuild(*m_project, m_system).failed, output);
+        EXPECT_EQ(clean().failed, output);
     }
     EXPECT_TRUE(fs::exists(recordPath()));
-    EXPECT_TRUE(cleanBuild(*m_project, m_system).failed.empty());
+    EXPECT_TRUE(clean().failed.empty());
     EXPECT_FALSE(fs::exists(output));
 }
 #endif
@@ -936,7 +956,7 @@ TEST_F(BuildPlanTests, OtherCommands) {
 TEST_F(BuildPlanTests, ReasonsHaveATextInTheLocale) {
     wxFFileInputStream in(FBIDE_TEST_DATA_DIR "../../resources/ide/locales/en.ini");
     const wxFileConfig locale(in, wxConvUTF8);
-    for (const auto* key : { "unknown", "compiler", "command", "object", "changed", "missing", "compiled", "output", "library", "libraryInRoot" }) {
+    for (const auto* key : { "unknown", "compiler", "command", "object", "changed", "missing", "output", "library", "libraryInRoot" }) {
         EXPECT_TRUE(locale.HasEntry(wxString("/project/build/reasons/") + key)) << key;
     }
 }

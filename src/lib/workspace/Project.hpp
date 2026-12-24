@@ -86,6 +86,8 @@ public:
 
     /// What the user chose for this project on this computer.
     [[nodiscard]] auto getOptions() const -> const ProjectOptions& { return m_options; }
+    /// Read them from `options.ini`. Happens by itself when the project is opened.
+    void loadOptions();
     /// Change the options, and write them to `options.ini` when they differ. This
     /// is no change to the project, so the listener isn't called.
     void setOptions(ProjectOptions options);

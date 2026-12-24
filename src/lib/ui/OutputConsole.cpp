@@ -8,6 +8,7 @@
 #include "app/Context.hpp"
 #include "compiler/CompilerManager.hpp"
 #include "compiler/FbcOutput.hpp"
+#include "ui/UIManager.hpp"
 #include "utils/PathConversions.hpp"
 using namespace fbide;
 
@@ -74,7 +75,7 @@ void OutputConsole::onItemActivated(wxListEvent& event) {
 }
 
 void OutputConsole::onRightClick(wxListEvent& /*event*/) {
-    m_ctx.getCompilerManager().showCompilerLog();
+    m_ctx.getUIManager().showCompilerLog();
 }
 
 void OutputConsole::clear() {

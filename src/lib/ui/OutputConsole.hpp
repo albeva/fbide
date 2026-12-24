@@ -11,7 +11,7 @@ namespace fbide {
 class Context;
 struct FbcMessage;
 
-/// Output console panel for displaying compiler messages and errors.
+/// The messages of the compiler in a list, in a tab next to the `CompilerLog`.
 class OutputConsole final : public wxListCtrl {
 public:
     NO_COPY_AND_MOVE(OutputConsole)
@@ -33,7 +33,7 @@ private:
     /// List row activated — jump to the error's source location.
     void onItemActivated(wxListEvent& event);
 
-    /// When user right clicks on the console, open compile log
+    /// When user right clicks on the console, show the log
     void onRightClick(wxListEvent&);
 
     Context& m_ctx;                             ///< Application context.
