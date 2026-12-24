@@ -9,7 +9,7 @@ its state and adds what the next one needs to know under [Notes](#notes).
 | Package | Content | State |
 |---|---|---|
 | [1A](#1a-settings-storage-and-modules) | Settings, storage, modules | done |
-| [1B](#1b-compiler-output) | Compiler output parser | open |
+| [1B](#1b-compiler-output) | Compiler output parser | done |
 | [1C](#1c-build-and-run-a-project) | Build and run a project | open |
 | [2A](#2a-layers-profile-and-intellisense) | Layers, profile, IntelliSense | open |
 | [2B](#2b-settings-dialog) | Settings dialog | open |
@@ -244,3 +244,22 @@ src/multi.bas
  |  (inc\util.bi)
  |  nope.bi (not found in include dirs)
 ```
+
+### From 1B: compiler output
+
+| What | Where |
+|---|---|
+| One line of output: `file`, `line` (-1: none), `severity` (`None`, `Warning`, `Error`), `number`, `text` | `parseFbcLine(line, directory)` returns `FbcMessage` (`compiler/FbcOutput.hpp`) |
+| Output of `-showincludes`: `files` and `other` | `parseFbcIncludes(output, directory, source)` returns `FbcIncludes` |
+| Add a row to the output list | `OutputConsole::addItem(const FbcMessage&)`; plain text is `{ .text = ... }` |
+
+- `directory` is the one `fbc` was started in. Neither function accesses the disk.
+- With severity `None` there is no file, and `text` is the whole line.
+- `files` are absolute and normalised, each once, without `source` and without files that
+  were not found. `other` has the remaining lines in order, to be read with `parseFbcLine`.
+- A message about an included file is printed between the lines of the tree.
+- `parseFbcIncludes` is for a call with one source. Nothing calls it yet.
+- Output of `#print` that starts with ` |  ` can't be told from a tree line. So `files` can
+  name something that doesn't exist: 3B should record only files that are there.
+- `BuildTask::showErrors` resolves against `m_buildDir`, so that has to be the folder `fbc`
+  runs in (1C: the project root). It jumps to the first error that has a line and a file.

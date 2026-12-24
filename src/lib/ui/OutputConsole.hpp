@@ -9,6 +9,7 @@
 
 namespace fbide {
 class Context;
+struct FbcMessage;
 
 /// Output console panel for displaying compiler messages and errors.
 class OutputConsole final : public wxListCtrl {
@@ -21,9 +22,9 @@ public:
     /// Set up columns and event handlers. Call after construction.
     void create();
 
-    /// Add a log entry to the console.
-    /// Pass -1 for lineNr or errorNr to leave that column blank.
-    void addItem(int lineNr, int errorNr, const wxString& fileName, const wxString& message);
+    /// Add a row. Errors and warnings get an icon. Values that the message
+    /// doesn't have leave their column blank.
+    void addItem(const FbcMessage& message);
 
     /// Clear all items.
     void clear() { DeleteAllItems(); }

@@ -9,6 +9,7 @@
 #include "CompileCommand.hpp"
 #include "CompilerConfigCatalog.hpp"
 #include "CompilerManager.hpp"
+#include "FbcOutput.hpp"
 #include "RunCommand.hpp"
 #include "app/Context.hpp"
 #include "config/ConfigManager.hpp"
@@ -230,17 +231,17 @@ void BuildTask::onRunFinished(const ProcessResult& result) {
 }
 
 // ---------------------------------------------------------------------------
-// Error parsing
+// Compiler output
 // ---------------------------------------------------------------------------
 
-auto BuildTask::showErrors(const wxArrayString& output) -> bool {
+void BuildTask::showErrors(const wxArrayString& output) {
     auto& console = m_ctx.getUIManager().getOutputConsole();
 
     // show console first, then populate it, otherwise glitches happen
     m_ctx.getUIManager().showConsole(true);
     const auto thaw = FreezeLock(&console);
 
-    bool foundError = false;
+    const auto directory = toFsPath(m_buildDir);
     bool navigated = false;
 
     for (const auto& line : output) {
@@ -248,68 +249,20 @@ auto BuildTask::showErrors(const wxArrayString& output) -> bool {
             continue;
         }
 
-        // Try to parse "file(line) error NR: message" format
-        const auto braceStart = line.Find('(');
-        const auto braceEnd = line.Find(')');
-
-#ifdef __WXMSW__
-        const bool hasPath = braceStart != wxNOT_FOUND && braceEnd != wxNOT_FOUND
-                          && line.length() > 1 && line[1] == ':';
-#else
-        const bool hasPath = braceStart != wxNOT_FOUND && braceEnd != wxNOT_FOUND
-                          && !line.empty() && line[0] == '/';
-#endif
-
-        if (!hasPath) {
-            auto cleaned = line;
-            cleaned.Replace("\t", "  ");
-            console.addItem(-1, -1, "", cleaned);
-            continue;
+        auto message = parseFbcLine(line, directory);
+        const bool hasFile = !message.file.empty() && wxFileExists(toWxString(message.file));
+        if (!hasFile) {
+            // Show the whole line, with nothing to click on.
+            message = { .severity = message.severity, .text = line };
+            message.text.Replace("\t", "  ");
         }
+        console.addItem(message);
 
-        const auto numStr = line.Mid(
-            static_cast<size_t>(braceStart) + 1,
-            static_cast<size_t>(braceEnd - braceStart) - 1
-        );
-
-        long lineNr = -1;
-        if (!numStr.IsNumber() || !numStr.ToLong(&lineNr)) {
-            console.addItem(-1, -1, "", line);
-            continue;
-        }
-
-        wxFileName errorFile(line.Left(static_cast<size_t>(braceStart)));
-        errorFile.MakeAbsolute();
-        if (!errorFile.IsOk() || !errorFile.FileExists()) {
-            console.addItem(-1, -1, "", line);
-            continue;
-        }
-
-        // Parse error number and message: ") error NR: message"
-        auto rest = line.Mid(static_cast<size_t>(braceEnd) + 4);
-        rest = rest.Mid(static_cast<size_t>(rest.Find(' ')) + 1);
-        const auto message = rest.Mid(static_cast<size_t>(rest.Find(':')) + 2);
-        long errorNr = -1;
-        rest.Left(static_cast<size_t>(rest.Find(':'))).ToLong(&errorNr);
-        if (errorNr == 0) {
-            errorNr = -1;
-        }
-
-        console.addItem(
-            static_cast<int>(lineNr),
-            static_cast<int>(errorNr),
-            errorFile.GetFullPath(),
-            message
-        );
-
-        if (!navigated) {
-            m_ctx.getCompilerManager().goToError(static_cast<int>(lineNr), errorFile.GetFullPath());
+        if (!navigated && hasFile && message.severity == FbcSeverity::Error && message.line != -1) {
+            m_ctx.getCompilerManager().goToError(message.line, toWxString(message.file));
             navigated = true;
         }
-        foundError = true;
     }
-
-    return foundError;
 }
 
 // ---------------------------------------------------------------------------

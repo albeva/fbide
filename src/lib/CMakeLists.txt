@@ -26,6 +26,7 @@ target_sources(fbide_lib
     compiler/BuildTask.cpp
     compiler/CompileCommand.cpp
     compiler/FbcDefines.cpp
+    compiler/FbcOutput.cpp
     compiler/CompilerConfigCatalog.cpp
     compiler/CompilerManager.cpp
     compiler/FbcAutoDetect.cpp
@@ -143,6 +144,7 @@ target_sources(fbide_lib
     compiler/BuildTask.hpp
     compiler/CompileCommand.hpp
     compiler/FbcDefines.hpp
+    compiler/FbcOutput.hpp
     compiler/CompilerConfigCatalog.hpp
     compiler/CompilerManager.hpp
     compiler/FbcAutoDetect.hpp

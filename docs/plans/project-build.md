@@ -180,13 +180,11 @@ first file with errors.
 - **Output list:** errors and warnings with an icon, grouped by module, shown as soon
   as that module is done. A failed link names the source file, not the object file.
 - **Compiler log:** every command with its output and time.
-- **Jump to the first error**, not to a warning as today.
+- **Jump to the first error**, not to a warning.
 - **Nothing to do** is reported as `Up to date`.
 
-The current message parser must be replaced first. Judging by the code, it doesn't
-link messages with relative paths on Windows, or for a file in a folder with
-parentheses such as `d (x86)`, because it takes what is between the first `(` and `)` as
-the line number.
+`FbcOutput` reads the messages. A file or folder name may contain parentheses, such as
+`d (x86)`, and the line number may be missing.
 
 ### Commands
 

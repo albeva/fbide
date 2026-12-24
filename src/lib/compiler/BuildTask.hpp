@@ -81,8 +81,8 @@ private:
     /// Handle run process completion.
     void onRunFinished(const ProcessResult& result);
 
-    /// Parse compiler output, populate console. Returns true if errors found.
-    auto showErrors(const wxArrayString& output) -> bool;
+    /// Show compiler output in the console and jump to the first error.
+    void showErrors(const wxArrayString& output);
 
     /// Derive the executable path from a source file path.
     [[nodiscard]] static auto deriveExecutablePath(const wxString& sourceFile) -> wxString;

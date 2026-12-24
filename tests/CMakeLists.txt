@@ -21,6 +21,7 @@ add_executable(tests
     unit/CodeHighlighterTests.cpp
     unit/CompileCommandTests.cpp
     unit/FbcDefinesTests.cpp
+    unit/FbcOutputTests.cpp
     unit/CompilerConfigCatalogTests.cpp
     unit/ConfigManagerTests.cpp
     unit/ConfigStrategyTests.cpp
