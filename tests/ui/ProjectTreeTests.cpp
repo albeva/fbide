@@ -4281,6 +4281,17 @@ TEST_F(ProjectDependencyFbcTests, LibrariesThatALibraryNeeds) {
     }
 }
 
+TEST_F(ProjectTreeTests, MakefileIsEditedWithTabs) {
+    write("Makefile", "all:\n");
+    auto* doc = m_ctx->getWorkspaceManager().openFile(m_root / "Makefile");
+    ASSERT_NE(doc, nullptr);
+    auto& editor = *doc->getEditor();
+    editor.DocumentEnd();
+    editor.CmdKeyExecute(wxSTC_CMD_TAB);
+    ASSERT_TRUE(documents().saveFile(*doc)); // else closing FBIde asks
+    EXPECT_EQ(read("Makefile"), "all:\n\t");
+}
+
 TEST_F(ProjectTreeTests, UnreadableFileIsNotOpened) {
     // An empty tab would wipe the file when it is saved. A folder can't be read
     // as a file on any platform.

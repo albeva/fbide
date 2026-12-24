@@ -181,7 +181,7 @@ void Editor::applyEditorSettings() {
     }
 
     SetTabWidth(tabSize);
-    SetUseTabs(false);
+    SetUseTabs(m_docType == DocumentType::Makefile); // make only takes a line for a command when it starts with a tab
     SetTabIndents(true);
     SetBackSpaceUnIndents(true);
     SetIndent(tabSize);

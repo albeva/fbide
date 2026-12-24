@@ -10,6 +10,7 @@
 - Changed the compiler log from a window to a tab next to the messages, with one line for each step, colours and a summary.
 - Changed the names of "Compile" and "Compile & run" to "Build" and "Build & Run".
 - Changed saving a configuration file of FBIde in the editor: it now offers a restart, as not every option was applied without one.
+- Fixed the Tab key inserting spaces in makefiles, which `make` can't read.
 - Fixed high processor use while the cursor is on a block keyword (e.g. `Sub`, `If`, `Return`).
 - Fixed files of a session not being opened with the encoding that they were saved with.
 - Fixed a crash on Windows when opening a file whose path has characters outside the system code page (e.g. Japanese on a Western system).

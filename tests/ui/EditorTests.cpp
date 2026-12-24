@@ -29,6 +29,27 @@ TEST(EditorTests, MultilineRoundTrip) {
     EXPECT_EQ(shim.editor().GetLineCount(), 4);
 }
 
+// Make only takes a line for a command when it starts with a tab.
+TEST(EditorTests, TabKeyInsertsATabInMakefilesOnly) {
+    EditorTestShim shim;
+    auto& editor = shim.editor();
+    const auto indent = [&](const DocumentType type) {
+        editor.setDocType(type);
+        shim.setText("all:\necho 1\necho 2\n");
+        editor.GotoLine(1);
+        editor.CmdKeyExecute(wxSTC_CMD_TAB);
+        editor.SetSelection(editor.PositionFromLine(1), editor.PositionFromLine(3)); // both lines
+        editor.CmdKeyExecute(wxSTC_CMD_TAB);
+        editor.CmdKeyExecute(wxSTC_CMD_BACKTAB);
+        return shim.getText();
+    };
+    EXPECT_EQ(indent(DocumentType::Makefile), "all:\n\techo 1\necho 2\n");
+    EXPECT_EQ(indent(DocumentType::FreeBASIC), "all:\n    echo 1\necho 2\n");
+    editor.setDocType(DocumentType::Makefile);
+    editor.applySettings(); // as after a change in the settings
+    EXPECT_TRUE(editor.GetUseTabs());
+}
+
 // ---------------------------------------------------------------------------
 // Comment / uncomment must not change the selection. With no selection the
 // caret simply follows the inserted/removed prefix — the whole line is NOT
