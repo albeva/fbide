@@ -103,6 +103,11 @@ public:
     /// owns the "matches active → empty" normalisation.
     virtual void setConfigurationSlug(const Document* doc, std::optional<wxString> slug) = 0;
 
+    /// Command line parameters for the program when it is run, as the user typed
+    /// them. All standalone files share one text, which isn't stored.
+    [[nodiscard]] virtual auto getParameters() const -> const wxString& = 0;
+    virtual void setParameters(wxString parameters) = 0;
+
     /// Resolve the compiler configuration that builds `doc` against the
     /// injected catalog (empty slug → the active configuration). The returned
     /// reference is owned by the catalog and stays valid until it reloads.

@@ -290,8 +290,26 @@ public:
     /// and looks at the time stamp of the others.
     [[nodiscard]] auto getModules() const -> std::vector<const Node*>;
 
-    /// The file that a build makes. Absolute; its folder may not exist yet.
-    [[nodiscard]] auto getOutputPath() const -> std::filesystem::path;
+    /// The settings that apply to a build for `target` with the chosen profile, see
+    /// `combineLayers`. The output is named like the `.fbp` when it has no name.
+    [[nodiscard]] auto getBuildLayer(const BuildTarget& target) const -> BuildLayer;
+
+    /// The file that a build for `target` makes. Absolute; its folder may not exist yet.
+    [[nodiscard]] auto getOutputPath(const BuildTarget& target) const -> std::filesystem::path;
+
+    /// The folder to run the program in: the chosen one, else that of the program.
+    [[nodiscard]] auto getRunDirectory(const BuildTarget& target) const -> std::filesystem::path;
+
+    /// Everything but the files that decides what a build makes.
+    struct BuildInputs final {
+        BuildSettings settings {};
+        BuildProfile profile {};
+        std::filesystem::path compiler {};
+        wxString compileCommand {};
+
+        auto operator==(const BuildInputs&) const -> bool = default;
+    };
+    [[nodiscard]] auto getBuildInputs() const -> BuildInputs;
 
     /// Whether `action` applies to `node`.
     [[nodiscard]] auto supports(const Node* node, Action action) const -> bool;
@@ -340,14 +358,19 @@ public:
     /// Every document in the tree (one per file node).
     [[nodiscard]] auto getDocuments() const -> std::vector<Document*> override;
 
-    /// What was built last since the project was opened and its build settings
-    /// changed.
-    [[nodiscard]] auto getArtefact(const Document* /*doc*/) const -> std::filesystem::path override { return m_artefact; }
-    void setArtefact(const Document* /*doc*/, const std::filesystem::path& path) override { m_artefact = path; }
+    /// What was built last since the project was opened. Empty when a build would
+    /// make something else now, because the settings, the profile or the compiler
+    /// configuration changed.
+    [[nodiscard]] auto getArtefact(const Document* doc) const -> std::filesystem::path override;
+    void setArtefact(const Document* doc, const std::filesystem::path& path) override;
 
     /// The slug is one of the project's options.
     [[nodiscard]] auto getConfigurationSlug(const Document* doc) const -> std::optional<wxString> override;
     void setConfigurationSlug(const Document* doc, std::optional<wxString> slug) override;
+
+    /// The parameters are one of the project's options too.
+    [[nodiscard]] auto getParameters() const -> const wxString& override { return m_options.parameters; }
+    void setParameters(wxString parameters) override;
 
     [[nodiscard]] auto getMenuConfigurations(const wxString& alwaysInclude) const
         -> std::vector<const ResolvedCompilerConfig*> override;
@@ -388,6 +411,9 @@ private:
 
     /// Whether something else than `self` has `path`, on disk or in the project.
     [[nodiscard]] auto isTaken(const std::filesystem::path& path, const Node* self = nullptr) const -> bool;
+
+    /// The name of the output when the settings have none.
+    [[nodiscard]] auto defaultOutputName() const -> wxString;
 
     /// The chosen main file, unless it has no use: in a static library, or when it
     /// is no `.bas` file any more.
@@ -444,6 +470,7 @@ private:
     BuildSettings m_buildSettings;                 ///< How to build, without the main file.
     const Node* m_mainFile = nullptr;              ///< Main file that the user chose, or null.
     std::filesystem::path m_artefact;              ///< What was built last; empty when nothing was.
+    BuildInputs m_artefactInputs;                  ///< What `m_artefact` was built with.
     std::function<void()> m_listener;              ///< Told about changes, see `onChange`.
     /// Owning node arena. The ids are keys in the `.fbp`, which ignores their case.
     std::unordered_map<Node::Id, std::unique_ptr<Node>, HashIgnoringCase, EqualIgnoringCase> m_nodes;

@@ -10,6 +10,7 @@
 #include <wx/choicdlg.h>
 #include <wx/modalhook.h>
 #include <wx/richmsgdlg.h>
+#include <wx/stdpaths.h>
 #ifdef __WXMSW__
 #include <commctrl.h>
 #include <wx/msw/wrapwin.h>
@@ -21,8 +22,10 @@
 #include "command/CommandManager.hpp"
 #include "compiler/CompilerConfigCatalog.hpp"
 #include "compiler/CompilerManager.hpp"
+#include "compiler/FbcDefines.hpp"
 #include "document/Document.hpp"
 #include "document/DocumentManager.hpp"
+#include "document/DocumentPath.hpp"
 #include "editor/Editor.hpp"
 #include "sidebar/FileActions.hpp"
 #include "sidebar/FileIcons.hpp"
@@ -1181,6 +1184,47 @@ protected:
     }
 
     [[nodiscard]] auto compiler() const -> CompilerManager& { return m_ctx->getCompilerManager(); }
+
+    /// Have this program play the compiler and the program that was built, see
+    /// `compile` and `recordRun` in uimain.cpp.
+    void useFakeCompiler(const wxString& flags = {}) const {
+        const auto self = wxStandardPaths::Get().GetExecutablePath();
+        auto& config = m_ctx->getConfigManager().config();
+        config["compiler"]["path"] = self;
+        config["compiler"]["compileCommand"] = R"("<$fbc>" "<$file>" )" + flags;
+        config["compiler"]["runCommand"] = "\"" + self + "\" --record-run \"" + toWxString(m_dir / "run.txt") + "\" <$param>";
+        compiler().catalog().reload();
+        compiler().refreshConfigurationCombo();
+    }
+
+    /// Wait until nothing is compiled or run any more.
+    auto finish() -> bool {
+        return pumpUntil([&] { return !commands().empty(); }, 20000);
+    }
+
+    /// What the last program that ran has recorded.
+    [[nodiscard]] auto lastRun() const -> std::string {
+        std::ifstream in(m_dir / "run.txt");
+        return { std::istreambuf_iterator(in), {} };
+    }
+
+    void chooseProfile(const BuildProfile profile) const {
+        compiler().applyConfigurationMenuSelection(CompilerManager::kProfileMenuIdBase + std::to_underlying(profile));
+    }
+
+    /// The dropdown with the profiles in the toolbar, or null.
+    static auto findProfileCombo(wxWindow* window) -> wxComboBox* {
+        if (auto* combo = dynamic_cast<wxComboBox*>(window); combo != nullptr && combo->FindString("Release") != wxNOT_FOUND) {
+            return combo;
+        }
+        for (auto* child : window->GetChildren()) {
+            if (auto* combo = findProfileCombo(child)) {
+                return combo;
+            }
+        }
+        return nullptr;
+    }
+    [[nodiscard]] auto profileCombo() const -> wxComboBox* { return findProfileCombo(m_ctx->getUIManager().getMainFrame()); }
 };
 
 TEST_F(ProjectBuildTests, TreeShowsWhatIsCompiled) {
@@ -1310,22 +1354,216 @@ TEST_F(ProjectBuildTests, ConfigurationIsThatOfTheProject) {
     auto& catalog = compiler().catalog();
     const auto slug = catalog.createFromCanonical("Other");
     compiler().refreshConfigurationCombo();
-    EXPECT_EQ(compiler().configurationStatusLabel(), catalog.canonical().displayName);
-    EXPECT_EQ(compiler().buildConfigurationMenu()->GetMenuItemCount(), 2U);
+    EXPECT_EQ(compiler().configurationStatusLabel(), catalog.canonical().displayName + " - Debug");
+    EXPECT_EQ(compiler().buildConfigurationMenu()->GetMenuItemCount(), 5U); // and a separator, and two profiles
     compiler().applyConfigurationMenuSelection(CompilerManager::kStatusMenuIdBase + catalog.indexOf(slug));
     EXPECT_EQ(m_project->getOptions().configuration, slug);
-    EXPECT_EQ(compiler().configurationStatusLabel(), "Other");
+    EXPECT_EQ(compiler().configurationStatusLabel(), "Other - Debug");
     EXPECT_NE(read(".fbide/options.ini").find("configuration=" + slug.utf8_string()), std::string::npos);
 
     std::ofstream(m_dir / "alone.bas") << "print 1\n";
     auto* alone = m_ctx->getWorkspaceManager().openFile(m_dir / "alone.bas");
     EXPECT_EQ(compiler().configurationStatusLabel(), catalog.canonical().displayName); // has its own
     ASSERT_TRUE(documents().closeFile(*alone));
-    EXPECT_EQ(compiler().configurationStatusLabel(), "Other");
+    EXPECT_EQ(compiler().configurationStatusLabel(), "Other - Debug");
     catalog.remove(slug);
-    EXPECT_EQ(compiler().configurationStatusLabel(), catalog.canonical().displayName);
+    EXPECT_EQ(compiler().configurationStatusLabel(), catalog.canonical().displayName + " - Debug");
     ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
     EXPECT_EQ(compiler().configurationStatusLabel(), "");
+}
+
+TEST_F(ProjectBuildTests, ProfileIsChosenInTheToolbar) {
+    auto& workspace = m_ctx->getWorkspaceManager();
+    auto* combo = profileCombo();
+    ASSERT_NE(combo, nullptr);
+    EXPECT_TRUE(combo->IsEnabled());
+    EXPECT_EQ(combo->GetStringSelection(), "Debug");
+    m_project->setArtefact(nullptr, "/out/demo.exe");
+
+    combo->SetSelection(1);
+    wxCommandEvent event(wxEVT_COMBOBOX, combo->GetId());
+    event.SetInt(1);
+    combo->ProcessWindowEvent(event);
+    EXPECT_EQ(m_project->getOptions().profile, BuildProfile::Release);
+    EXPECT_NE(read(".fbide/options.ini").find("profile=release"), std::string::npos);
+    EXPECT_TRUE(m_project->getArtefact(nullptr).empty());
+
+    // A standalone file has no profile.
+    std::ofstream(m_dir / "alone.bas") << "print 1\n";
+    auto* alone = workspace.openFile(m_dir / "alone.bas");
+    EXPECT_FALSE(combo->IsEnabled());
+    EXPECT_EQ(combo->GetStringSelection(), "");
+    ASSERT_TRUE(documents().closeFile(*alone));
+    EXPECT_TRUE(combo->IsEnabled());
+    EXPECT_EQ(combo->GetStringSelection(), "Release");
+
+    ASSERT_TRUE(workspace.closeProject());
+    pump(20);
+    EXPECT_EQ(profileCombo(), nullptr);
+    EXPECT_TRUE(compiler().hasConfigurationCombo());
+    open();
+    ASSERT_NE(profileCombo(), nullptr);
+    EXPECT_EQ(profileCombo()->GetStringSelection(), "Release");
+}
+
+TEST_F(ProjectBuildTests, ProfileIsChosenInTheStatusBar) {
+    m_ctx->getConfigManager().config()["commands"]["configurationInStatusBar"] = true;
+    m_ctx->getUIManager().updateSettings();
+    pump(20);
+    EXPECT_EQ(profileCombo(), nullptr);
+    EXPECT_FALSE(compiler().hasConfigurationCombo());
+    const auto name = compiler().catalog().canonical().displayName;
+    EXPECT_EQ(compiler().configurationStatusLabel(), name + " - Debug");
+    chooseProfile(BuildProfile::Release);
+    EXPECT_EQ(compiler().configurationStatusLabel(), name + " - Release");
+    const auto menu = compiler().buildConfigurationMenu();
+    EXPECT_TRUE(menu->IsChecked(CompilerManager::kProfileMenuIdBase + 1));
+    EXPECT_TRUE(menu->IsChecked(CompilerManager::kStatusMenuIdBase));
+}
+
+TEST_F(ProjectBuildTests, BuildWaitsForTheTargetOfTheCompiler) {
+    useFakeCompiler("-target linux-x86_64");
+    const auto unwanted = m_root / "bin" / "linux-x86_64" / "release" / "demo";
+    auto settings = m_project->getBuildSettings();
+    settings.all.output = "bin/<$target>/<$profile>";
+    settings.platforms.at(std::to_underlying(BuildPlatform::Linux)).defines = { "TITLE=\"My app\"", "PATH=C:\\x y\\" };
+    m_project->setBuildSettings(settings);
+    chooseProfile(BuildProfile::Release);
+    const auto& config = m_project->getCompilerConfig(nullptr);
+    ASSERT_EQ(compiler().findTarget(config), nullptr);
+
+    compiler().compile();
+    EXPECT_EQ(commands(), "");
+    compiler().killProcess(); // before there is an answer
+    EXPECT_EQ(commands(), "cbr");
+    EXPECT_TRUE(pumpUntil([&] { return compiler().findTarget(config) != nullptr; }));
+    pump(50);
+    EXPECT_FALSE(fs::exists(unwanted));
+    EXPECT_TRUE(compiler().findTarget(config)->defines.contains("__fb_linux__"));
+
+    useFakeCompiler("-target linux-x86"); // another one to ask
+    settings.all.output = "bin";
+    m_project->setBuildSettings(settings);
+    compiler().compile();
+    EXPECT_EQ(commands(), "");
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(m_project->getArtefact(nullptr), m_root / "bin" / "demo");
+    const auto arguments = read("bin/demo");
+    EXPECT_NE(arguments.find("\n-d\nTITLE=\"My app\"\n-d\nPATH=C:\\x y\\\n-O\n2\n"), std::string::npos) << arguments;
+}
+
+TEST_F(ProjectBuildTests, NothingIsRecordedWhenTheProfileChangesDuringTheBuild) {
+    useFakeCompiler();
+    compiler().compile();
+    ASSERT_TRUE(finish());
+    EXPECT_FALSE(m_project->getArtefact(nullptr).empty());
+    compiler().compile(); // the target is known, so this one runs now
+    chooseProfile(BuildProfile::Release);
+    ASSERT_TRUE(finish());
+    EXPECT_TRUE(m_project->getArtefact(nullptr).empty());
+}
+
+TEST_F(ProjectBuildTests, RunsWithParametersInTheChosenFolder) {
+    useFakeCompiler();
+    const auto lines = [](const fs::path& folder, const std::string& rest) { return toUtf8(folder) + "\n" + rest; };
+    auto settings = m_project->getBuildSettings();
+    settings.all.output = "bin";
+    m_project->setBuildSettings(settings);
+    m_project->setParameters("--level \"3 4\"");
+    compiler().compileAndRun();
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(lastRun(), lines(m_root / "bin", "--level\n3 4\n"));
+
+    settings.all.runDir = "src";
+    m_project->setBuildSettings(settings);
+    compiler().compile();
+    ASSERT_TRUE(finish());
+    compiler().run();
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(lastRun(), lines(m_root / "src", "--level\n3 4\n"));
+
+    settings.all.runDir = "missing";
+    m_project->setBuildSettings(settings);
+    {
+        const BuildAnswers answers;
+        compiler().compileAndRun();
+        ASSERT_TRUE(finish());
+        EXPECT_TRUE(answers.log().Contains("missing") && answers.log().Freq('\n') == 1) << answers.log();
+    }
+
+    // Standalone files have their own text.
+    std::ofstream(m_dir / "alone.bas") << "print 1\n";
+    auto* alone = m_ctx->getWorkspaceManager().openFile(m_dir / "alone.bas");
+    alone->getProject()->setParameters("-a");
+    alone->getProject()->setArtefact(alone, m_dir / "run.txt"); // anything that exists
+    compiler().run();
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(lastRun(), lines(m_dir, "-a\n"));
+}
+
+TEST_F(ProjectBuildTests, IncludesAreFoundLikeFbcDoes) {
+    fs::create_directories(m_root / "my inc");
+    fs::create_directories(m_root / "late");
+    write("my inc/a.bi", "");
+    write("late/a.bi", "");
+    write("late/b.bi", "");
+    write("late/main.bas", "");
+    write("b.bi", "");
+    auto settings = m_project->getBuildSettings();
+    settings.all.includes = { "my inc" };
+    settings.profiles[0].includes = { "late" };
+    m_project->setBuildSettings(settings);
+    const auto* util = m_ctx->getWorkspaceManager().openFile(m_root / "src" / "util.bas");
+    const auto found = [&](const wxString& name) {
+        const auto* doc = documents().openInclude(*util, name);
+        return doc != nullptr ? toUtf8(doc->getFilePath().lexically_relative(canonicalizePath(m_root))) : "";
+    };
+    EXPECT_EQ(found("util.bas"), "src/util.bas");
+    EXPECT_EQ(found("b.bi"), "b.bi"); // the root comes before the include folders
+    EXPECT_EQ(found("a.bi"), "my inc/a.bi");
+    EXPECT_EQ(found("main.bas"), "main.bas");
+    settings.all.includes = {};
+    m_project->setBuildSettings(settings);
+    EXPECT_EQ(found("a.bi"), "late/a.bi");
+    m_ctx->getWorkspaceManager().openFile(m_root / "src" / "util.bas"); // the file that was found isn't in the project
+    chooseProfile(BuildProfile::Release);
+    EXPECT_EQ(found("a.bi"), "");
+}
+
+TEST_F(ProjectBuildTests, IntellisenseFollowsTheSettings) {
+    useFakeCompiler();
+    fs::create_directories(m_root / "inc");
+    write("inc/util.bi", "Sub fromInclude()\nEnd Sub\n");
+    write("main.bas",
+        "#include \"util.bi\"\n"
+        "#ifdef DEMO\nSub withDemo()\nEnd Sub\n#endif\n"
+        "#ifdef OPTIMIZED\nSub withOptimized()\nEnd Sub\n#endif\n"
+        "#ifdef __FB_LINUX__\nSub withLinux()\nEnd Sub\n#endif\n");
+    const auto* doc = m_ctx->getWorkspaceManager().openFile(m_root / "main.bas");
+    ASSERT_NE(doc, nullptr);
+    const auto known = [&] {
+        std::string result;
+        const auto table = doc->getSymbolTable();
+        for (const auto* name : { "fromInclude", "withDemo", "withOptimized", "withLinux" }) {
+            const bool found = table != nullptr && table->findDefinition(name, doc->getImportedTables()).has_value();
+            result += found ? std::string(name) + " " : "";
+        }
+        return result;
+    };
+    const auto becomes = [&](const std::string_view expected) { return pumpUntil([&] { return known() == expected; }); };
+    pump(100);
+    EXPECT_EQ(known(), "");
+
+    auto settings = m_project->getBuildSettings();
+    settings.all.includes = { "inc" };
+    settings.all.defines = { "DEMO=\"a b\"" };
+    settings.profiles[1].flags = "-O 2 -d OPTIMIZED";
+    m_project->setBuildSettings(settings);
+    EXPECT_TRUE(becomes("fromInclude withDemo ")) << known();
+    chooseProfile(BuildProfile::Release);
+    EXPECT_TRUE(becomes("fromInclude withDemo withOptimized ")) << known();
+    useFakeCompiler("-target linux");
+    EXPECT_TRUE(becomes("fromInclude withDemo withOptimized withLinux ")) << known();
 }
 
 TEST_F(ProjectBuildTests, OneQuestionSavesAllFilesOfTheProject) {
@@ -1417,6 +1655,17 @@ TEST_F(ProjectBuildTests, SaysWhyItCannotBeBuilt) {
         compiler().compile();
         EXPECT_TRUE(first(answers.log()).Contains(toWxString(fs::path("src") / "net" / "main.BAS"))) << answers.log();
         EXPECT_EQ(answers.log().Freq('\n'), 1);
+    }
+    const auto unchanged = m_project->getBuildSettings();
+    {
+        auto refused = unchanged;
+        refused.platforms.back().flags = "-mt -dll"; // also when it isn't built for that platform
+        m_project->setBuildSettings(refused);
+        const BuildAnswers answers;
+        compiler().compile();
+        EXPECT_TRUE(answers.log().Contains("\"-dll\"") && answers.log().Contains("FBIde sets it")) << answers.log();
+        EXPECT_EQ(answers.log().Freq('\n'), 1);
+        m_project->setBuildSettings(unchanged);
     }
     choose(item("src"), Action::ExcludeFromBuild);
     choose(item("main.bas"), Action::ExcludeFromBuild);

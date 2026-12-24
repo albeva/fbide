@@ -154,26 +154,25 @@ auto followLinks(const FileLinks& links, const Project::Node* start) -> std::uno
     return found;
 }
 
-// The file name of an output. It depends on the platform that is built for, which
-// so far is the one that FBIde runs on.
-auto outputFileName(const wxString& name, const BuildSettings::OutputType type) -> wxString {
+// The file name of an output for `platform`.
+auto outputFileName(const wxString& name, const BuildSettings::OutputType type, const BuildPlatform platform) -> wxString {
     switch (type) {
     case BuildSettings::OutputType::Executable:
-#ifdef __WXMSW__
-        return name + ".exe";
-#else
-        return name;
-#endif
+        return platform == BuildPlatform::Windows || platform == BuildPlatform::Dos ? name + ".exe" : name;
     case BuildSettings::OutputType::StaticLibrary:
         return "lib" + name + ".a";
     case BuildSettings::OutputType::DynamicLibrary:
-#if defined(__WXMSW__)
-        return name + ".dll";
-#elif defined(__WXOSX__)
-        return "lib" + name + ".dylib";
-#else
-        return "lib" + name + ".so";
-#endif
+        switch (platform) {
+        case BuildPlatform::Windows:
+            return name + ".dll";
+        case BuildPlatform::Dos:
+            return name + ".dxe";
+        case BuildPlatform::MacOS:
+            return "lib" + name + ".dylib";
+        case BuildPlatform::Linux:
+        case BuildPlatform::FreeBSD:
+            return "lib" + name + ".so";
+        }
     }
     return name;
 }
@@ -636,7 +635,6 @@ void Project::destroySubtree(Node* node) {
 void Project::setBuildSettings(BuildSettings settings) {
     if (settings != m_buildSettings) {
         m_buildSettings = std::move(settings);
-        m_artefact.clear(); // no longer what a build makes
         changed();
     }
 }
@@ -708,26 +706,34 @@ auto Project::getModules() const -> std::vector<const Node*> {
 
 auto Project::findModules(const std::vector<const Node*>& files) const -> std::vector<const Node*> {
     // Where fbc looks after the folder of the including file: the folder it runs
-    // in, and the include folders. Which of these apply depends on the platform
-    // and profile, but the tree shows one answer for all.
-    std::vector<fs::path> folders { {}, m_root->path };
-    const auto addFolders = [&](const BuildLayer& layer) {
-        for (const auto& folder : layer.includes) {
-            folders.push_back(m_root->path / toFsPath(folder));
+    // in, and the include folders. These depend on the platform and profile, but
+    // the tree shows one answer for all: a file counts as included when it is for
+    // any of them. The name of the target is only known to the compiler, so folders
+    // with `<$target>` are left as they are and not found.
+    std::vector<std::vector<fs::path>> searches;
+    for (std::size_t platform = 0; platform < m_buildSettings.platforms.size(); platform++) {
+        for (std::size_t profile = 0; profile < m_buildSettings.profiles.size(); profile++) {
+            const BuildTarget target { .name = "<$target>", .platform = static_cast<BuildPlatform>(platform) };
+            std::vector<fs::path> folders { {}, m_root->path };
+            for (const auto& folder : combineLayers(m_buildSettings, target, static_cast<BuildProfile>(profile), defaultOutputName()).includes) {
+                folders.push_back(m_root->path / toFsPath(folder));
+            }
+            if (std::ranges::find(searches, folders) == searches.end()) {
+                searches.push_back(std::move(folders));
+            }
         }
-    };
-    addFolders(m_buildSettings.all);
-    std::ranges::for_each(m_buildSettings.platforms, addFolders);
-    std::ranges::for_each(m_buildSettings.profiles, addFolders);
+    }
 
     FileLinks includes;
     FileLinks includedBy;
     for (const auto* file : files) {
-        folders.front() = file->path.parent_path();
-        for (const auto& target : m_includeScans[file->id].includes) {
-            if (const auto* included = resolveInclude(target, folders)) {
-                includes[file].push_back(included);
-                includedBy[included].push_back(file);
+        for (auto& folders : searches) {
+            folders.front() = file->path.parent_path();
+            for (const auto& target : m_includeScans[file->id].includes) {
+                if (const auto* included = resolveInclude(target, folders)) {
+                    includes[file].push_back(included);
+                    includedBy[included].push_back(file);
+                }
             }
         }
     }
@@ -800,11 +806,33 @@ auto Project::resolveInclude(const wxString& target, const std::vector<fs::path>
     return nullptr;
 }
 
-auto Project::getOutputPath() const -> fs::path {
-    const auto& layer = m_buildSettings.all;
-    const auto name = layer.name.empty() ? toWxString(m_projectFile.stem()) : layer.name;
-    const auto file = toFsPath(outputFileName(name, m_buildSettings.type));
+auto Project::defaultOutputName() const -> wxString {
+    return toWxString(m_projectFile.stem());
+}
+
+auto Project::getBuildLayer(const BuildTarget& target) const -> BuildLayer {
+    return combineLayers(m_buildSettings, target, m_options.profile, defaultOutputName());
+}
+
+auto Project::getOutputPath(const BuildTarget& target) const -> fs::path {
+    const auto layer = getBuildLayer(target);
+    const auto file = toFsPath(outputFileName(layer.name, m_buildSettings.type, target.platform));
     return (m_root->path / toFsPath(layer.output) / file).lexically_normal();
+}
+
+auto Project::getRunDirectory(const BuildTarget& target) const -> fs::path {
+    const auto layer = getBuildLayer(target);
+    return (m_root->path / toFsPath(layer.runDir.empty() ? layer.output : layer.runDir)).lexically_normal();
+}
+
+auto Project::getBuildInputs() const -> BuildInputs {
+    const auto& config = getCompilerConfig(nullptr);
+    return {
+        .settings = m_buildSettings,
+        .profile = m_options.profile,
+        .compiler = config.path,
+        .compileCommand = config.compileCommand,
+    };
 }
 
 auto Project::supports(const Node* node, const Action action) const -> bool {
@@ -851,6 +879,15 @@ auto Project::getDocuments() const -> std::vector<Document*> {
     return result;
 }
 
+auto Project::getArtefact(const Document* /*doc*/) const -> fs::path {
+    return !m_artefact.empty() && m_artefactInputs == getBuildInputs() ? m_artefact : fs::path {};
+}
+
+void Project::setArtefact(const Document* /*doc*/, const fs::path& path) {
+    m_artefact = path;
+    m_artefactInputs = getBuildInputs();
+}
+
 auto Project::getConfigurationSlug(const Document* /*doc*/) const -> std::optional<wxString> {
     return m_options.configuration.empty() ? std::nullopt : std::optional { m_options.configuration };
 }
@@ -858,6 +895,12 @@ auto Project::getConfigurationSlug(const Document* /*doc*/) const -> std::option
 void Project::setConfigurationSlug(const Document* /*doc*/, std::optional<wxString> slug) {
     auto options = m_options;
     options.configuration = std::move(slug).value_or(wxString {});
+    setOptions(std::move(options));
+}
+
+void Project::setParameters(wxString parameters) {
+    auto options = m_options;
+    options.parameters = std::move(parameters);
     setOptions(std::move(options));
 }
 

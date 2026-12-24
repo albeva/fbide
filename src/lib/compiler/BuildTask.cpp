@@ -39,11 +39,12 @@ auto CompileJob::forFile(const wxString& source) -> CompileJob {
         .command = CompileCommand::makeDefault(source),
         .directory = wxPathOnly(source),
         .output = exe.GetFullPath(),
+        .runDirectory = wxPathOnly(source),
     };
 }
 
 auto CompileJob::forProject(
-    const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main
+    const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main, const BuildTarget& target
 ) -> CompileJob {
     if (const auto it = std::ranges::find(modules, main); it != modules.end()) {
         std::rotate(modules.begin(), it, std::next(it));
@@ -65,9 +66,10 @@ auto CompileJob::forProject(
         arguments.emplace_back("-dll");
         break;
     }
-    const auto output = project.getOutputPath();
+    const auto output = project.getOutputPath(target);
     arguments.emplace_back("-x");
     arguments.push_back(relative(output));
+    std::ranges::move(makeArguments(project.getBuildLayer(target), target.platform), std::back_inserter(arguments));
     for (const auto* module : modules) {
         arguments.push_back(relative(module->path));
     }
@@ -75,6 +77,7 @@ auto CompileJob::forProject(
         .command = CompileCommand::makeProject(std::move(arguments)),
         .directory = toWxString(root),
         .output = toWxString(output),
+        .runDirectory = toWxString(project.getRunDirectory(target)),
     };
 }
 
@@ -122,7 +125,7 @@ void BuildTask::compileAndRun(const CompileJob& job, const bool quickRun) {
     startCompiler(job);
 }
 
-void BuildTask::run(const wxString& executablePath, const bool quickRun) {
+void BuildTask::run(const wxString& executablePath, const wxString& directory, const bool quickRun) {
     if (getProject() == nullptr) {
         // ProjectBase torn down between compile and run — bail without
         // launching a process so we don't fire off a malformed command.
@@ -131,6 +134,12 @@ void BuildTask::run(const wxString& executablePath, const bool quickRun) {
 
     m_compiledFile = executablePath;
     m_isQuickRun = quickRun;
+
+    if (!wxDirExists(directory)) {
+        clearStatus();
+        wxMessageBox(wxString::Format(m_ctx.tr("messages.noRunDirectory"), directory), m_ctx.tr("common.message"), wxICON_EXCLAMATION);
+        return;
+    }
 
     const auto cmdStr = buildRunCommand(executablePath);
 
@@ -145,7 +154,7 @@ void BuildTask::run(const wxString& executablePath, const bool quickRun) {
     auto runningStatus = m_ctx.tr("status.running");
     runningStatus.Replace("{file}", wxFileName(executablePath).GetFullName());
     m_ctx.getUIManager().getMainFrame()->SetStatusText(runningStatus);
-    m_process = AsyncProcess::exec(cmdStr, wxPathOnly(executablePath), false, [&](const ProcessResult& result) {
+    m_process = AsyncProcess::exec(cmdStr, directory, false, [&](const ProcessResult& result) {
         m_process = nullptr;
         m_ctx.getUIManager().setCompilerState(UIState::None);
         m_running = false;
@@ -165,6 +174,10 @@ void BuildTask::startCompiler(const CompileJob& job) {
 
     m_buildDir = job.directory;
     m_compiledFile = job.output;
+    m_runDirectory = job.runDirectory;
+    if (!project->isEphemeral()) {
+        m_inputs = static_cast<const Project*>(project)->getBuildInputs();
+    }
 
     // Prepare UI
     auto& ui = m_ctx.getUIManager();
@@ -239,9 +252,10 @@ void BuildTask::onCompileFinished(const ProcessResult& result) {
 
     // Record the produced executable with the project it was built for, so
     // subsequent run() invocations (without a fresh compile) can find it. The
-    // user may have switched to another document while the compiler ran.
+    // user may have switched to another document while the compiler ran, or to
+    // another profile: then this isn't what Run should start.
     auto* project = getProject();
-    if (project != nullptr) {
+    if (project != nullptr && (project->isEphemeral() || static_cast<const Project*>(project)->getBuildInputs() == m_inputs)) {
         project->setArtefact(getDocument(), toFsPath(m_compiledFile));
     }
 
@@ -261,7 +275,7 @@ void BuildTask::onCompileFinished(const ProcessResult& result) {
         return;
     }
 
-    run(m_compiledFile, m_isQuickRun);
+    run(m_compiledFile, m_runDirectory, m_isQuickRun);
 }
 
 void BuildTask::onRunFinished(const ProcessResult& result) {
@@ -337,9 +351,9 @@ void BuildTask::showErrors(const wxArrayString& output) {
 
 auto BuildTask::buildRunCommand(const wxString& executablePath) const -> wxString {
     // The resolved config (captured at construction) carries the run
-    // template + terminal; runtime parameters remain a CompilerManager-
-    // owned, user-supplied value.
-    return RunCommand::makeDefault(executablePath).build(m_config, m_ctx.getCompilerManager().getParameters());
+    // template + terminal; the parameters are what the user wants now.
+    const auto* project = getProject();
+    return RunCommand::makeDefault(executablePath).build(m_config, project != nullptr ? project->getParameters() : wxString {});
 }
 
 void BuildTask::appendSystemInfo() {

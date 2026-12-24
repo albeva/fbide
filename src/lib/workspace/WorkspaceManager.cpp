@@ -326,6 +326,7 @@ void WorkspaceManager::syncActiveProject() {
     onActiveDocumentChanged(active);
     m_ctx.getUIManager().syncBuildCommands();
     m_ctx.getCompilerManager().onActiveDocumentChanged(active);
+    m_ctx.getUIManager().refreshConfigurationDisplay(); // with or without the profile
 }
 
 void WorkspaceManager::closeStandalone(Document* doc) {
@@ -518,9 +519,10 @@ void WorkspaceManager::pauseProjectSave(const bool pause) {
 
 void WorkspaceManager::onProjectChanged() {
     m_ctx.getSideBarManager().refreshProjectTree();
-    m_ctx.getUIManager().updateTitle(); // shows the project's name
-    m_ctx.getUIManager().syncBuildCommands(); // a library can't be run
-    m_projectSaveProblemShown = false;  // this change is news to the user
+    m_ctx.getUIManager().updateTitle();                     // shows the project's name
+    m_ctx.getUIManager().syncBuildCommands();               // a library can't be run
+    m_ctx.getDocumentManager().refreshIntellisenseConfig(); // defines and include folders
+    m_projectSaveProblemShown = false;                      // this change is news to the user
     scheduleProjectSave();
 }
 

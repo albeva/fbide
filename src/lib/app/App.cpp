@@ -11,6 +11,7 @@
 #include "FileAssociationsLinux.hpp"
 #include "InstanceHandler.hpp"
 #include "analyses/lexer/StyleLexer.hpp"
+#include "compiler/CompilerConfigCatalog.hpp"
 #include "compiler/CompilerManager.hpp"
 #include "config/ConfigManager.hpp"
 #include "config/FileHistory.hpp"
@@ -344,7 +345,7 @@ auto App::OnInit() -> bool {
                 if (!configured) {
                     compilerManager.checkCompilerOnStartup();
                 }
-                compilerManager.warmBuiltinDefinesAsync([this, files, restoreStateFrom] {
+                const auto openDocuments = [this, files, restoreStateFrom] {
                     openFiles(files);
                     if (!restoreStateFrom.IsEmpty()) {
                         // A throwaway snapshot from a restart that had no active
@@ -357,7 +358,11 @@ auto App::OnInit() -> bool {
                             wxRemoveFile(restoreStateFrom);
                         }
                     }
-                });
+                };
+                // Nothing to wait for without a compiler.
+                if (!compilerManager.askTarget(compilerManager.catalog().resolveByPinnedSlug(std::nullopt), openDocuments)) {
+                    openDocuments();
+                }
             }
         );
     });

@@ -926,6 +926,41 @@ TEST_F(ProjectTest, PersistentHasOneArtefact) {
     EXPECT_TRUE(project.getArtefact(nullptr).empty()); // Run must compile first
 }
 
+TEST_F(ProjectTest, ArtefactIsForOneProfileAndConfiguration) {
+    auto project = makePersistent();
+    const auto has = [&] { return !project.getArtefact(nullptr).empty(); };
+    project.setArtefact(nullptr, "/out/demo.exe");
+    project.setParameters("--level 3"); // for running, not for building
+    EXPECT_TRUE(has());
+
+    project.setOptions({ .profile = BuildProfile::Release });
+    EXPECT_FALSE(has());
+    project.setArtefact(nullptr, "/out/demo.exe");
+    EXPECT_TRUE(has());
+
+    const auto other = m_catalog->createFromCanonical("Other");
+    m_catalog->setOverride(other, CompilerField::CompileCommand, "\"<$fbc>\" -target linux \"<$file>\"");
+    EXPECT_TRUE(has());
+    project.setConfigurationSlug(nullptr, other);
+    EXPECT_FALSE(has());
+    project.setConfigurationSlug(nullptr, std::nullopt);
+    EXPECT_TRUE(has());              // nothing else was built meanwhile
+    m_catalog->setActiveSlug(other); // the project follows it
+    EXPECT_FALSE(has());
+}
+
+TEST_F(ProjectTest, ParametersOfFilesAndProjects) {
+    auto files = makeEphemeral();
+    auto project = makePersistent();
+    files.setParameters("-a \"b c\"");
+    EXPECT_EQ(files.getParameters(), "-a \"b c\"");
+    EXPECT_EQ(project.getParameters(), "");
+    project.setParameters("--level 3");
+    EXPECT_EQ(project.getOptions().parameters, "--level 3");
+    EXPECT_EQ(project.getParameters(), "--level 3");
+    EXPECT_EQ(files.getParameters(), "-a \"b c\"");
+}
+
 TEST_F(ProjectTest, PersistentConfigurationIsAnOption) {
     const auto fbp = rootDir() / "proj.fbp";
     ASSERT_TRUE(makePersistent().saveTo(fbp).has_value());
@@ -1947,6 +1982,30 @@ TEST_F(ProjectModulesTest, TheChosenMainFileIsAlwaysCompiled) {
     EXPECT_EQ(mainFile()->name(), "impl.bas");
 }
 
+TEST_F(ProjectModulesTest, TagsInIncludeFolders) {
+    add("main.bas", "#include \"d.bas\"\n#include \"r.bas\"\n#include \"n.bas\"\n#include \"t.bas\"\n");
+    add("gen/debug/d.bas");
+    add("gen/release/r.bas");
+    add("gen/game/n.bas");
+    add("gen/win64/t.bas");
+    BuildSettings settings;
+    settings.all.name = "game";
+    settings.all.includes = { "gen/<$profile>", "gen/<$name>", "gen/<$target>" };
+    m_project->setBuildSettings(settings);
+    EXPECT_EQ(modules(), "gen/win64/t.bas main.bas"); // only the compiler knows the target
+}
+
+TEST_F(ProjectModulesTest, SameIncludeForEachPlatform) {
+    add("main.bas", "#include \"system.bas\"\n");
+    add("linux/system.bas");
+    add("win/system.bas");
+    BuildSettings settings;
+    settings.platforms[std::to_underlying(BuildPlatform::Windows)].includes = { "win" };
+    settings.platforms[std::to_underlying(BuildPlatform::Linux)].includes = { "linux" };
+    m_project->setBuildSettings(settings);
+    EXPECT_EQ(modules(), "main.bas");
+}
+
 TEST_F(ProjectModulesTest, StaticLibraryHasNoMainFile) {
     const auto* main = add("main.bas");
     m_project->setMainFile(main);
@@ -1978,59 +2037,97 @@ protected:
 
     /// The path of the output, relative to the root.
     [[nodiscard]] auto output() const -> std::string {
-        return toUtf8(m_project->getOutputPath().lexically_relative(rootDir()));
+        return toUtf8(m_project->getOutputPath(m_target).lexically_relative(rootDir()));
     }
 
     /// The arguments for the default template, with '/' in paths.
     [[nodiscard]] auto arguments() const -> wxString {
         const auto files = m_project->getModules();
-        const auto job = CompileJob::forProject(*m_project, files, m_project->getMainFile(files));
+        const auto job = CompileJob::forProject(*m_project, files, m_project->getMainFile(files), m_target);
         EXPECT_EQ(toFsPath(job.directory), rootDir());
-        EXPECT_EQ(toFsPath(job.output), m_project->getOutputPath());
+        EXPECT_EQ(toFsPath(job.output), m_project->getOutputPath(m_target));
         auto command = job.command.build(R"("<$fbc>" "<$file>")", "fbc");
         command.Replace("\\", "/");
         return command.Mid(6); // "fbc" and a space
     }
 
-#ifdef __WXMSW__
-    static constexpr auto kExe = ".exe";
-#else
-    static constexpr auto kExe = "";
-#endif
+    BuildTarget m_target { .name = "linux-x86_64", .platform = BuildPlatform::Linux };
 };
 
 TEST_F(ProjectCompileTest, OutputPath) {
     using Type = BuildSettings::OutputType;
-    EXPECT_EQ(output(), std::string("my demo") + kExe); // named like the project file
+    EXPECT_EQ(output(), "my demo"); // named like the project file
     setOutput(Type::Executable, "app.v2", "bin/out");
-    EXPECT_EQ(output(), std::string("bin/out/app.v2") + kExe);
+    EXPECT_EQ(output(), "bin/out/app.v2");
     setOutput(Type::StaticLibrary, "engine", "lib");
     EXPECT_EQ(output(), "lib/libengine.a");
     setOutput(Type::DynamicLibrary, "engine", "../shared");
-#if defined(__WXMSW__)
-    EXPECT_EQ(output(), "../shared/engine.dll");
-#elif defined(__WXOSX__)
-    EXPECT_EQ(output(), "../shared/libengine.dylib");
-#else
     EXPECT_EQ(output(), "../shared/libengine.so");
-#endif
+}
+
+TEST_F(ProjectCompileTest, OutputNameFollowsTheTarget) {
+    using Type = BuildSettings::OutputType;
+    const auto outputs = [&](const BuildPlatform platform) {
+        m_target.platform = platform;
+        std::string names;
+        for (const auto type : { Type::Executable, Type::StaticLibrary, Type::DynamicLibrary }) {
+            setOutput(type, "a");
+            names += output() + " ";
+        }
+        return names;
+    };
+    EXPECT_EQ(outputs(BuildPlatform::Windows), "a.exe liba.a a.dll ");
+    EXPECT_EQ(outputs(BuildPlatform::Linux), "a liba.a liba.so ");
+    EXPECT_EQ(outputs(BuildPlatform::MacOS), "a liba.a liba.dylib ");
+    EXPECT_EQ(outputs(BuildPlatform::Dos), "a.exe liba.a a.dxe ");
+    EXPECT_EQ(outputs(BuildPlatform::FreeBSD), "a liba.a liba.so ");
+}
+
+TEST_F(ProjectCompileTest, SettingsOfThePlatformAndProfile) {
+    add("main.bas");
+    BuildSettings settings;
+    settings.all.name = "demo";
+    settings.all.output = "bin/<$profile>/<$target>";
+    settings.all.defines = { "TITLE=My app" };
+    settings.all.flags = "-mt";
+    auto& forWindows = settings.platforms[std::to_underlying(BuildPlatform::Windows)];
+    forWindows.subsystem = BuildLayer::Subsystem::Gui;
+    forWindows.libraries = { "user32" };
+    auto& forLinux = settings.platforms[std::to_underlying(BuildPlatform::Linux)];
+    forLinux.subsystem = BuildLayer::Subsystem::Gui; // means nothing there
+    forLinux.libraryPaths = { "my libs/<$target>" };
+    settings.profiles[std::to_underlying(BuildProfile::Release)].runDir = "data";
+    m_project->setBuildSettings(settings);
+
+    const BuildTarget win { .name = "win64", .platform = BuildPlatform::Windows };
+    const auto title = R"( -d "TITLE=My app" )";
+    EXPECT_EQ(arguments(), wxString("-x bin/debug/linux-x86_64/demo") + title + R"(-p "my libs/linux-x86_64" -mt -g -exx main.bas)");
+    EXPECT_EQ(m_project->getRunDirectory(m_target), m_project->getOutputPath(m_target).parent_path());
+    m_target = win;
+    EXPECT_EQ(arguments(), wxString("-x bin/debug/win64/demo.exe -s gui") + title + "-l user32 -mt -g -exx main.bas");
+
+    m_project->setOptions({ .profile = BuildProfile::Release });
+    EXPECT_EQ(arguments(), wxString("-x bin/release/win64/demo.exe -s gui") + title + "-l user32 -mt -O 2 main.bas");
+    EXPECT_EQ(m_project->getRunDirectory(m_target), rootDir() / "data");
+    m_target = { .name = "linux-x86_64", .platform = BuildPlatform::Linux };
+    EXPECT_EQ(arguments(), wxString("-x bin/release/linux-x86_64/demo") + title + R"(-p "my libs/linux-x86_64" -mt -O 2 main.bas)");
 }
 
 TEST_F(ProjectCompileTest, MainFileGoesFirst) {
     add("a.bas");
     add("lib (x86)/util.bas");
     add("zz/util.bas");
-    EXPECT_EQ(arguments(), wxString::Format(R"(-x "my demo%s" "lib (x86)/util.bas" zz/util.bas a.bas)", kExe));
+    EXPECT_EQ(arguments(), R"(-x "my demo" -g -exx "lib (x86)/util.bas" zz/util.bas a.bas)");
     m_project->setMainFile(add("src/start.bas"));
     setOutput(BuildSettings::OutputType::Executable, "demo", "bin");
-    EXPECT_EQ(arguments(), wxString::Format(R"(-x bin/demo%s src/start.bas "lib (x86)/util.bas" zz/util.bas a.bas)", kExe));
+    EXPECT_EQ(arguments(), R"(-x bin/demo -g -exx src/start.bas "lib (x86)/util.bas" zz/util.bas a.bas)");
 }
 
 TEST_F(ProjectCompileTest, OutputTypes) {
     add("b.bas");
     add("main.bas");
     setOutput(BuildSettings::OutputType::StaticLibrary, "demo");
-    EXPECT_EQ(arguments(), "-lib -x libdemo.a b.bas main.bas"); // has no main file
+    EXPECT_EQ(arguments(), "-lib -x libdemo.a -g -exx b.bas main.bas"); // has no main file
     setOutput(BuildSettings::OutputType::DynamicLibrary, "demo");
     EXPECT_TRUE(arguments().StartsWith("-dll -x "));
     EXPECT_TRUE(arguments().EndsWith(" main.bas b.bas"));

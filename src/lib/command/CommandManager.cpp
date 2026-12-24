@@ -467,15 +467,19 @@ void CommandManager::onCmdPrompt(wxCommandEvent&) {
 }
 
 void CommandManager::onParameters(wxCommandEvent&) {
+    auto* project = m_ctx.getWorkspaceManager().getActiveProject();
+    if (project == nullptr) {
+        return;
+    }
     wxTextEntryDialog dlg(
         m_ctx.getUIManager().getMainFrame(),
         m_ctx.tr("dialogs.runParams.prompt"),
-        m_ctx.tr("dialogs.settings.themes.nameDialogTitle"),
-        m_parameters,
+        m_ctx.tr("dialogs.runParams.title"),
+        project->getParameters(),
         wxOK | wxCANCEL
     );
     if (dlg.ShowModal() == wxID_OK) {
-        m_parameters = dlg.GetValue();
+        project->setParameters(dlg.GetValue());
     }
 }
 

@@ -10,6 +10,7 @@
 #include <wx/richmsgdlg.h>
 #include "AsyncProcess.hpp"
 #include "BuildTask.hpp"
+#include "CompileCommand.hpp"
 #include "CompilerConfigCatalog.hpp"
 #include "FbcAutoDetect.hpp"
 #include "FbcDefines.hpp"
@@ -34,10 +35,12 @@ CompilerManager::CompilerManager(Context& ctx)
 }
 
 CompilerManager::~CompilerManager() {
-    // Sever any in-flight startup async work so a late process completion can't
+    // Sever any in-flight async work so a late process completion can't
     // touch this freed manager.
-    if (m_warmProcess != nullptr) {
-        m_warmProcess->detach();
+    for (const auto& query : m_targetQueries | std::views::values) {
+        if (query.process != nullptr) {
+            query.process->detach();
+        }
     }
 #ifdef __WXMSW__
     if (m_detect) {
@@ -69,7 +72,11 @@ void CompilerManager::build(const bool run) {
     auto* doc = project->isEphemeral() ? m_ctx.getDocumentManager().getActive() : nullptr;
     std::optional<CompileJob> job;
     if (doc == nullptr) {
-        job = prepareProject(static_cast<Project&>(*project));
+        auto& whole = static_cast<Project&>(*project);
+        if (!waitForTarget(whole, [this, run] { build(run); })) {
+            return;
+        }
+        job = prepareProject(whole);
     } else if (ensureSaved(*doc) && getActiveProject(action) == project) {
         // Saved under another name it may be no source any more, or belong to
         // the open project.
@@ -118,8 +125,9 @@ void CompilerManager::run() {
         return;
     }
 
+    const auto directory = doc != nullptr ? artefact.parent_path() : static_cast<const Project*>(project)->getRunDirectory(getTarget(cfg));
     m_task = std::make_unique<BuildTask>(m_ctx, *project, doc);
-    m_task->run(toWxString(artefact), false);
+    m_task->run(toWxString(artefact), toWxString(directory), false);
 }
 
 void CompilerManager::quickRun() {
@@ -156,7 +164,10 @@ void CompilerManager::quickRun() {
     m_task->compileAndRun(CompileJob::forFile(toWxString(tempFile)), true);
 }
 
-void CompilerManager::killProcess() const {
+void CompilerManager::killProcess() {
+    if (endWaiting()) {
+        return;
+    }
     if (m_task != nullptr && m_task->isRunning()) {
         m_task->kill();
     }
@@ -202,68 +213,64 @@ auto CompilerManager::probeCompilerVersion(const std::filesystem::path& compiler
     return output.empty() ? wxString {} : output[0];
 }
 
-auto CompilerManager::builtinDefines(const std::filesystem::path& compilerPath) const -> const std::unordered_set<std::string>& {
-    static const std::unordered_set<std::string> empty;
-
-    wxFileName path(toWxString(compilerPath));
-    path.MakeAbsolute(toWxString(m_ctx.getConfigManager().getAppDir()));
-    const auto resolved = path.GetFullPath();
-    if (resolved.IsEmpty() || !wxIsExecutable(resolved)) {
-        return empty;
-    }
-
-    const std::string key = resolved.utf8_string();
-    if (const auto it = m_builtinDefinesCache.find(key); it != m_builtinDefinesCache.end()) {
-        return it->second;
-    }
-
-    std::unordered_set<std::string> defines;
-    const wxFileName stub(toWxString(m_ctx.getConfigManager().getIdeDir()), "fbc-defines.bas");
-    if (stub.FileExists()) {
-        const wxString stubPath = stub.GetFullPath();
-        const wxString tempObj = wxFileName::CreateTempFileName("fbide-fbdefs");
-        wxArrayString stdOut;
-        wxArrayString stdErr;
-        wxExecute("\"" + resolved + "\" -c \"" + stubPath + "\" -o \"" + tempObj + "\"", stdOut, stdErr, wxEXEC_SYNC);
-        defines = parseFbcDefines(stdOut);
-        defines.merge(parseFbcDefines(stdErr));
-        if (!tempObj.IsEmpty()) {
-            wxRemoveFile(tempObj);
-        }
-    }
-    return m_builtinDefinesCache.emplace(key, std::move(defines)).first->second;
+auto CompilerManager::targetCommand(const ResolvedCompilerConfig& cfg) const -> wxString {
+    // `-pp` stops after reading the source, so no other tool is needed, which may be
+    // missing for another system. `-v` prints the target.
+    auto arguments = CompileCommand::extractTargetFlags(cfg.compileCommand);
+    const auto& config = m_ctx.getConfigManager();
+    arguments.insert(arguments.end(), { "-v", "-pp", toWxString(config.getIdeDir() / "fbc-defines.bas") });
+    auto question = cfg;
+    question.compileCommand = "\"<$fbc>\" <$file>";
+    return CompileCommand::makeProject(std::move(arguments)).build(question, config);
 }
 
-void CompilerManager::warmBuiltinDefinesAsync(std::function<void()> onDone) {
-    const auto compilerPath = m_catalog->resolveByPinnedSlug(std::nullopt).path;
-    wxFileName path(toWxString(compilerPath));
-    path.MakeAbsolute(toWxString(m_ctx.getConfigManager().getAppDir()));
-    const auto resolved = path.GetFullPath();
-    const wxFileName stub(toWxString(m_ctx.getConfigManager().getIdeDir()), "fbc-defines.bas");
+auto CompilerManager::findTarget(const ResolvedCompilerConfig& cfg) const -> const FbcTargetInfo* {
+    const auto it = m_targets.find(targetCommand(cfg));
+    return it != m_targets.end() ? &it->second : nullptr;
+}
 
-    const std::string key = resolved.utf8_string();
-    // Nothing to probe when the compiler / stub is unreachable or the cache is
-    // already warm — fire immediately so the startup chain continues.
-    if (resolved.IsEmpty() || !wxIsExecutable(resolved) || m_builtinDefinesCache.contains(key) || !stub.FileExists()) {
-        onDone();
-        return;
+auto CompilerManager::getTarget(const ResolvedCompilerConfig& cfg) const -> BuildTarget {
+    const auto* known = findTarget(cfg);
+    return known != nullptr ? known->target : hostTarget();
+}
+
+auto CompilerManager::askTarget(const ResolvedCompilerConfig& cfg, std::function<void()> onDone) -> bool {
+    const auto command = targetCommand(cfg);
+    if (m_targets.contains(command)) {
+        return false;
+    }
+    if (const auto it = m_targetQueries.find(command); it != m_targetQueries.end()) {
+        it->second.waiting.push_back(std::move(onDone));
+        return true;
+    }
+    const auto& config = m_ctx.getConfigManager();
+    std::error_code ec;
+    if (cfg.path.empty() || !wxIsExecutable(toWxString(config.getAppDir() / cfg.path)) || !std::filesystem::exists(config.getIdeDir() / "fbc-defines.bas", ec)) {
+        return false;
     }
 
-    const wxString tempObj = wxFileName::CreateTempFileName("fbide-fbdefs");
-    const wxString cmd = "\"" + resolved + "\" -c \"" + stub.GetFullPath() + "\" -o \"" + tempObj + "\"";
-    m_warmProcess = AsyncProcess::exec(
-        cmd, wxString {}, /*redirect*/ true,
-        [this, key, tempObj, onDone = std::move(onDone)](const ProcessResult& result) {
-            m_warmProcess = nullptr;
-            m_builtinDefinesCache.emplace(key, parseFbcDefines(result.output));
-            if (!tempObj.IsEmpty()) {
-                wxRemoveFile(tempObj);
-            }
-            onDone();
+    m_targetQueries[command].waiting.push_back(std::move(onDone));
+    const auto output = wxFileName::CreateTempFileName("fbide-fbdefs");
+    auto* process = AsyncProcess::exec(
+        command + " -o \"" + output + "\"", wxString {}, /*redirect*/ true,
+        [this, command, output](const ProcessResult& result) {
+            wxRemoveFile(output);
+            m_targetQueries[command].process = nullptr;
+            m_targets[command] = {
+                .target = parseFbcTarget(result.output).value_or(hostTarget()),
+                .defines = parseFbcDefines(result.output),
+            };
+            // Later, as those who wait may start another process, or show a dialog.
+            m_ctx.getUIManager().CallAfter([this, command] {
+                const auto query = m_targetQueries.extract(command);
+                for (const auto& done : query.mapped().waiting) {
+                    done();
+                }
+            });
         }
     );
-    // On launch failure exec() returns nullptr and has already fired the
-    // callback (which ran `onDone`) — nothing more to do.
+    m_targetQueries[command].process = process; // null when it could not be started
+    return true;
 }
 
 namespace {
@@ -447,14 +454,52 @@ void CompilerManager::goToError(const int line, const wxString& fileName) const 
 // ---------------------------------------------------------------------------
 
 auto CompilerManager::getActiveProject(const ProjectBase::Capability action) const -> ProjectBase* {
-    if (m_task && m_task->isRunning()) {
+    if (m_waitingToBuild || (m_task && m_task->isRunning())) {
         return nullptr;
     }
     auto* project = m_ctx.getWorkspaceManager().getActiveProject();
     return project != nullptr && (project->getCapabilities() & +action) != 0 ? project : nullptr;
 }
 
+auto CompilerManager::waitForTarget(const Project& project, std::function<void()> then) -> bool {
+    const bool asked = askTarget(project.getCompilerConfig(nullptr), [this, id = project.getId(), then = std::move(then)] {
+        if (m_waitingToBuild != id) {
+            return; // stopped
+        }
+        endWaiting();
+        if (const auto* active = m_ctx.getWorkspaceManager().getActiveProject(); active != nullptr && active->getId() == id) {
+            then();
+        }
+    });
+    if (asked) {
+        m_waitingToBuild = project.getId();
+        m_ctx.getUIManager().setCompilerState(UIState::Compiling);
+        m_ctx.getUIManager().getMainFrame()->SetStatusText(m_ctx.tr("status.compiling"));
+    }
+    return !asked;
+}
+
+auto CompilerManager::endWaiting() -> bool {
+    if (!m_waitingToBuild) {
+        return false;
+    }
+    m_waitingToBuild.reset();
+    m_ctx.getUIManager().setCompilerState(UIState::None);
+    m_ctx.getUIManager().getMainFrame()->SetStatusText(wxEmptyString);
+    return true;
+}
+
 auto CompilerManager::prepareProject(Project& project) const -> std::optional<CompileJob> {
+    const auto& settings = project.getBuildSettings();
+    std::vector layers { &settings.all };
+    std::ranges::transform(settings.platforms, std::back_inserter(layers), [](const auto& layer) { return &layer; });
+    std::ranges::transform(settings.profiles, std::back_inserter(layers), [](const auto& layer) { return &layer; });
+    for (const auto* layer : layers) {
+        if (const auto problem = describeRefusedFlag(layer->flags, m_ctx.getConfigManager().locale()); !problem.empty()) {
+            showBuildProblem(problem);
+            return std::nullopt;
+        }
+    }
     if (!ensureSaved(project)) {
         return std::nullopt;
     }
@@ -464,7 +509,7 @@ auto CompilerManager::prepareProject(Project& project) const -> std::optional<Co
         return std::nullopt;
     }
 
-    const auto type = project.getBuildSettings().type;
+    const auto type = settings.type;
     const auto* main = project.getMainFile(modules);
     if (main == nullptr && type == BuildSettings::OutputType::Executable) {
         main = askMainFile(project, modules);
@@ -485,7 +530,7 @@ auto CompilerManager::prepareProject(Project& project) const -> std::optional<Co
         }
     }
 
-    auto job = CompileJob::forProject(project, modules, main);
+    auto job = CompileJob::forProject(project, modules, main, getTarget(project.getCompilerConfig(nullptr)));
     if (const auto unreadable = job.command.findUnreadable(); !unreadable.empty()) {
         showBuildProblem(wxString::Format(m_ctx.tr("project.build.unreadable"), unreadable));
         return std::nullopt;
@@ -597,6 +642,26 @@ void CompilerManager::setConfiguration(const wxString& pickedSlug) const {
 // Toolbar combobox
 // ---------------------------------------------------------------------------
 
+auto CompilerManager::createProfileCombo(wxAuiToolBar* parent) -> wxComboBox* {
+    constexpr int kWidth = 90;
+    wxArrayString names;
+    for (std::size_t profile = 0; profile < kBuildProfileNames.size(); profile++) {
+        names.Add(profileName(static_cast<BuildProfile>(profile)));
+    }
+    m_profileCombo = make_unowned<wxComboBox>(
+        parent, wxID_ANY, wxString {},
+        wxDefaultPosition, wxSize(kWidth, -1),
+        names, wxCB_READONLY
+    )
+                         .get();
+    m_profileCombo->SetToolTip(m_ctx.tr("project.profile.help"));
+    m_profileCombo->Bind(wxEVT_COMBOBOX, [this](const wxCommandEvent& event) {
+        setProfile(static_cast<BuildProfile>(event.GetSelection()));
+    });
+    onActiveDocumentChanged(m_lastActiveDoc);
+    return m_profileCombo;
+}
+
 auto CompilerManager::createConfigurationCombo(wxAuiToolBar* parent) -> wxComboBox* {
     // wxCB_READONLY: user can only pick from the list, never type.
     // Fixed width keeps the toolbar layout predictable.
@@ -618,18 +683,20 @@ auto CompilerManager::createConfigurationCombo(wxAuiToolBar* parent) -> wxComboB
     return m_configCombo;
 }
 
-void CompilerManager::destroyConfigurationCombo() {
-    if (m_configCombo == nullptr) {
-        return;
+void CompilerManager::destroyConfigurationCombos() {
+    for (auto** combo : { &m_configCombo, &m_profileCombo }) {
+        if (*combo == nullptr) {
+            continue;
+        }
+        // Drop the hosting toolbar's item first so it isn't left pointing at
+        // a dead widget, then destroy the combobox (a child of the toolbar).
+        if (auto* tb = wxDynamicCast((*combo)->GetParent(), wxAuiToolBar)) {
+            tb->DeleteTool((*combo)->GetId());
+            tb->Fit();
+        }
+        (*combo)->Destroy();
+        *combo = nullptr;
     }
-    // Drop the hosting toolbar's item first so it isn't left pointing at
-    // a dead widget, then destroy the combobox (a child of the toolbar).
-    if (auto* tb = wxDynamicCast(m_configCombo->GetParent(), wxAuiToolBar)) {
-        tb->DeleteTool(m_configCombo->GetId());
-        tb->Fit();
-    }
-    m_configCombo->Destroy();
-    m_configCombo = nullptr;
 }
 
 void CompilerManager::refreshConfigurationCombo() {
@@ -643,6 +710,28 @@ void CompilerManager::refreshConfigurationCombo() {
     // status-bar field are both surfaces it owns and may need to add or
     // drop depending on the new catalog state.
     m_ctx.getUIManager().refreshConfigurationDisplay();
+    m_ctx.getDocumentManager().refreshIntellisenseConfig();
+}
+
+auto CompilerManager::profileProject() const -> Project* {
+    auto* project = configurationProject();
+    return project != nullptr && !project->isEphemeral() ? static_cast<Project*>(project) : nullptr;
+}
+
+void CompilerManager::setProfile(const BuildProfile profile) const {
+    auto* project = profileProject();
+    if (project == nullptr) {
+        return;
+    }
+    auto options = project->getOptions();
+    options.profile = profile;
+    project->setOptions(std::move(options));
+    pushStatusBarLabel();
+    m_ctx.getDocumentManager().refreshIntellisenseConfig();
+}
+
+auto CompilerManager::profileName(const BuildProfile profile) const -> wxString {
+    return m_ctx.tr(wxString("project.profile.") + kBuildProfileNames.at(std::to_underlying(profile)));
 }
 
 auto CompilerManager::configurationProject() const -> ProjectBase* {
@@ -676,6 +765,11 @@ void CompilerManager::onActiveDocumentChanged(Document* doc) {
                 m_configCombo->SetSelection(index);
             }
         }
+    }
+    if (m_profileCombo != nullptr) {
+        const auto* project = profileProject();
+        m_profileCombo->Enable(project != nullptr);
+        m_profileCombo->SetSelection(project != nullptr ? std::to_underlying(project->getOptions().profile) : wxNOT_FOUND);
     }
     pushStatusBarLabel();
 }
@@ -729,7 +823,12 @@ void CompilerManager::onConfigurationComboSelected() const {
 
 auto CompilerManager::configurationStatusLabel() const -> wxString {
     const auto* project = configurationProject();
-    return project != nullptr ? project->getCompilerConfig(m_lastActiveDoc).displayName : wxString {};
+    if (project == nullptr) {
+        return {};
+    }
+    const auto& name = project->getCompilerConfig(m_lastActiveDoc).displayName;
+    const auto* whole = profileProject();
+    return whole != nullptr ? name + " - " + profileName(whole->getOptions().profile) : name;
 }
 
 auto CompilerManager::currentSlug(const ProjectBase& project) const -> wxString {
@@ -752,11 +851,25 @@ auto CompilerManager::buildConfigurationMenu() const -> std::unique_ptr<wxMenu> 
         auto* item = menu->AppendRadioItem(kStatusMenuIdBase + catalogIndex, cfg->displayName);
         item->Check(cfg->slug == current);
     }
+    if (const auto* whole = profileProject()) {
+        if (menu->GetMenuItemCount() != 0) {
+            menu->AppendSeparator();
+        }
+        for (std::size_t index = 0; index < kBuildProfileNames.size(); index++) {
+            const auto profile = static_cast<BuildProfile>(index);
+            auto* item = menu->AppendRadioItem(kProfileMenuIdBase + static_cast<int>(index), profileName(profile));
+            item->Check(profile == whole->getOptions().profile);
+        }
+    }
     return menu;
 }
 
 void CompilerManager::applyConfigurationMenuSelection(const int menuId) const {
     if (configurationProject() == nullptr) {
+        return;
+    }
+    if (menuId < kStatusMenuIdBase) {
+        setProfile(static_cast<BuildProfile>(menuId - kProfileMenuIdBase));
         return;
     }
     if (const auto* cfg = m_catalog->at(menuId - kStatusMenuIdBase)) {

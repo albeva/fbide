@@ -9,6 +9,7 @@
 #include "utils/Identifier.hpp"
 
 namespace fbide {
+class Value;
 
 /// The way a project is built. The user picks one, see `ProjectOptions`.
 enum class BuildProfile : std::uint8_t {
@@ -28,6 +29,14 @@ enum class BuildPlatform : std::uint8_t {
 };
 /// Names in the `.fbp`, by the value of `BuildPlatform`.
 inline constexpr std::array<const char*, 5> kBuildPlatformNames { "windows", "linux", "macos", "dos", "freebsd" };
+
+/// What a compiler makes programs for, see `parseFbcTarget`.
+struct BuildTarget final {
+    wxString name; ///< As fbc calls it, such as `win64` or `linux-x86_64`.
+    BuildPlatform platform;
+
+    auto operator==(const BuildTarget&) const -> bool = default;
+};
 
 /// Settings that can differ between platforms and profiles. A text that is empty
 /// is not set. Paths are relative to the project root, with '/' as separator.
@@ -95,5 +104,32 @@ struct BuildSettings final {
 
     auto operator==(const BuildSettings&) const -> bool = default;
 };
+
+/// The settings that apply to a build for `target` with `profile`: the layers
+/// combined in the order all, platform, profile. Lists and flags are joined; of
+/// other values, and of defines with the same name, the last one that is set wins.
+/// The tags `<$target>`, `<$profile>` and `<$name>` are replaced. The result has always a name, which is
+/// `defaultName` when none is set.
+[[nodiscard]] auto combineLayers(
+    const BuildSettings& settings, const BuildTarget& target, BuildProfile profile, const wxString& defaultName
+) -> BuildLayer;
+
+/// The arguments that `layer`, from `combineLayers`, means for fbc. Without those
+/// for the output, which depend on more than the layer.
+[[nodiscard]] auto makeArguments(const BuildLayer& layer, BuildPlatform platform) -> std::vector<wxString>;
+
+/// A flag that can't be used in the settings of a project.
+struct RefusedFlag final {
+    wxString flag;
+    const char* reason; ///< Key of the text in the locale section `project/build/refused`.
+};
+
+/// The first of `flags`, written as on the command line, that FBIde sets itself or
+/// that breaks a build.
+[[nodiscard]] auto findRefusedFlag(const wxString& flags) -> std::optional<RefusedFlag>;
+
+/// Says which one of `flags` can't be used and why, in the language of `locale`.
+/// Empty when there is none.
+[[nodiscard]] auto describeRefusedFlag(const wxString& flags, const Value& locale) -> wxString;
 
 } // namespace fbide

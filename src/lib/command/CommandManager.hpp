@@ -203,8 +203,6 @@ public:
 private:
     /// Application context — every handler dispatches through here.
     Context& m_ctx;
-    /// Last value entered in the Parameters dialog.
-    wxString m_parameters;
     /// Name → entry lookup table.
     std::unordered_map<wxString, CommandEntry> m_namedCommands;
     /// `wxWindowID` → name lookup, used to resolve dispatched events.

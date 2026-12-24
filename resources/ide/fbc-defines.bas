@@ -1,8 +1,8 @@
 '' Built-in #define probe for FBIde intellisense.
 ''
-'' FBIde compiles this with `fbc -c` at startup and captures the `FBDEF <name>`
-'' lines emitted by #print — those name the compiler's predefined symbols for the
-'' active target. The intellisense preprocessor evaluator uses them (plus -d
+'' FBIde runs `fbc -v -pp` on this once per compiler and target, and captures the
+'' `FBDEF <name>` lines emitted by #print — those name the compiler's predefined
+'' symbols for that target. The intellisense preprocessor evaluator uses them (plus -d
 '' command-line defines) to decide which `#if`/`#ifdef` branches are live.
 ''
 '' Only *presence* macros are probed: operating-system and architecture symbols,

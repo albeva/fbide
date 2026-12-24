@@ -14,10 +14,40 @@ using namespace fbide;
 namespace {
 // Quotes also what only means something to a shell: a template may start one.
 auto quoteIfNeeded(const wxString& argument) -> wxString {
-    const bool plain = !argument.empty() && std::ranges::all_of(argument.utf8_string(), [](const char ch) {
-        return std::isalnum(static_cast<unsigned char>(ch)) != 0 || std::string_view("-_./\\:=").contains(ch);
+#ifdef __WXMSW__
+    constexpr std::string_view plainChars = "-_./:=\\";
+#else
+    constexpr std::string_view plainChars = "-_./:=";
+#endif
+    const bool plain = !argument.empty() && std::ranges::all_of(argument.utf8_string(), [&](const char ch) {
+        return std::isalnum(static_cast<unsigned char>(ch)) != 0 || plainChars.contains(ch);
     });
-    return plain ? argument : "\"" + escapeQuotes(argument) + "\"";
+    if (plain) {
+        return argument;
+    }
+    wxString quoted = "\"";
+    std::size_t backslashes = 0; // right before the current character
+    for (const auto ch : argument) {
+        if (ch == '\\') {
+            backslashes++;
+#ifndef __WXMSW__
+            quoted += '\\';
+#endif
+        } else {
+            if (ch == '"') {
+#ifdef __WXMSW__
+                quoted.append(backslashes, '\\'); // they only need it in front of a quote
+#endif
+                quoted += '\\';
+            }
+            backslashes = 0;
+        }
+        quoted += ch;
+    }
+#ifdef __WXMSW__
+    quoted.append(backslashes, '\\');
+#endif
+    return quoted + "\"";
 }
 } // namespace
 
@@ -148,15 +178,22 @@ auto definesFromTokens(const std::vector<wxString>& tokens) -> std::vector<std::
 }
 } // namespace
 
-auto CompileCommand::extractIncludePaths(const wxString& compileTemplate) -> std::vector<std::filesystem::path> {
-    return includePathsFromTokens(tokenizeTemplate(compileTemplate));
-}
-
-auto CompileCommand::extractDefines(const wxString& compileTemplate) -> std::vector<std::string> {
-    return definesFromTokens(tokenizeTemplate(compileTemplate));
-}
-
-auto CompileCommand::extractIncludesAndDefines(const wxString& compileTemplate) -> IncludesAndDefines {
-    const auto tokens = tokenizeTemplate(compileTemplate);
+auto CompileCommand::extractIncludesAndDefines(const wxString& compileTemplate, const std::vector<wxString>& arguments) -> IncludesAndDefines {
+    auto tokens = tokenizeTemplate(compileTemplate);
+    if (const auto file = std::ranges::find(tokens, wxString("<$file>")); file != tokens.end()) {
+        tokens.insert(tokens.erase(file), arguments.begin(), arguments.end());
+    }
     return { .includePaths = includePathsFromTokens(tokens), .defines = definesFromTokens(tokens) };
+}
+
+auto CompileCommand::extractTargetFlags(const wxString& compileTemplate) -> std::vector<wxString> {
+    const auto tokens = tokenizeTemplate(compileTemplate);
+    std::vector<wxString> flags;
+    for (std::size_t i = 0; i + 1 < tokens.size(); ++i) {
+        if (tokens[i] == "-target" || tokens[i] == "-arch") {
+            flags.push_back(tokens[i]);
+            flags.push_back(tokens[++i]);
+        }
+    }
+    return flags;
 }

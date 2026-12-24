@@ -11,7 +11,7 @@ its state and adds what the next one needs to know under [Notes](#notes).
 | [1A](#1a-settings-storage-and-modules) | Settings, storage, modules | done |
 | [1B](#1b-compiler-output) | Compiler output parser | done |
 | [1C](#1c-build-and-run-a-project) | Build and run a project | done |
-| [2A](#2a-layers-profile-and-intellisense) | Layers, profile, IntelliSense | open |
+| [2A](#2a-layers-profile-and-intellisense) | Layers, profile, IntelliSense | done |
 | [2B](#2b-settings-dialog) | Settings dialog | open |
 | [3A](#3a-build-plan) | Build plan and dependency store | open |
 | [3B](#3b-build-runner) | Build runner, progress, new commands | open |
@@ -113,8 +113,8 @@ builds and runs with a real compiler, and a click on an error opens the right fi
 
 - Function that combines the layers for a platform and a profile, replaces the tags, and
   makes the arguments for `fbc`. Flags that FBIde sets itself are refused with a reason.
-- The platform comes from `fbc -print target`, asked asynchronously and remembered per
-  compiler and flags.
+- The platform comes from the compiler, asked asynchronously and remembered per compiler and
+  flags.
 - Profile dropdown in the toolbar.
 - `#include` lookup and `#ifdef` branches follow the project.
 
@@ -215,8 +215,6 @@ All in `src/lib/workspace/`.
   file *outside* the project that appears on disk and hides a member is noticed only then.
 - Files are searched for `#include` when they are `.bas` or their document type is
   FreeBASIC, which depends on the file patterns in FBIde's settings (`.bas`, `.bi`, `.inc`).
-- Not covered by the scan: include folders with tags such as `inc/<$target>`, and the `-i`
-  folders of the compiler configuration's template.
 
 ### Finding included files
 
@@ -272,7 +270,6 @@ src/multi.bas
 | Start a build: which project or file, saving, questions, checks | `CompilerManager::build`, `prepareProject` |
 | Command, folder and output of one `fbc` call | `CompileJob::forProject`, `forFile` (`compiler/BuildTask.hpp`) |
 | Arguments in place of `<$file>`, with quotes | `CompileCommand::makeProject` |
-| Path of the output | `Project::getOutputPath`; the extension and `lib` come from `outputFileName` in `Project.cpp` |
 | What the commands can do | `Project::getCapabilities`; `UIManager::syncBuildCommands` shows it |
 | What the toolbar and status bar configure | `CompilerManager::configurationProject` |
 | Look of the tree | `ProjectTreeView::readFileStates`, `colourFor`, `updateItem` |
@@ -290,24 +287,8 @@ For all packages:
 - `BuildTask::getProject` compares the id too, as a new project can get the same address.
 - After a failed build the previous program is still there, and Run starts it.
 
-For 2A:
-
-- Only `type`, and `name` and `output` of the layer *all*, are used. Put the other arguments
-  before the files in `CompileJob::forProject`. Refused flags and tags are not handled: a
-  folder such as `bin/<$profile>` can't be created on Windows, which the user is told.
-- `outputFileName` uses the platform FBIde runs on. Change it to the target platform.
-- The artefact of a project is cleared by `Project::setBuildSettings`. A change of profile or
-  compiler configuration doesn't clear it, so Run would start the program of the other one.
-- `CompileCommand::findUnreadable` checks all arguments, so also defines and folders.
-- The template of the compiler configuration isn't changed. Its flags stand where it has them.
-
 For 2B:
 
-- Run parameters: the dialog behind *Parameters* keeps its text in `CommandManager`, and
-  nobody calls `CompilerManager::setParameters`. So `<$param>` is always empty, for files as
-  well.
-- `Project::setOptions` doesn't update the dropdown. Call
-  `CompilerManager::refreshConfigurationCombo` after changing the configuration.
 - `alerts.ignore.saveProjectFiles` in FBIde's settings turns off the question before a build.
 
 For 3B:
@@ -322,3 +303,54 @@ For 3B:
   event loop runs again (`ProjectTreeView::onFileSaved`).
 
 For 5A: `-dll` also makes the import library `lib<name>.dll.a` next to the `.dll`.
+
+### From 2A: layers, profile and IntelliSense
+
+| What | Where |
+|---|---|
+| Combine the layers and replace the tags | `combineLayers` (`BuildSettings.hpp`); for the project with its profile `Project::getBuildLayer(target)` |
+| Arguments for `fbc` from that | `makeArguments`. Without `-lib`, `-dll` and `-x`, which `CompileJob::forProject` adds |
+| Refused flags | `findRefusedFlag`; `describeRefusedFlag` gives the text to show |
+| Name of the target and its platform | `BuildTarget`. `CompilerManager::getTarget(configuration)` answers at once, `findTarget` returns null when it isn't known, `askTarget` asks the compiler |
+| Paths of the output and folder to run in | `Project::getOutputPath(target)`, `getRunDirectory(target)` |
+| What a build depends on besides the files | `Project::getBuildInputs`; `getArtefact` is empty when it differs from the last build |
+| Include folders and defines of a document | `DocumentManager::compilerInputs` |
+| Profile dropdown, and its part of the status bar menu | `CompilerManager::createProfileCombo`, `setProfile`, `buildConfigurationMenu` |
+| A compiler for tests | `compile` in `tests/ui/uimain.cpp`: `ui-tests` plays `fbc` and writes its arguments to the output. `ProjectBuildTests::useFakeCompiler` turns it on |
+
+For 2B:
+
+- `describeRefusedFlag(flags, locale)` returns an empty text when all flags are fine. It takes
+  the flags of one layer.
+- After `Project::setOptions` call `CompilerManager::refreshConfigurationCombo`. It updates
+  both dropdowns, the status bar and IntelliSense. `Project::setBuildSettings` needs nothing.
+- The design has a rule that users can't guess: `-g` and `-exx` of *all* can't be turned off
+  or made weaker by a profile. The dialog is the place to say it.
+- A string constant needs its quotes in the define: `TITLE="My app"`, without any around it.
+  Include and library folders must not have quotes around them.
+- `BuildLayer::name` is a text without extension. Nothing checks it for characters that a file
+  name can't have, or for `/`.
+
+For 3A:
+
+- `getBuildLayer` and `makeArguments` give all arguments that compiling and linking share.
+  Everything in them can be passed to both.
+- The folder `<configuration>-<profile>` doesn't tell targets apart. The compiler and its
+  template can change below the same slug, so compare the command line too.
+- `<$profile>` isn't in the output folder by default, so Debug and Release overwrite each
+  other's program. The record of the output has to notice that.
+
+For 3B:
+
+- `CompilerManager::waitForTarget` delays a build until the target is known. The UI is in the
+  state `Compiling` meanwhile, and `m_task` is null or an old one.
+
+For 5A:
+
+- `getBuildLayer(target)` has `publicIncludes`, `publicDefines` and `libraries` combined and
+  with tags replaced. The paths are relative to the root of the project that has them.
+- It uses the profile of the project itself. A dependency is built with the profile of the
+  project that uses it: call `combineLayers` with that one.
+- `getOutputPath(target)` is the file of a library too, with the same restriction.
+- `-l` wants the name without `lib` and extension, and `fbc` can't take one with a space.
+  Passing the path of the file as an argument works for `.a`, as `fbc` hands it to the linker.

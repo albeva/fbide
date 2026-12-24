@@ -43,6 +43,14 @@ Tested with fbc 1.10.1 on Windows, 64-bit unless noted. Linux, macOS and DOS are
 | Libraries named by `#inclib` or `-l` are stored in a static library and linked for whoever uses it. | Users of a library project don't repeat its libraries. |
 | 32-bit and 64-bit objects or libraries don't link together. | One compiler configuration for a project and everything it depends on. |
 | `@file` reads arguments from a file, also with spaces in them. | No limit on the number of objects in a link. |
+| `-d`, `-i`, `-l`, `-p`, `-s`, `-Wl`, `-Wa`, `-Wc` want the value as the next argument. Glued to the option (`-iinc`) it is an error. | Always two arguments. |
+| Folders for `-i` and `-p` may have spaces. Quotes that are part of a define stay: `TITLE="My app"` is a string constant, `TITLE=My app` is two words of code. | Pass values as they are, quoted only for the command line. |
+| A library with a space in its name isn't found: `fbc` passes `-l` to the linker without quotes. | Such a library has to be renamed. |
+| Of two defines with the same name, the **first** one counts, without a message. | Pass only the one of the last layer. One in the compiler configuration's template can't be changed by a project. |
+| `-Wl`, `-Wa`, `-Wc`: commas become spaces, the rest is appended to the command of the tool as written. Given twice, both count. | One text with commas or spaces. An item with a space needs quotes of its own. A comma can't be passed on. |
+| The last one wins for `-O`, `-s`, `-gen`, `-lang`, `-arch`, `-target` and mostly `-w`; `-w pedantic` isn't undone by a level after it. Of `-e`, `-ex`, `-exx` the strictest wins, in any order. `-g` can't be undone. | See [Order](#build-settings). |
+| `-i` and `-p` folders are searched in the given order, `-i` folders before the compiler's own `inc`. | The folders of *all* come first. |
+| `fbc -v -pp file.bas` prints the target (`target: win64, x86-64, 64bit`) and what `#print` in the file says, in 20 ms and without starting another tool. So it works for `-target linux` when there is no `gcc` for that. | One question to the compiler gives the target and its `__FB_*` macros. |
 | A name outside the system code page (`日本.bas`) is "not found". Only the names in the command matter, not the folder `fbc` runs in. | Pass paths relative to the project root. Say so, instead of showing the compiler's message. |
 
 Time for 16 modules that each include `windows.bi`, on a machine with 32 threads:
@@ -85,8 +93,10 @@ Details:
   `#include` with the name in a macro (`#define f "q.bas"`, `#include f`), and
   `#cmdline "q.bas"`, which adds a module.
 - An `#include` is searched like `fbc` does: the folder of the including file, the
-  project root (where `fbc` runs), then the include folders. Those of all layers count,
-  so the answer doesn't depend on platform and profile.
+  project root (where `fbc` runs), then the include folders. A file counts as included when
+  it is for any platform and profile, so the answer doesn't depend on them.
+- Include folders with `<$target>` are not searched, as only the compiler knows the target.
+  Neither are the `-i` folders in the template of the compiler configuration.
 - What an excluded file includes doesn't count, unless a file that is built includes the
   excluded one. So test programs that include the project's sources can be excluded.
 - Of files that include each other, and that no other file includes, one is compiled: the
@@ -117,23 +127,59 @@ the program. `.rc` files are compiled too when building for Windows.
 | Public include folders and defines, for libraries | `publicIncludes`, `publicDefines` | – | yes |
 
 **Layers.** Settings are combined in this order: *all* → *platform* → *profile*.
-Lists are joined; for a single value the last one wins. There is no "Windows and
-Debug" layer: three layers stay understandable, and paths can use tags instead,
-such as `lib/<$target>`.
+Lists are joined; for a single value, and for a define with the same name, the last one
+wins. There is no "Windows and Debug" layer: three layers stay understandable, and paths
+can use tags instead, such as `lib/<$target>`.
+
+**Order** of the arguments: those of the compiler configuration's template that stand
+before `<$file>`, output, window type, defines, include folders, libraries, library folders,
+options for the tools, flags, files, and what the template has after `<$file>`. Within each group *all* comes
+first, then platform, then profile. So for most flags the more specific one wins. It
+doesn't for these, because of how `fbc` works:
+
+- A define in the template of the compiler configuration can't be changed by a project.
+- A later layer can't turn off `-g`, or choose a weaker one of `-e`, `-ex` and `-exx`.
 
 **Profiles** are Debug (`-g -exx`) and Release (`-O 2`), with editable flags.
 
-**Platforms** are `windows`, `linux`, `macos`, `dos` and `freebsd`. The name comes from
-`fbc -print target`, run with the flags of the compiler configuration, so that
-cross-compiling with `-target` picks the right layer. It prints `win64` and `win32` on
-Windows; what the others print still has to be checked.
+**Platforms** are `windows`, `linux`, `macos`, `dos` and `freebsd`. The compiler tells
+which one it builds for. It is asked with the `-target` and `-arch` of the compiler
+configuration's template, so that cross-compiling picks the right layer.
+
+- Names are such as `win64`, `win32`, `linux-x86_64`, `darwin-x86_64`, `dos` and
+  `freebsd-x86_64`. Cygwin counts as `windows`, the other BSDs as `freebsd`, and any other
+  system as `linux`.
+- The answer is remembered per compiler, `-target` and `-arch` until FBIde ends. A build that
+  starts before it is there waits, and Stop ends the waiting.
+- Without a usable answer it is the platform that FBIde runs on. `<$target>` is then
+  `win64`, `win32`, `linux`, `darwin` or `freebsd`.
+- `-arch` in the flags of the project is allowed, as it also selects the processor. It
+  doesn't change `<$target>`.
+
+**Names of the output:** `name.exe` on Windows and DOS, else `name`; `libname.a`;
+`name.dll`, `name.dxe` on DOS, `libname.dylib` on macOS, else `libname.so`.
 
 **Paths** are relative to the project root, use `/`, and `fbc` runs in the project
-root. `<$target>`, `<$profile>` and `<$name>` are replaced.
+root.
+
+**Tags** are replaced in all texts and lists of the layers: `<$target>` with the name of the
+target, such as `win64`, `<$profile>` with `debug` or `release`, and `<$name>` with the name
+of the output without folder and extension. In the setting for the name itself, `<$name>` is
+the name of the `.fbp`, which is also the default.
 
 **Refused flags**, because FBIde sets them or because they break the build: `-c`,
 `-o`, `-x`, `-m`, `-a`, `-b`, `-lib`, `-dll`, `-dylib`, `-r`, `-rr`, `-pp`, `-print`,
-`-prefix`, `-target`, `@file`. `-target` belongs in the compiler configuration.
+`-prefix`, `-target`, `@file`. `-target` belongs in the compiler configuration. A build
+stops when any layer has one of them, also a layer that isn't used, and the message names the
+flag and the reason. What follows `-Wl`, `-Wa` and `-Wc` isn't checked.
+
+**Run** starts what was built last, as long as a build would still make the same. After a
+change of the settings, the profile, the compiler configuration or its command, it asks to
+compile first. Going back to what was built makes it valid again. When the folder to run in
+doesn't exist, FBIde says so and doesn't start the program.
+
+**Run parameters** are asked for by *Parameters*. A project has its own, in `options.ini`.
+Standalone files share one text, which is gone when FBIde ends.
 
 ### Compiler configuration
 
@@ -252,7 +298,12 @@ The question should say that building runs code from the project.
 
 `#include` lookup and `#ifdef` branches follow the project's include folders, defines,
 platform and profile. Relative folders start at the project root for project files, not
-at the folder of the source file as for standalone ones.
+at the folder of the source file as for standalone ones. Files are searched for in the
+order that `fbc` uses: folder of the including file, project root, `-i` folders, `inc` of the
+compiler. Defines and folders with `-d` and `-i` in the flags count too.
+
+All open documents share one set of defines and folders, the sum of what each one has. So a
+define of the project is also seen in a standalone file that is open next to it.
 
 ## Project Settings dialog
 
@@ -320,8 +371,12 @@ and a flag that FBIde doesn't know is never lost.
 is quick to edit, sort and paste. Folders have an *Add…* button that picks a folder and
 appends it relative to the project root.
 
-**Profile in the toolbar.** A second dropdown next to the compiler configuration, enabled
-when a project is active.
+**Profile in the toolbar.** A second dropdown next to the compiler configuration, there while
+a project is open and enabled when the project is what gets built. So the buttons after it
+don't move when the user goes to a standalone file. It belongs to the entry `configuration` of
+the layout, so it is there with a layout that the user made earlier. With the setting that
+puts the configurations into the status bar, the field shows `Default - Release` and its menu
+has the profiles as well.
 
 ## Storage
 
@@ -415,7 +470,7 @@ later phase, except that the file format reads and writes all keys from the star
 
 | Unit | Does | wx UI |
 |---|---|---|
-| `BuildSettings` | Struct with the values of `[build]` and `[dependencies]`; a function combines the layers. `Project` has the main file, as it follows changes in the tree | no |
+| `BuildSettings` | Struct with the values of `[build]` and `[dependencies]`; functions that combine the layers, make the arguments for `fbc` and find refused flags. `Project` has the main file, as it follows changes in the tree | no |
 | `ProjectOptions` | Struct with the values of `options.ini`; load and save | no |
 | `FbcOutput` | Functions that turn compiler output into messages and included files | no |
 | `DependencyStore` | Reads and writes `dependencies.ini` | no |
@@ -431,7 +486,8 @@ Points to watch:
 
 - **No synchronous `wxExecute` in a build.** It runs a nested event loop, which already
   needs a workaround in `BuildTask::startCompiler` and was behind the startup crash in
-  issue 127. Ask `fbc` for its version and target asynchronously, and cache that.
+  issue 127. `CompilerManager::askTarget` asks for the target without it. The version is
+  still asked for synchronously at the start of a build.
 - A process that fills its pipe waits until someone reads, and a pipe holds 4 KB on
   Windows. So `AsyncProcess` reads both streams every 10 ms while the process runs. That
   costs nothing for `windows.bi` with `-showincludes` (7 KB: 96 ms, and 97 ms on the

@@ -20,16 +20,17 @@ enum class CompilerLogSection : std::size_t;
 /// One call of fbc.
 struct CompileJob final {
     CompileCommand command;
-    wxString directory; ///< Folder to run fbc in. Its messages are relative to it.
-    wxString output;    ///< The file that it makes.
+    wxString directory;    ///< Folder to run fbc in. Its messages are relative to it.
+    wxString output;       ///< The file that it makes.
+    wxString runDirectory; ///< Folder to run the output in.
 
     /// Compile the standalone file `source` to an executable next to it.
     [[nodiscard]] static auto forFile(const wxString& source) -> CompileJob;
 
-    /// Compile `modules` and link them to the output of `project`. The `main`
-    /// module goes first, which is what makes it the main one. May be null.
+    /// Compile `modules` and link them to the output of `project` for `target`. The
+    /// `main` module goes first, which is what makes it the main one. May be null.
     [[nodiscard]] static auto forProject(
-        const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main
+        const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main, const BuildTarget& target
     ) -> CompileJob;
 };
 
@@ -68,8 +69,8 @@ public:
     /// Do `job` and run the resulting executable.
     void compileAndRun(const CompileJob& job, bool quickRun);
 
-    /// Run a previously compiled executable.
-    void run(const wxString& executablePath, bool quickRun);
+    /// Run a previously compiled executable in the folder `directory`.
+    void run(const wxString& executablePath, const wxString& directory, bool quickRun);
 
     /// Whether an async process is currently running.
     [[nodiscard]] auto isRunning() const -> bool { return m_running; }
@@ -133,6 +134,8 @@ private:
     bool m_isQuickRun = false;         ///< True for QuickRun (compile to temp file + run).
     wxString m_buildDir;               ///< Working directory of the compiler.
     wxString m_compiledFile;           ///< Path of the file that is compiled or run.
+    wxString m_runDirectory;           ///< Folder to run the compiled file in.
+    Project::BuildInputs m_inputs;     ///< What a project is built with, to notice when that changes meanwhile.
     wxString m_fbcVersion;             ///< Active config's fbc version, probed before the async compile.
     AsyncProcess* m_process = nullptr; ///< In-flight async process (self-deleting).
 };

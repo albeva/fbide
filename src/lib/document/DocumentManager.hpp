@@ -175,11 +175,13 @@ public:
 
     /// Recompute the intellisense per-configuration inputs from every open
     /// FreeBASIC document: the `#include` search dirs (the union of each config's
-    /// `-i` dirs — relative ones anchored to the document's folder — plus the
-    /// compiler's stock `inc/`) and the preprocessor define set (each compiler's
-    /// built-in `__FB_*` macros plus `-d` command-line defines). Each is pushed to
-    /// the worker only when it changes, re-resolving / re-parsing all open
-    /// documents. Call after a compiler-configuration change.
+    /// `-i` dirs — relative ones anchored to the document's folder or its project —
+    /// plus the compiler's stock `inc/`) and the preprocessor define set (each
+    /// compiler's built-in `__FB_*` macros plus `-d` command-line defines). Each is
+    /// pushed to the worker only when it changes, re-resolving / re-parsing all
+    /// open documents. Called again when a compiler that wasn't known before has told
+    /// its macros. Call after a change to a compiler configuration, or to the
+    /// settings or profile of the project.
     void refreshIntellisenseConfig();
 
     /// Handle quit request. Prompts for unsaved docs. Returns true if safe to quit.
@@ -346,6 +348,16 @@ private:
     /// reconciles the document watcher's include watches.
     void onIntellisenseTrackedFiles(wxThreadEvent& event);
 
+    /// What fbc uses to read a file besides the file itself.
+    struct CompilerInputs final {
+        /// Where it looks for an `#include`, in order, after the folder of the file.
+        std::vector<std::filesystem::path> includeDirs;
+        /// The names it defines, for its target and with -d. Lowercased.
+        std::unordered_set<std::string> defines;
+    };
+    /// The inputs for `doc` in a build of it, or of the project it belongs to.
+    [[nodiscard]] auto compilerInputs(const Document& doc) const -> CompilerInputs;
+
     /// Open `path` (or the active document when empty) and move the caret to
     /// `line` — the navigation target of Go to Definition / Declaration.
     void goToLocation(const std::filesystem::path& path, int line);
@@ -359,9 +371,6 @@ private:
     std::unique_ptr<DocumentWatcher> m_watcher;
     std::vector<std::filesystem::path> m_includeSearchDirs; ///< Last include search dirs pushed to intellisense.
     std::unordered_set<std::string> m_intellisenseDefines;  ///< Last define set pushed to intellisense.
-    /// Signature of the inputs the last `refreshIntellisenseConfig` derived from;
-    /// lets the per-edit submit path skip re-deriving when nothing changed.
-    std::optional<std::string> m_intellisenseConfigSig;
     std::vector<wxString> m_pushedKeywords; ///< Last keyword set pushed to the worker; skips redundant pushes.
 
     /// The active session, or null when none. Owns the `.fbs` lifetime:

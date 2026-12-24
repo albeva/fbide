@@ -42,29 +42,22 @@ public:
     /// which doesn't have all characters.
     [[nodiscard]] auto findUnreadable() const -> wxString;
 
-    /// Extract the directories passed to fbc via `-i <path>` in a compile
-    /// command template, in order. Mirrors fbc's syntax: `-i` is a
-    /// standalone argument followed by the path, which may be double-quoted
-    /// to embrace spaces. Meta-tags (`<$fbc>` etc.) and other flags are
-    /// ignored — only literal `-i` paths come back. Lets `#include`
-    /// navigation search the same directories the compiler does.
-    [[nodiscard]] static auto extractIncludePaths(const wxString& compileTemplate) -> std::vector<std::filesystem::path>;
-
-    /// Extract the symbol names defined via fbc's `-d <name>[=<value>]` in a
-    /// compile command template, in order, lowercased. Like `-i`, `-d` is a
-    /// standalone argument followed by the definition; any `=value` suffix is
-    /// dropped. Lowercased to match the case-insensitive intellisense
-    /// preprocessor evaluator (`#ifdef` / `#if defined()`).
-    [[nodiscard]] static auto extractDefines(const wxString& compileTemplate) -> std::vector<std::string>;
-
-    /// `-i` include directories and (lowercased) `-d` define names from one
-    /// template, in a single tokenisation pass — for the intellisense config
-    /// refresh, which needs both.
+    /// The directories passed to fbc via `-i <path>` and the names defined via
+    /// `-d <name>[=<value>]` in a compile command template, in order. Mirrors
+    /// fbc's syntax: the option is a standalone argument followed by its value,
+    /// which may be double-quoted to embrace spaces. The names are lowercased to
+    /// match the case-insensitive intellisense preprocessor evaluator. For a
+    /// project `arguments`, from `makeArguments`, stand where the template has
+    /// `<$file>`.
     struct IncludesAndDefines {
         std::vector<std::filesystem::path> includePaths;
         std::vector<std::string> defines;
     };
-    [[nodiscard]] static auto extractIncludesAndDefines(const wxString& compileTemplate) -> IncludesAndDefines;
+    [[nodiscard]] static auto extractIncludesAndDefines(const wxString& compileTemplate, const std::vector<wxString>& arguments = {}) -> IncludesAndDefines;
+
+    /// The `-target` and `-arch` options of a compile command template, with their
+    /// values: what decides the system that fbc makes programs for.
+    [[nodiscard]] static auto extractTargetFlags(const wxString& compileTemplate) -> std::vector<wxString>;
 
     /// Split a compile-command template into shell-style tokens, honouring
     /// double quotes (which are stripped); whitespace outside quotes separates.

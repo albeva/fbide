@@ -6,8 +6,22 @@
 //
 #pragma once
 #include "pch.hpp"
+#include "workspace/BuildSettings.hpp"
 
 namespace fbide {
+
+/// What a compiler says about the programs it makes, see `CompilerManager::askTarget`.
+struct FbcTargetInfo final {
+    BuildTarget target;
+    std::unordered_set<std::string> defines; ///< From `parseFbcDefines`.
+};
+
+/// Find the line that fbc writes with `-v`, such as `target:  win64, x86-64, 64bit`.
+/// Systems without a platform of their own get the one that is most like them.
+[[nodiscard]] auto parseFbcTarget(const wxArrayString& lines) -> std::optional<BuildTarget>;
+
+/// The system FBIde runs on, for when the compiler gives no answer.
+[[nodiscard]] auto hostTarget() -> BuildTarget;
 
 /// Parse the `FBDEF <name>` lines emitted by the fbc-defines probe stub
 /// (resources/ide/fbc-defines.bas) into a set of lowercased define names.

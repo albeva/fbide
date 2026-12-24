@@ -14,7 +14,47 @@ auto toLower(std::string str) -> std::string {
     return str;
 }
 
+// `name` has the system in front, as in "linux-x86_64" and "win32-aarch64".
+auto platformOf(const wxString& name) -> BuildPlatform {
+    if (name.StartsWith("win") || name.StartsWith("cygwin")) {
+        return BuildPlatform::Windows;
+    }
+    if (name.StartsWith("dos")) {
+        return BuildPlatform::Dos;
+    }
+    if (name.StartsWith("darwin")) {
+        return BuildPlatform::MacOS;
+    }
+    if (name.BeforeFirst('-').EndsWith("bsd") || name.StartsWith("dragonfly")) {
+        return BuildPlatform::FreeBSD;
+    }
+    return BuildPlatform::Linux;
+}
+
 } // namespace
+
+auto fbide::parseFbcTarget(const wxArrayString& lines) -> std::optional<BuildTarget> {
+    for (const auto& line : lines) {
+        if (wxString rest; line.StartsWith("target:", &rest)) {
+            if (const auto name = rest.BeforeFirst(',').Strip(wxString::both); !name.empty()) {
+                return BuildTarget { .name = name, .platform = platformOf(name) };
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+auto fbide::hostTarget() -> BuildTarget {
+#if defined(__WXMSW__)
+    return { .name = wxIsPlatform64Bit() ? "win64" : "win32", .platform = BuildPlatform::Windows };
+#elif defined(__WXOSX__)
+    return { .name = "darwin", .platform = BuildPlatform::MacOS };
+#elif defined(__FREEBSD__)
+    return { .name = "freebsd", .platform = BuildPlatform::FreeBSD };
+#else
+    return { .name = "linux", .platform = BuildPlatform::Linux };
+#endif
+}
 
 auto fbide::parseFbcDefines(const wxArrayString& lines) -> std::unordered_set<std::string> {
     constexpr std::string_view marker = "FBDEF ";

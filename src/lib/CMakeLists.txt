@@ -113,6 +113,7 @@ target_sources(fbide_lib
     workspace/ProjectBase.cpp
     workspace/ProjectFile.cpp
     workspace/ProjectOptions.cpp
+    workspace/BuildSettings.cpp
     workspace/ProjectSession.cpp
     workspace/WorkspaceManager.cpp
     workspace/settings/ProjectGeneralPage.cpp

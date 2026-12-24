@@ -18,6 +18,7 @@ add_executable(tests
     unit/AppearanceTests.cpp
     unit/AutoIndentTests.cpp
     unit/BasicTests.cpp
+    unit/BuildSettingsTests.cpp
     unit/CodeHighlighterTests.cpp
     unit/CompileCommandTests.cpp
     unit/FbcDefinesTests.cpp

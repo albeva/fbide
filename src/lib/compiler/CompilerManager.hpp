@@ -16,17 +16,16 @@ struct ResolvedCompilerConfig;
 class Document;
 class Context;
 class AsyncProcess;
+struct FbcTargetInfo;
 #ifdef __WXMSW__
 class FbcAsyncDetect;
 #endif
 
 /**
  * Owns FBIde's relationship with `fbc`: the compile / run / quickrun
- * commands, the compiler probe, the runtime parameters, and the
- * single in-flight `BuildTask`.
+ * commands, the compiler probe, and the single in-flight `BuildTask`.
  *
- * **Owns:** the current `m_task` (`unique_ptr<BuildTask>`) and the
- * runtime `m_parameters`.
+ * **Owns:** the current `m_task` (`unique_ptr<BuildTask>`).
  * **Owned by:** `Context`.
  * **Threading:** UI thread only. `BuildTask` spawns `AsyncProcess`,
  * which is async with a UI-thread callback — there is no
@@ -64,7 +63,7 @@ public:
     void quickRun();
 
     /// Kill active compile or run task
-    void killProcess() const;
+    void killProcess();
 
     /// Show compiler log dialog with full output.
     void showCompilerLog() const;
@@ -79,21 +78,19 @@ public:
     /// configuration, so the log reflects the active configuration.
     [[nodiscard]] auto probeCompilerVersion(const std::filesystem::path& compilerPath) const -> wxString;
 
-    /// Compile the fbc-defines probe stub (resources/ide/fbc-defines.bas) with
-    /// the given compiler and return its predefined OS/architecture symbols
-    /// (lowercased). Cached per resolved compiler path, so the stub is built at
-    /// most once per compiler. Empty when the compiler or stub is unreachable.
-    /// Feeds the intellisense preprocessor evaluator alongside -d defines.
-    [[nodiscard]] auto builtinDefines(const std::filesystem::path& compilerPath) const
-        -> const std::unordered_set<std::string>&;
+    /// What the compiler of `cfg` makes programs for: the target, and the symbols
+    /// it defines for that. Null until `askTarget` has the answer. This is kept
+    /// per compiler and the `-target` and `-arch` in the template of `cfg`.
+    [[nodiscard]] auto findTarget(const ResolvedCompilerConfig& cfg) const -> const FbcTargetInfo*;
 
-    /// Asynchronously probe and cache the active configuration's built-in
-    /// defines up front (at startup) so intellisense's first parse doesn't pay
-    /// the one-off compiler-probe latency. Runs `fbc -c <stub>` via
-    /// `AsyncProcess` (no blocking / nested event loop — issue #127). `onDone`
-    /// fires exactly once on the UI thread; immediately when already cached or
-    /// fbc is unreachable.
-    void warmBuiltinDefinesAsync(std::function<void()> onDone);
+    /// The target of `cfg`, or the system FBIde runs on while that isn't known.
+    [[nodiscard]] auto getTarget(const ResolvedCompilerConfig& cfg) const -> BuildTarget;
+
+    /// Have the compiler of `cfg` read the stub resources/ide/fbc-defines.bas to
+    /// learn its target, without waiting for it. `onDone` is called from the event
+    /// loop, also when the compiler gave no useful answer. Returns false, and never
+    /// calls it, when the target is known or there is no compiler to ask.
+    auto askTarget(const ResolvedCompilerConfig& cfg, std::function<void()> onDone) -> bool;
 
     /// Resolve `compiler.path` against the IDE's appDir and verify the
     /// binary exists/is executable. Returns the resolved absolute path,
@@ -133,12 +130,6 @@ public:
     /// the compiler. "Yes" opens the Settings dialog on the Compiler tab.
     void promptMissingCompiler() const;
 
-    /// Get runtime parameters for the executable.
-    [[nodiscard]] auto getParameters() const -> const wxString& { return m_parameters; }
-
-    /// Set runtime parameters (from the parameters dialog).
-    void setParameters(const wxString& params) { m_parameters = params; }
-
     /// Catalog of available compiler configurations (canonical Default
     /// plus any user-defined `[compiler/*]` sections).
     [[nodiscard]] auto catalog() -> CompilerConfigCatalog& { return *m_catalog; }
@@ -152,18 +143,25 @@ public:
     /// preference toggle that rebuilds the toolbar.
     [[nodiscard]] auto createConfigurationCombo(wxAuiToolBar* parent) -> wxComboBox*;
 
-    /// Remove the combobox from its toolbar and destroy the widget.
-    /// No-op when the combobox doesn't exist. Paired with
+    /// Create the dropdown with the profiles of the open project, which stands
+    /// next to the configuration. Works like `createConfigurationCombo`.
+    [[nodiscard]] auto createProfileCombo(wxAuiToolBar* parent) -> wxComboBox*;
+
+    /// Remove the comboboxes from their toolbar and destroy the widgets.
+    /// No-op when they don't exist. Paired with
     /// `createConfigurationCombo` so only one of the two configuration
     /// surfaces (toolbar combobox / status-bar selector) is ever
     /// allocated.
-    void destroyConfigurationCombo();
+    void destroyConfigurationCombos();
 
     /// True when the toolbar combobox currently exists.
     [[nodiscard]] auto hasConfigurationCombo() const -> bool { return m_configCombo != nullptr; }
+    /// The same for the one with the profiles.
+    [[nodiscard]] auto hasProfileCombo() const -> bool { return m_profileCombo != nullptr; }
 
-    /// Re-populate the combobox from the catalog. Call after a settings
-    /// dialog OK that mutated the catalog.
+    /// Bring everything that depends on the compiler configuration and the
+    /// profile up to date. Call after a settings dialog OK that mutated the
+    /// catalog, and after `Project::setOptions`.
     void refreshConfigurationCombo();
 
     /// Notify the manager that the active document changed (or there
@@ -172,12 +170,14 @@ public:
     void onActiveDocumentChanged(Document* doc);
 
     /// Resolve the display label for the configuration of the active
-    /// document or project (empty when that is a standalone file other
-    /// than a FreeBASIC source — the status-bar selector hides in that case).
+    /// document or project, with the profile of a project (empty when that
+    /// is a standalone file other than a FreeBASIC source — the status-bar
+    /// selector hides in that case).
     [[nodiscard]] auto configurationStatusLabel() const -> wxString;
 
     /// Build a popup menu listing every catalog entry as a radio item
-    /// (current one checked). Used by the status-bar selector.
+    /// (current one checked), and the profiles when a project is built.
+    /// Used by the status-bar selector.
     [[nodiscard]] auto buildConfigurationMenu() const -> std::unique_ptr<wxMenu>;
 
     /// Apply a status-bar menu selection — same normalisation as the
@@ -189,6 +189,8 @@ public:
     /// by `buildConfigurationMenu` / `applyConfigurationMenuSelection`
     /// and by `UIManager::onStatusBarClick`.
     static constexpr int kStatusMenuIdBase = wxID_HIGHEST + 10500;
+    /// The same for the profiles, by the value of `BuildProfile`.
+    static constexpr int kProfileMenuIdBase = kStatusMenuIdBase - 10;
 
 private:
     /// Get the active project if it supports `action`, or nullptr if not
@@ -197,6 +199,14 @@ private:
 
     /// Compile what is active, and run it if wanted.
     void build(bool run);
+
+    /// Whether the target of `project` is known. When not, ask for it, show that a
+    /// build is starting, and call `then` once it is known. That doesn't happen
+    /// when the user stops the build or goes to something else meanwhile.
+    [[nodiscard]] auto waitForTarget(const Project& project, std::function<void()> then) -> bool;
+
+    /// Leave the state that `waitForTarget` shows. False when it isn't waiting.
+    auto endWaiting() -> bool;
 
     /// The job of building `project` with one call of fbc, once its files are
     /// saved. Asks for the main file when there is no telling. Returns nullopt
@@ -237,6 +247,14 @@ private:
     /// configuration dropdown handlers are the only callers.
     void setConfiguration(const wxString& pickedSlug) const;
 
+    /// `configurationProject()` when that is a project with a profile, else null.
+    [[nodiscard]] auto profileProject() const -> Project*;
+
+    /// Choose how `profileProject()` is built.
+    void setProfile(BuildProfile profile) const;
+    /// Name of `profile` in the language of the user.
+    [[nodiscard]] auto profileName(BuildProfile profile) const -> wxString;
+
     /// Rebuild the combobox display names from the current catalog
     /// state. Item order mirrors `catalog().all()`, so a selection index
     /// maps straight back through `catalog().at()`.
@@ -272,17 +290,25 @@ private:
     Context& m_ctx;                                   ///< Application context.
     std::unique_ptr<CompilerConfigCatalog> m_catalog; ///< Resolved view of `[compiler]` + `[compiler/*]`.
     std::unique_ptr<BuildTask> m_task;                ///< In-flight task (`nullptr` when idle).
-    AsyncProcess* m_warmProcess = nullptr;            ///< In-flight async builtin-defines probe (detached on teardown).
+    std::optional<ProjectBase::Id> m_waitingToBuild;  ///< Project of `waitForTarget`, while it waits.
 #ifdef __WXMSW__
     std::unique_ptr<FbcAsyncDetect> m_detect;         ///< In-flight first-run async fbc detection (detached on teardown).
 #endif
-    wxString m_parameters;                            ///< Runtime parameters set via the Parameters dialog.
     wxComboBox* m_configCombo = nullptr;              ///< Toolbar-owned widget; non-null after configureToolBar.
+    wxComboBox* m_profileCombo = nullptr;             ///< The same; only while a project is open.
     Document* m_lastActiveDoc = nullptr;              ///< Last document the combobox was synced to.
 
-    /// Resolved compiler path → its probed built-in defines. Lazily filled by
-    /// `builtinDefines`; mutable so that const getter can cache.
-    mutable std::unordered_map<std::string, std::unordered_set<std::string>> m_builtinDefinesCache;
+    /// The command that has the compiler of `cfg` tell its target, without the file
+    /// to write. Also the key of the answer.
+    [[nodiscard]] auto targetCommand(const ResolvedCompilerConfig& cfg) const -> wxString;
+
+    /// A `targetCommand` that runs.
+    struct TargetQuery final {
+        AsyncProcess* process = nullptr; ///< Detached on teardown.
+        std::vector<std::function<void()>> waiting;
+    };
+    std::unordered_map<wxString, TargetQuery> m_targetQueries; ///< By `targetCommand`.
+    std::unordered_map<wxString, FbcTargetInfo> m_targets;     ///< The answers so far.
 };
 
 } // namespace fbide

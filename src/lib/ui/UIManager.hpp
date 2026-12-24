@@ -113,8 +113,10 @@ public:
     /// Apply the current `commands.configurationInStatusBar` preference:
     /// adjust the status-bar field count and add or remove the toolbar
     /// combobox (rebuilding the toolbar when a runtime toggle leaves it
-    /// out of step). Called once at startup and again from
-    /// `updateSettings` so changes take effect without a restart.
+    /// out of step). The profile goes where the configuration is, while a
+    /// project is open. Called once at startup, again from
+    /// `updateSettings` so changes take effect without a restart, and when a
+    /// project was opened or closed.
     void refreshConfigurationDisplay();
 
     /// Access the status-bar handler — used by `Editor` to push line

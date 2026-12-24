@@ -19,6 +19,7 @@
 #include "compiler/CompileCommand.hpp"
 #include "compiler/CompilerConfigCatalog.hpp"
 #include "compiler/CompilerManager.hpp"
+#include "compiler/FbcDefines.hpp"
 #include "config/ConfigManager.hpp"
 #include "config/FileHistory.hpp"
 #include "config/ThemeCategory.hpp"
@@ -101,6 +102,45 @@ auto DocumentManager::newFile(DocumentType type) -> Document& {
     return *ptr;
 }
 
+auto DocumentManager::compilerInputs(const Document& doc) const -> CompilerInputs {
+    // The active compiler configuration of the document supplies both the -i
+    // search dirs (its compile command) and the stock inc/ folder (its fbc
+    // binary) — the same compiler a build of this document uses.
+    const auto& compiler = m_ctx.getCompilerManager();
+    const auto* owner = doc.getProject();
+    const auto& cfg = owner != nullptr ? owner->getCompilerConfig(&doc) : compiler.catalog().resolveByPinnedSlug(std::nullopt);
+
+    CompilerInputs result;
+    std::filesystem::path base; // where fbc runs, which relative -i paths are resolved against
+    std::vector<wxString> arguments;
+    if (owner != nullptr && !owner->isEphemeral()) {
+        const auto& project = static_cast<const Project&>(*owner);
+        base = project.getRoot()->path;
+        result.includeDirs.push_back(base);
+        const auto target = compiler.getTarget(cfg);
+        arguments = makeArguments(project.getBuildLayer(target), target.platform);
+    } else if (!doc.isNew()) {
+        base = doc.getFilePath().parent_path();
+    }
+
+    auto [includePaths, defines] = CompileCommand::extractIncludesAndDefines(cfg.compileCommand, arguments);
+    for (const auto& dir : includePaths) {
+        if (dir.is_absolute() || !base.empty()) { // an unsaved document has no folder
+            result.includeDirs.push_back(base / dir);
+        }
+    }
+    // Compiler `inc/` folder: <dir-of-fbc>/inc.
+    if (!cfg.path.empty()) {
+        result.includeDirs.push_back((m_ctx.getConfigManager().getAppDir() / cfg.path).parent_path() / "inc");
+    }
+
+    result.defines = { std::make_move_iterator(defines.begin()), std::make_move_iterator(defines.end()) };
+    if (const auto* target = compiler.findTarget(cfg)) {
+        result.defines.insert(target->defines.begin(), target->defines.end());
+    }
+    return result;
+}
+
 auto DocumentManager::openInclude(const Document& origin, const wxString& includePath) -> Document* {
     if (includePath.empty()) {
         return nullptr;
@@ -123,17 +163,9 @@ auto DocumentManager::openInclude(const Document& origin, const wxString& includ
         return tryOpen(req);
     }
 
-    // The origin document's active compiler configuration supplies both
-    // the -i search dirs (its compile command) and the stock inc/ folder
-    // (its fbc binary) — the same compiler a build of this document uses.
-    const auto* originProject = origin.getProject();
-    const auto& cfg = originProject != nullptr
-                        ? originProject->getCompilerConfig(&origin)
-                        : m_ctx.getCompilerManager().catalog().resolveByPinnedSlug(std::nullopt);
-
     // Search order mirrors fbc's own resolution of `#include "..."`:
     //   1. the source file's folder,
-    //   2. the -i directories,
+    //   2. the folder fbc runs in and the -i directories,
     //   3. the compiler's default inc/,
     // with the current working directory as a final FBIde-only fallback.
 
@@ -144,29 +176,9 @@ auto DocumentManager::openInclude(const Document& origin, const wxString& includ
         }
     }
 
-    // 2. Directories passed to fbc via -i in the compile command. fbc
-    //    resolves relative ones against its working directory (the source
-    //    file's folder), so do the same; absolute ones apply even to an
-    //    unsaved document.
-    for (auto dir : CompileCommand::extractIncludePaths(cfg.compileCommand)) {
-        if (dir.is_relative()) {
-            if (origin.isNew()) {
-                continue; // no source folder to anchor a relative -i path
-            }
-            dir = origin.getFilePath().parent_path() / dir;
-        }
+    // 2. and 3.
+    for (const auto& dir : compilerInputs(origin).includeDirs) {
         if (auto* doc = tryOpen(dir / req)) {
-            return doc;
-        }
-    }
-
-    // 3. Compiler `inc/` folder: <dir-of-fbc>/inc/<path>.
-    if (!cfg.path.empty()) {
-        auto fbc = cfg.path;
-        if (fbc.is_relative()) {
-            fbc = m_ctx.getConfigManager().getAppDir() / fbc;
-        }
-        if (auto* doc = tryOpen(fbc.parent_path() / "inc" / req)) {
             return doc;
         }
     }
@@ -769,42 +781,15 @@ void DocumentManager::rebuildKeywordCompletions() {
 }
 
 void DocumentManager::refreshIntellisenseConfig() {
-    auto& compilerMgr = m_ctx.getCompilerManager();
-    const auto documents = documentsInTabOrder();
-    std::error_code ec;
-    const auto cwd = std::filesystem::current_path(ec);
-
-    // This runs on every submit (i.e. every edit-debounce), but the inputs only
-    // change on open/close/configuration changes. Skip the re-derivation unless
-    // a signature over those inputs changed: each FreeBASIC document's path and
-    // its resolved compiler config (command template + fbc path), plus the cwd.
-    // Capturing the resolved strings (not just the slug) also catches a Settings
-    // edit that mutates a config in place without changing the pinned slug.
-    std::string signature;
-    for (const auto* doc : documents) {
-        if (doc->getType() != DocumentType::FreeBASIC) {
-            continue;
-        }
-        const auto& cfg = doc->getProject()->getCompilerConfig(doc);
-        signature += doc->isNew() ? std::string {} : toUtf8(doc->getFilePath());
-        signature += '\n';
-        signature += cfg.compileCommand.utf8_string();
-        signature += '\n';
-        signature += toUtf8(cfg.path);
-        signature += '\n';
-    }
-    signature += ec ? std::string {} : toUtf8(cwd);
-    if (m_intellisenseConfigSig == signature) {
-        return;
-    }
-    m_intellisenseConfigSig = signature;
-
-    // The worker resolves every include against one global search-dir set, but
+    // This runs on every submit (i.e. every edit-debounce), but the result only
+    // changes on open/close/configuration changes. The worker is told only then.
+    //
+    // It resolves every include against one global search-dir set, but
     // the -i dirs and stock inc/ are per-document (each document's compiler
-    // configuration), and a relative -i anchors to its own document's folder —
-    // exactly as openInclude resolves them. Union the resolved dirs of every
-    // open FreeBASIC document: over-approximating is harmless for completion (it
-    // can only resolve more includes, never fewer), and keeps the worker's
+    // configuration), and a relative -i anchors to its own document's folder or
+    // project — exactly as openInclude resolves them. Union the resolved dirs of
+    // every open FreeBASIC document: over-approximating is harmless for completion
+    // (it can only resolve more includes, never fewer), and keeps the worker's
     // search-dir model unchanged.
     std::vector<std::filesystem::path> dirs;
     const auto add = [&dirs](std::filesystem::path dir) {
@@ -813,45 +798,27 @@ void DocumentManager::refreshIntellisenseConfig() {
             dirs.push_back(std::move(dir));
         }
     };
+    // Preprocessor defines for `#if` branch selection: the compiler's built-in
+    // __FB_* presence macros plus the -d command-line defines (lowercased to
+    // match the evaluator).
     std::unordered_set<std::string> defines;
-    for (const auto* doc : documents) {
+    auto& compiler = m_ctx.getCompilerManager();
+    const ProjectBase* seen = nullptr;
+    for (const auto* doc : documentsInTabOrder()) {
         if (doc->getType() != DocumentType::FreeBASIC) {
             continue;
         }
-        const auto& cfg = doc->getProject()->getCompilerConfig(doc);
-        const auto base = doc->isNew() ? std::filesystem::path {} : doc->getFilePath().parent_path();
-        const auto args = CompileCommand::extractIncludesAndDefines(cfg.compileCommand);
-        // -i dirs: a relative one anchors to the document's folder (fbc's working
-        // dir); an unsaved document has no folder to anchor it to.
-        for (auto dir : args.includePaths) {
-            if (dir.is_relative()) {
-                if (base.empty()) {
-                    continue;
-                }
-                dir = base / dir;
-            }
-            add(std::move(dir));
+        const auto* project = doc->getProject();
+        if (!project->isEphemeral() && std::exchange(seen, project) == project) {
+            continue; // the same for all files of the project
         }
-        // The compiler's stock inc/ (sibling of its fbc binary).
-        if (!cfg.path.empty()) {
-            auto fbc = cfg.path;
-            if (fbc.is_relative()) {
-                fbc = m_ctx.getConfigManager().getAppDir() / fbc;
-            }
-            add(fbc.parent_path() / "inc");
-        }
-
-        // Preprocessor defines for `#if` branch selection: the compiler's built-in
-        // __FB_* presence macros (probed once per compiler, cached) plus the -d
-        // command-line defines (already lowercased to match the evaluator).
-        for (const auto& builtin : compilerMgr.builtinDefines(cfg.path)) {
-            defines.insert(builtin);
-        }
-        for (auto& def : args.defines) {
-            defines.insert(std::move(def));
-        }
+        compiler.askTarget(project->getCompilerConfig(doc), [this] { refreshIntellisenseConfig(); });
+        auto inputs = compilerInputs(*doc);
+        std::ranges::for_each(inputs.includeDirs, add);
+        defines.merge(inputs.defines);
     }
-    if (!ec) {
+    std::error_code ec;
+    if (const auto cwd = std::filesystem::current_path(ec); !ec) {
         add(cwd);
     }
     if (dirs != m_includeSearchDirs) {
