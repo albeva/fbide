@@ -152,6 +152,22 @@ private:
     std::function<int(wxDialog*)> m_answer;
 };
 
+/// `build` has keys for the whole project first, and then the settings of its targets.
+auto splitBuild(const std::string& build) -> std::pair<std::string, std::string> {
+    std::size_t end = 0;
+    while (build.compare(end, 5, "type=") == 0 || build.compare(end, 7, "method=") == 0) {
+        end = build.find('\n', end) + 1;
+    }
+    return { build.substr(0, end), build.substr(end) };
+}
+
+/// The sections of a project file for `build`, with one target.
+auto makeSections(const std::string& build) -> std::string {
+    const auto [keys, settings] = splitBuild(build);
+    const bool hasSettings = !settings.empty() && settings.front() != '[';
+    return "[build]\n" + keys + (hasSettings ? "[targets]\nq7Lm2Xc=Default\n[targets/q7Lm2Xc]\n" : "") + settings;
+}
+
 /// Works with the tree of an open project the way a user does.
 class ProjectTreeTests : public IdeTest {
 protected:
@@ -1241,7 +1257,6 @@ protected:
 
     /// The entries of the dropdown after `useTargets`.
     enum Entry : int {
-        Default,
         Debug,
         Release,
     };
@@ -1478,10 +1493,10 @@ TEST_F(ProjectBuildTests, DropdownHasWhatIsBuilt) {
     auto& catalog = compiler().catalog();
     const auto slug = catalog.createFromCanonical("Other");
     compiler().refreshConfigurationCombo();
-    EXPECT_EQ(offered(), "[Default]"); // a project without targets
+    EXPECT_EQ(offered(), "[Default]"); // a file without any has this one
     const auto settings = useTargets();
     compiler().refreshConfigurationCombo();
-    EXPECT_EQ(offered(), "Default [Debug] Release");
+    EXPECT_EQ(offered(), "[Debug] Release");
     auto* combo = combos().at(0);
     const auto width = combo->GetSize().x;
     m_project->setArtefact(nullptr, "/out/demo.exe");
@@ -1496,8 +1511,8 @@ TEST_F(ProjectBuildTests, DropdownHasWhatIsBuilt) {
 
     std::ofstream(m_dir / "alone.bas") << "print 1\n";
     auto* alone = workspace.openFile(m_dir / "alone.bas");
-    EXPECT_EQ(offered(), "Default Debug [Release]"); // the project is built
-    EXPECT_EQ(combos().at(0), combo);                // still the same control
+    EXPECT_EQ(offered(), "Debug [Release]"); // the project is built
+    EXPECT_EQ(combos().at(0), combo);        // still the same control
 
     // Without a project a standalone file has a compiler configuration instead.
     ASSERT_TRUE(workspace.closeProject());
@@ -1522,7 +1537,7 @@ TEST_F(ProjectBuildTests, DropdownHasWhatIsBuilt) {
     EXPECT_EQ(combos().size(), 0U);
     open();
     pump(20);
-    EXPECT_EQ(offered(), "Default Debug [Release]");
+    EXPECT_EQ(offered(), "Debug [Release]");
 }
 
 TEST_F(ProjectBuildTests, ToolbarHasWhatCanBeUsed) {
@@ -1538,19 +1553,19 @@ TEST_F(ProjectBuildTests, ToolbarHasWhatCanBeUsed) {
     EXPECT_EQ(buttons(), "compile rebuild clean run ");
 }
 
-TEST_F(ProjectBuildTests, TargetsWithoutAnEntryAreDefault) {
+TEST_F(ProjectBuildTests, FirstTargetWhenTheChosenOneIsGone) {
     auto settings = useTargets();
     chooseTarget(Release);
     settings.targets.pop_back(); // as with another branch
     m_project->setBuildSettings(settings);
     compiler().refreshConfigurationCombo();
-    EXPECT_EQ(offered(), "[Default] Debug");
-    EXPECT_EQ(compiler().configurationStatusLabel(), "Default");
+    EXPECT_EQ(offered(), "[Debug]");
+    EXPECT_EQ(compiler().configurationStatusLabel(), "Debug");
     settings.targets.push_back({ .id = m_project->getOptions().target, .name = "R&D" });
     m_project->setBuildSettings(settings);
     compiler().refreshConfigurationCombo();
-    EXPECT_EQ(offered(), "Default Debug [R&D]");
-    EXPECT_EQ(compiler().buildConfigurationMenu()->FindItemByPosition(2)->GetItemLabelText(), "R&D");
+    EXPECT_EQ(offered(), "Debug [R&D]");
+    EXPECT_EQ(compiler().buildConfigurationMenu()->FindItemByPosition(1)->GetItemLabelText(), "R&D");
 }
 
 TEST_F(ProjectBuildTests, TargetIsChosenInTheStatusBar) {
@@ -1564,7 +1579,7 @@ TEST_F(ProjectBuildTests, TargetIsChosenInTheStatusBar) {
     EXPECT_EQ(compiler().configurationStatusLabel(), "Release");
     EXPECT_EQ(m_project->getOptions().target, settings.targets[1].id);
     const auto menu = compiler().buildConfigurationMenu();
-    ASSERT_EQ(menu->GetMenuItemCount(), 3U);
+    ASSERT_EQ(menu->GetMenuItemCount(), 2U);
     EXPECT_TRUE(menu->IsChecked(CompilerManager::kStatusMenuIdBase + Release));
 
     std::ofstream(m_dir / "alone.bas") << "print 1\n";
@@ -1586,14 +1601,14 @@ TEST_F(ProjectBuildTests, ToolbarOfAnOlderLayout) {
     pump(20);
     useTargets();
     compiler().refreshConfigurationCombo();
-    EXPECT_EQ(offered(), "Default [Debug] Release");
+    EXPECT_EQ(offered(), "[Debug] Release");
 }
 
 TEST_F(ProjectBuildTests, BuildWaitsForTheSystemOfTheCompiler) {
     useFakeCompiler("-target linux-x86_64");
     const auto unwanted = m_root / "bin" / "linux-x86_64" / "Release" / "demo";
     auto settings = useTargets();
-    settings.defaults.output = "bin/<$system>/<$target>";
+    settings.targets[1].settings.output = "bin/<$system>/<$target>";
     settings.targets[1].settings.defines = { "TITLE=\"My app\"", "PATH=C:\\x y\\" };
     m_project->setBuildSettings(settings);
     chooseTarget(Release);
@@ -1610,7 +1625,7 @@ TEST_F(ProjectBuildTests, BuildWaitsForTheSystemOfTheCompiler) {
     EXPECT_TRUE(compiler().findSystem(config)->defines.contains("__fb_linux__"));
 
     useFakeCompiler("-target linux-x86"); // another one to ask
-    settings.defaults.output = "bin";
+    settings.targets[1].settings.output = "bin";
     m_project->setBuildSettings(settings);
     compiler().compile();
     EXPECT_EQ(commands(), "");
@@ -1641,14 +1656,14 @@ TEST_F(ProjectBuildTests, RunsWithParametersInTheChosenFolder) {
     useFakeCompiler();
     const auto lines = [](const fs::path& folder, const std::string& rest) { return toUtf8(folder) + "\n" + rest; };
     auto settings = m_project->getBuildSettings();
-    settings.defaults.output = "bin";
+    settings.targets.front().settings.output = "bin";
     m_project->setBuildSettings(settings);
     m_project->setParameters("--level \"3 4\"");
     compiler().compileAndRun();
     ASSERT_TRUE(finish());
     EXPECT_EQ(lastRun(), lines(m_root / "bin", "--level\n3 4\n"));
 
-    settings.defaults.runDir = "src";
+    settings.targets.front().settings.runDir = "src";
     m_project->setBuildSettings(settings);
     compiler().compile();
     ASSERT_TRUE(finish());
@@ -1656,7 +1671,7 @@ TEST_F(ProjectBuildTests, RunsWithParametersInTheChosenFolder) {
     ASSERT_TRUE(finish());
     EXPECT_EQ(lastRun(), lines(m_root / "src", "--level\n3 4\n"));
 
-    settings.defaults.runDir = "missing";
+    settings.targets.front().settings.runDir = "missing";
     m_project->setBuildSettings(settings);
     {
         const BuildAnswers answers;
@@ -1685,8 +1700,7 @@ TEST_F(ProjectBuildTests, IncludesAreFoundLikeFbcDoes) {
     write("late/main.bas", "");
     write("b.bi", "");
     auto settings = useTargets();
-    settings.defaults.includes = { "my inc" };
-    settings.targets[0].settings.includes = { "late" };
+    settings.targets[0].settings.includes = { "my inc", "late" };
     m_project->setBuildSettings(settings);
     const auto* util = m_ctx->getWorkspaceManager().openFile(m_root / "src" / "util.bas");
     const auto found = [&](const wxString& name) {
@@ -1697,7 +1711,7 @@ TEST_F(ProjectBuildTests, IncludesAreFoundLikeFbcDoes) {
     EXPECT_EQ(found("b.bi"), "b.bi"); // the root comes before the include folders
     EXPECT_EQ(found("a.bi"), "my inc/a.bi");
     EXPECT_EQ(found("main.bas"), "main.bas");
-    settings.defaults.includes = {};
+    settings.targets[0].settings.includes = { "late" };
     m_project->setBuildSettings(settings);
     EXPECT_EQ(found("a.bi"), "late/a.bi");
     m_ctx->getWorkspaceManager().openFile(m_root / "src" / "util.bas"); // the file that was found isn't in the project
@@ -1730,8 +1744,10 @@ TEST_F(ProjectBuildTests, IntellisenseFollowsTheSettings) {
     EXPECT_EQ(known(), "");
 
     auto settings = useTargets();
-    settings.defaults.includes = { "inc" };
-    settings.defaults.defines = { "DEMO=\"a b\"" };
+    for (auto& target : settings.targets) {
+        target.settings.includes = { "inc" };
+        target.settings.defines = { "DEMO=\"a b\"" };
+    }
     settings.targets[1].settings.flags = "-O 2 -d OPTIMIZED";
     m_project->setBuildSettings(settings);
     EXPECT_TRUE(becomes("fromInclude withDemo ")) << known();
@@ -1841,7 +1857,7 @@ TEST_F(ProjectBuildTests, SaysWhyItCannotBeBuilt) {
     const auto unchanged = m_project->getBuildSettings();
     {
         auto refused = unchanged;
-        refused.targets = { { .id = refused.makeTargetId(), .name = "Other", .settings = { .flags = "-mt -dll" } } }; // also when it isn't chosen
+        refused.targets.push_back({ .id = refused.makeTargetId(), .name = "Other", .settings = { .flags = "-mt -dll" } }); // also when it isn't chosen
         m_project->setBuildSettings(refused);
         const BuildAnswers answers;
         build();
@@ -1860,7 +1876,7 @@ TEST_F(ProjectBuildTests, SaysWhyItCannotBeBuilt) {
     choose(item("main.bas"), Action::ExcludeFromBuild);
     write("blocked", "");
     auto settings = m_project->getBuildSettings();
-    settings.defaults.output = "blocked/bin";
+    settings.targets.front().settings.output = "blocked/bin";
     m_project->setBuildSettings(settings);
     const BuildAnswers answers;
     build();
@@ -2018,7 +2034,7 @@ TEST_F(ProjectBuildTests, LogOfABuild) {
     write("main.bas", "'error\n");
     build();
     auto text = log();
-    EXPECT_TRUE(text.StartsWith("Build: Demo\n[1/4] ")) << text;
+    EXPECT_TRUE(text.StartsWith("Build: Demo (Default)\n[1/4] ")) << text;
     EXPECT_TRUE(text.Contains("[1/4] ") && text.Contains("[3/4] ") && !text.Contains("[4/4] ")) << text;
     EXPECT_TRUE(text.Contains("main.bas (failed, ")) << text;
     EXPECT_TRUE(text.Contains(" s) - not built yet\n")) << text;
@@ -2033,7 +2049,7 @@ TEST_F(ProjectBuildTests, LogOfABuild) {
     EXPECT_TRUE(text.Contains("\nBuild done: 1 file compiled (")) << text;
     build();
     text = log();
-    EXPECT_TRUE(text == "Build: Demo\nUp to date\n") << text;
+    EXPECT_TRUE(text == "Build: Demo (Default)\nUp to date\n") << text;
 
     build(&CompilerManager::compileAndRun);
     text = log();
@@ -2315,8 +2331,8 @@ protected:
         m_ctx->getConfigManager().config()["build"]["make"] = wxStandardPaths::Get().GetExecutablePath();
         change([&](BuildSettings& settings) {
             settings.method = Method::Makefile;
-            settings.defaults.makeArguments = { "--fake-make" };
-            settings.defaults.makeBuild = rule;
+            settings.targets.front().settings.makeArguments = { "--fake-make" };
+            settings.targets.front().settings.makeBuild = rule;
         });
     }
     /// What ran since the last call, separated by commas.
@@ -2470,7 +2486,7 @@ TEST_F(ProjectMethodTests, Makefile) {
 
 TEST_F(ProjectMethodTests, MakefileWithARunRule) {
     useFakeMake("all");
-    change([](BuildSettings& settings) { settings.defaults.makeRun = "play"; });
+    change([](BuildSettings& settings) { settings.targets.front().settings.makeRun = "play"; });
     m_project->setParameters("-level 2");
     const auto expected = ran(m_root, "--fake-make\nARGS=-level 2\nplay\n");
     compiler().run(); // no question, as make builds what it needs
@@ -2515,8 +2531,8 @@ TEST_F(ProjectMethodTests, MakeWithCommands) {
     useFakeMake();
     const auto self = wxStandardPaths::Get().GetExecutablePath();
     change([&](BuildSettings& settings) {
-        settings.defaults.before = "\"" + self + "\" --fake-make nothing";
-        settings.defaults.after = "\"" + self + "\" --fake-make fails";
+        settings.targets.front().settings.before = "\"" + self + "\" --fake-make nothing";
+        settings.targets.front().settings.after = "\"" + self + "\" --fake-make fails";
     });
     EXPECT_TRUE(build().StartsWith("The command after the build failed with exit code 2")) << status();
     EXPECT_EQ(order(), "make nothing,make,make fails,");
@@ -2534,8 +2550,8 @@ protected:
 
     void setCommands(const wxString& before, const wxString& after) const {
         auto settings = m_project->getBuildSettings();
-        settings.defaults.before = before;
-        settings.defaults.after = after;
+        settings.targets.front().settings.before = before;
+        settings.targets.front().settings.after = after;
         m_project->setBuildSettings(settings);
     }
     void setOneCall() const {
@@ -2737,8 +2753,7 @@ TEST_F(ProjectCommandTests, CommandIsTooLong) {
 
     // Values make it too long: cmd says so.
     auto settings = m_project->getBuildSettings();
-    settings.defaults = { .before = "echo %FBIDE_TARGET%%FBIDE_TARGET%" };
-    settings.targets = { { .id = settings.makeTargetId(), .name = wxString('x', 5000), .settings = { .output = "bin" } } };
+    settings.targets = { { .id = settings.makeTargetId(), .name = wxString('x', 5000), .settings = { .output = "bin", .before = "echo %FBIDE_TARGET%%FBIDE_TARGET%" } } };
     m_project->setBuildSettings(settings);
     chooseTarget(Debug);
     EXPECT_TRUE(build().StartsWith("The command before the build failed with exit code ")) << status();
@@ -2921,7 +2936,7 @@ TEST_F(ProjectCommandTests, OutputInTheLog) {
     compiler().compile();
     ASSERT_TRUE(waitFor("w1.txt"));
     const auto during = log(); // while it runs
-    EXPECT_TRUE(during.Contains("Before the build: " + m_project->getBuildSettings().defaults.before + "\none\n" + umlauts + "\n")) << during;
+    EXPECT_TRUE(during.Contains("Before the build: " + m_project->getBuildSettings().targets.front().settings.before + "\none\n" + umlauts + "\n")) << during;
     EXPECT_TRUE(during.Contains(wxString::FromUTF8("grüß 日本\n"))) << during;
     letGo("w1.txt");
     ASSERT_TRUE(finish());
@@ -3036,8 +3051,8 @@ protected:
             std::ofstream(folder / (name + ".bas")) << "'" << name;
         }
         std::ofstream(folder / (name + ".fbp"), std::ios::binary)
-            << "format=1\nname=" << name << "\n[files]\nk4Rb9nW=" << name << ".bas\n[build]\n"
-            << build << "[dependencies]\n"
+            << "format=1\nname=" << name << "\n[files]\nk4Rb9nW=" << name << ".bas\n"
+            << makeSections(build) << "[dependencies]\n"
             << (uses.empty() ? "" : "h3Vn5Qs=../" + uses + "/" + uses + ".fbp\n");
     }
 
@@ -3191,7 +3206,7 @@ TEST_F(ProjectDependencyTests, LibrariesInOneFolderAreUpToDate) {
         make("engine", "type=" + type + "\noutput=../out\nlibraryPaths=../out\n");
         use({ "base", "engine" });
         auto settings = m_project->getBuildSettings();
-        settings.defaults.libraryPaths = { "../out" };
+        settings.targets.front().settings.libraryPaths = { "../out" };
         m_project->setBuildSettings(settings);
         EXPECT_TRUE(build().StartsWith("Build done")) << type;
         EXPECT_EQ(build(), "Up to date") << type << log();
@@ -3284,8 +3299,8 @@ TEST_F(ProjectDependencyTests, FoldersOnOtherComputersAreNotSearched) {
     const auto remote = prefix + wxString::FromUTF8(toUtf8(m_dir / "far"));
     make("base", ("type=staticLibrary\npublicIncludes=\"" + remote + "\" .\n").utf8_string());
     auto settings = m_project->getBuildSettings();
-    settings.defaults.includes = { remote };
-    settings.defaults.flags = "-i \"" + remote + "\"";
+    settings.targets.front().settings.includes = { remote };
+    settings.targets.front().settings.flags = "-i \"" + remote + "\"";
     m_project->setBuildSettings(settings);
     m_project->loadDependencies();
     auto* doc = m_ctx->getWorkspaceManager().openFile(m_root / "main.bas");
@@ -3416,7 +3431,7 @@ TEST_F(ProjectDependencyTests, SaysWhyADependencyCannotBeBuilt) {
 }
 
 TEST_F(ProjectDependencyTests, OtherFbideBuildsADependency) {
-    const auto lock = lockBuildFolder(m_dir / "base" / ".fbide" / "build" / "default");
+    const auto lock = lockBuildFolder(m_dir / "base" / ".fbide" / "build" / "q7Lm2Xc");
     const BuildAnswers answers;
     build();
     EXPECT_TRUE(answers.log().StartsWith("base:\n\nAnother FBIde")) << answers.log();
@@ -3449,7 +3464,7 @@ TEST_F(ProjectDependencyTests, DynamicLibraryAndProgram) {
     make("tool", "");
     use({ "engine", "tool" });
     auto settings = m_project->getBuildSettings();
-    settings.defaults.output = "out";
+    settings.targets.front().settings.output = "out";
     m_project->setBuildSettings(settings);
     EXPECT_EQ(build(), "Build done: 6 files compiled");
     EXPECT_TRUE(fs::exists(m_dir / "tool" / "tool.exe"));
@@ -3465,7 +3480,7 @@ TEST_F(ProjectDependencyTests, DynamicLibraryAndProgram) {
 }
 
 TEST_F(ProjectDependencyTests, OneCall) {
-    make("base", "type=staticLibrary\noneCall=yes\n");
+    make("base", "type=staticLibrary\nmethod=oneCall\n");
     setOneCall();
     EXPECT_EQ(build(), "Build done"); // the number of files isn't known
     EXPECT_EQ(steps(), "link,compile engine.bas,link,link,");
@@ -3686,12 +3701,12 @@ TEST_F(ProjectUsedTests, NothingIsDraggedToAnotherProject) {
 TEST_F(ProjectUsedTests, OpenProjectIsTheOneToBuild) {
     make("base", "type=staticLibrary\ndefines=INSIDE\n");
     auto settings = useTargets();
-    settings.defaults.defines = { "OUTSIDE" };
+    settings.targets.front().settings.defines = { "OUTSIDE" };
     settings.dependencies = { { .id = BuildDependency::Id::generate(), .path = "../engine/engine.fbp" } };
     m_project->setBuildSettings(settings);
     build();
     const auto offeredBefore = offered();
-    EXPECT_EQ(offeredBefore, "Default [Debug] Release");
+    EXPECT_EQ(offeredBefore, "[Debug] Release");
     doubleClick(firstOf(Base));
     EXPECT_EQ(tabs(), "base/base.bas");
     EXPECT_EQ(documents().getActive()->getProject(), used("base"));
@@ -3729,7 +3744,7 @@ TEST_F(ProjectUsedTests, AnotherOneIsChosenToBuild) {
     };
     use({});
     EXPECT_EQ(combos().size(), 1U);
-    make("tool", "defines=TOOL\n[targets]\nq7Lm2Xc=Release\nu8Kd4Wm=debug\n", "base");
+    make("tool", "[targets]\nq7Lm2Xc=Release\nu8Kd4Wm=debug\n[targets/q7Lm2Xc]\ndefines=TOOL\n[targets/u8Kd4Wm]\ndefines=TOOL\n", "base");
     auto settings = useTargets();
     settings.dependencies = { { .id = BuildDependency::Id::generate(), .path = "../engine/engine.fbp" }, { .id = BuildDependency::Id::generate(), .path = "../tool/tool.fbp" } };
     m_project->setBuildSettings(settings);
@@ -3742,16 +3757,16 @@ TEST_F(ProjectUsedTests, AnotherOneIsChosenToBuild) {
     EXPECT_EQ(projects(), "Demo engine [tool] base");
     EXPECT_EQ(workspace().getProjectToBuild(), used("tool"));
     EXPECT_TRUE(workspace().hasOwnOptions(*used("tool")));
-    EXPECT_EQ(offered(), "Default Release [debug]");
+    EXPECT_EQ(offered(), "Release [debug]");
     std::ignore = steps();
     EXPECT_EQ(build(), "Build done: 2 files compiled");
     EXPECT_EQ(steps(), "compile base.bas,link,compile tool.bas,link,");
     EXPECT_FALSE(fs::exists(program()));
 
     // It has its own target and parameters.
-    pick(1, 1);
-    EXPECT_EQ(offered(), "Default [Release] debug");
-    EXPECT_EQ(m_project->getTarget()->name, "Debug");
+    pick(1, 0);
+    EXPECT_EQ(offered(), "[Release] debug");
+    EXPECT_EQ(m_project->getTarget().name, "Debug");
     workspace().getActiveProject()->setParameters("tool");
     EXPECT_EQ(build(&CompilerManager::rebuild), "Build done: 1 file compiled");
     EXPECT_EQ(build(&CompilerManager::compileAndRun), "");
@@ -3773,12 +3788,12 @@ TEST_F(ProjectUsedTests, AnotherOneIsChosenToBuild) {
 
     reopen();
     EXPECT_EQ(projects(), "Demo engine [tool] base");
-    EXPECT_EQ(offered(), "Default [Release] debug");
+    EXPECT_EQ(offered(), "[Release] debug");
     pick(0, 1);
     EXPECT_EQ(commands(), "c"); // a library
     EXPECT_EQ(offered(), "[Default]");
     pick(0, 0);
-    EXPECT_EQ(offered(), "Default [Debug] Release");
+    EXPECT_EQ(offered(), "[Debug] Release");
     EXPECT_EQ(m_project->getParameters(), "demo");
 
     // The open one takes its place when it is gone.
@@ -3788,7 +3803,7 @@ TEST_F(ProjectUsedTests, AnotherOneIsChosenToBuild) {
     EXPECT_EQ(workspace().getActiveProject(), m_project);
     use({});
     EXPECT_EQ(combos().size(), 1U);
-    EXPECT_EQ(offered(), "Default [Debug] Release");
+    EXPECT_EQ(offered(), "[Debug] Release");
 }
 
 TEST_F(ProjectUsedTests, ChosenOneLeavesDuringItsBuild) {
@@ -3858,7 +3873,7 @@ TEST_F(ProjectUsedTests, IntellisenseUsesTheSettingsOfItsProject) {
     write("../base/base.bas", "#include \"deep.bi\"\n#ifdef INSIDE\nSub inside()\nEnd Sub\n#endif\n"
                               "#ifdef OUTSIDE\nSub outside()\nEnd Sub\n#endif\n#ifdef MORE\nSub more()\nEnd Sub\n#endif\n");
     auto settings = m_project->getBuildSettings();
-    settings.defaults.defines = { "OUTSIDE" };
+    settings.targets.front().settings.defines = { "OUTSIDE" };
     m_project->setBuildSettings(settings);
     use({ "engine" });
     const auto* doc = workspace().openFile(source("base"));
@@ -3876,7 +3891,7 @@ TEST_F(ProjectUsedTests, IntellisenseUsesTheSettingsOfItsProject) {
     };
     EXPECT_TRUE(becomes("fromInclude inside "));
     auto changed = used("base")->getBuildSettings();
-    changed.defaults.defines = { "MORE" };
+    changed.targets.front().settings.defines = { "MORE" };
     used("base")->setBuildSettings(changed); // its settings dialog
     EXPECT_TRUE(becomes("fromInclude more "));
 }
@@ -3908,13 +3923,13 @@ TEST_F(ProjectUsedTests, TabsFollowTheirProjects) {
     workspace().openFile(m_root / "main.bas");
     auto* doc = workspace().openFile(source("engine"));
     EXPECT_EQ(tabs(), "demo/main.bas *engine/engine.bas");
-    EXPECT_EQ(offered(), "Default [Debug] Release");
+    EXPECT_EQ(offered(), "[Debug] Release");
     doc->getEditor()->SetText("'typed");
     use({ "engine" });
     EXPECT_EQ(tabs(), "demo/main.bas !engine/engine.bas");
     EXPECT_EQ(documents().getActive(), doc);
     EXPECT_EQ(doc->getProject(), used("engine"));
-    EXPECT_EQ(offered(), "Default [Debug] Release");
+    EXPECT_EQ(offered(), "[Debug] Release");
     EXPECT_EQ(commands(), "cbr");
 
     // Nothing is lost when the open project doesn't use it any more.
@@ -3922,7 +3937,7 @@ TEST_F(ProjectUsedTests, TabsFollowTheirProjects) {
     use({});
     EXPECT_EQ(tabs(), "demo/main.bas *!engine/engine.bas");
     EXPECT_EQ(doc->getEditor()->GetText(), "'typed");
-    EXPECT_EQ(offered(), "Default [Debug] Release");
+    EXPECT_EQ(offered(), "[Debug] Release");
     ASSERT_TRUE(documents().saveFile(*doc));
     EXPECT_EQ(read("../engine/engine.bas"), "'typed");
     EXPECT_EQ(none.count(), 0);
@@ -4356,9 +4371,11 @@ protected:
         put("demo/src/net/socket.bas", "");
         put("demo/main.bas", kMain);
         auto settings = useTargets();
+        for (auto& target : settings.targets) {
+            target.settings.output = "bin/<$target>";
+        }
         settings.targets[0].settings.defines = { "DEBUG_OR_NOT=\"debug\"" };
         settings.targets[1].settings.defines = { "DEBUG_OR_NOT=\"release\"" };
-        settings.defaults.output = "bin/<$target>";
         settings.dependencies = { { .id = BuildDependency::Id::generate(), .path = "my engine/engine.fbp" } };
         m_project->setBuildSettings(settings);
     }
@@ -4382,10 +4399,12 @@ protected:
         fs::create_directories(at(path).parent_path());
         std::ofstream(at(path), std::ios::binary) << text;
     }
-    /// Write a project with one module and the targets of a new project.
+    /// Write a project with one module and the targets of a new project. `build` has the type and then settings for both.
     void make(const std::string& folder, const std::string& name, const std::string& build, const std::string& uses) const {
-        const auto text = "format=1\nname=" + name + "\n[files]\nk4Rb9nW=" + name + ".bas\n[build]\n" + build
-                        + "[targets]\nq7Lm2Xc=Debug\na4Tn8Rw=Release\n[targets/q7Lm2Xc]\nflags=-g -exx\n[targets/a4Tn8Rw]\nflags=-O 2\n[dependencies]\n"
+        const auto [keys, settings] = splitBuild(build);
+        const auto text = "format=1\nname=" + name + "\n[files]\nk4Rb9nW=" + name + ".bas\n[build]\n" + keys
+                        + "[targets]\nq7Lm2Xc=Debug\na4Tn8Rw=Release\n[targets/q7Lm2Xc]\nflags=-g -exx\n" + settings
+                        + "[targets/a4Tn8Rw]\nflags=-O 2\n" + settings + "[dependencies]\n"
                         + (uses.empty() ? "" : "h3Vn5Qs=" + uses + "\n");
         put(folder + "/" + name + ".fbp", text);
     }
@@ -4543,7 +4562,7 @@ TEST_F(ProjectDependencyFbcTests, LibrariesThatALibraryNeeds) {
         third(path, "two");
         useCompiler(path);
         for (const bool oneCall : { false, true }) {
-            make("libs/base \u00FC", "base", std::string("type=staticLibrary\nlibraries=one\nlibraryPaths=. \"third party\"\nincludes=inc\npublicIncludes=inc\npublicDefines=BASE_API\n") + (oneCall ? "oneCall=yes\n" : ""), "");
+            make("libs/base \u00FC", "base", std::string("type=staticLibrary\n") + (oneCall ? "method=oneCall\n" : "") + "libraries=one\nlibraryPaths=. \"third party\"\nincludes=inc\npublicIncludes=inc\npublicDefines=BASE_API\n", "");
             auto settings = m_project->getBuildSettings();
             settings.method = oneCall ? BuildSettings::Method::OneCall : BuildSettings::Method::Steps;
             m_project->setBuildSettings(settings);
@@ -4569,7 +4588,7 @@ protected:
     void use(const Method method, const std::function<void(BuildSettings&)>& edit = {}) const {
         BuildSettings settings;
         settings.method = method;
-        settings.defaults.name = "game";
+        settings.targets.front().settings.name = "game";
         if (edit) {
             edit(settings);
         }
@@ -4588,13 +4607,13 @@ TEST_F(ProjectMethodFbcTests, SourceDecides) {
         EXPECT_FALSE(fs::exists(program()));
 
         // The settings decide which of its lines count.
-        use(method, [](BuildSettings& settings) { settings.defaults.defines = { "FAST", "LEVEL=4" }; });
+        use(method, [](BuildSettings& settings) { settings.targets.front().settings.defines = { "FAST", "LEVEL=4" }; });
         EXPECT_EQ(build(), "Build done") << messages();
         EXPECT_EQ(program().filename(), "fast.exe");
         EXPECT_EQ(run(), "util 4");
         build(&CompilerManager::clean);
 
-        use(method, [](BuildSettings& settings) { settings.useCmdline = false; settings.defaults.defines = { "LEVEL=5" }; });
+        use(method, [](BuildSettings& settings) { settings.useCmdline = false; settings.targets.front().settings.defines = { "LEVEL=5" }; });
         EXPECT_EQ(build(), "Build done: 1 warning") << messages(); // says that it ignores the line
         EXPECT_EQ(program().stem(), "game");
         EXPECT_EQ(run(), "util 5");
@@ -4622,9 +4641,9 @@ TEST_F(ProjectMethodFbcTests, Makefile) {
                              ".PHONY: all run clean\n");
     fs::create_directories(m_root / "bin");
     use(Method::Makefile, [](BuildSettings& settings) {
-        settings.defaults.output = "bin";
-        settings.defaults.makefile = "build/app.mk";
-        settings.defaults.makeArguments = { kCompilerForMake, "FLAGS=-d LEVEL=7 -d 'TITLE=\"a b\"'" };
+        settings.targets.front().settings.output = "bin";
+        settings.targets.front().settings.makefile = "build/app.mk";
+        settings.targets.front().settings.makeArguments = { kCompilerForMake, "FLAGS=-d LEVEL=7 -d 'TITLE=\"a b\"'" };
     });
     // For some versions of make a file is only newer when it is so by a second.
     auto putNewer = [&, age = 0](const std::string& text) mutable {
@@ -4641,10 +4660,10 @@ TEST_F(ProjectMethodFbcTests, Makefile) {
     putNewer("function util() as string\nreturn \"again \" & command()\nend function\n");
 
     use(Method::Makefile, [](BuildSettings& settings) {
-        settings.defaults.output = "bin";
-        settings.defaults.makefile = "build/app.mk";
-        settings.defaults.makeArguments = { kCompilerForMake, "FLAGS=-d LEVEL=8" };
-        settings.defaults.makeRun = "run";
+        settings.targets.front().settings.output = "bin";
+        settings.targets.front().settings.makefile = "build/app.mk";
+        settings.targets.front().settings.makeArguments = { kCompilerForMake, "FLAGS=-d LEVEL=8" };
+        settings.targets.front().settings.makeRun = "run";
     });
     m_project->setParameters("-a b");
     auto& config = m_ctx->getConfigManager().config();

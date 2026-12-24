@@ -21,6 +21,8 @@ using Texts = std::vector<wxString>;
 namespace {
 constexpr auto kStatic = "type=staticLibrary\n";
 constexpr auto kDynamic = "type=dynamicLibrary\n";
+/// The settings of the only target come after this.
+constexpr auto kTarget = "[targets]\nq7Lm2Xc=Default\n[targets/q7Lm2Xc]\n";
 } // namespace
 
 /// Projects that use each other. Each is in a folder with its name, next to the others.
@@ -220,8 +222,8 @@ TEST_F(ProjectDependenciesTests, FoldersOnOtherComputersDoNotDecideWhatIsAModule
     const auto remote = "/" + (m_dir / "far").generic_string();
 #endif
     for (const bool inLibrary : { false, true }) {
-        make("lib", std::string(kStatic) + (inLibrary ? "publicIncludes=" + remote + " ../app/inc\n" : ""));
-        make("app", (inLibrary ? std::string() : "includes=" + remote + " inc\n") + "[folders]\naZ3kP9q=inc\n[files]\nd4Rb9nW=main.bas\n[files/aZ3kP9q]\ne8Tz3kP=util.bas\n", { "lib" });
+        make("lib", std::string(kStatic) + kTarget + (inLibrary ? "publicIncludes=" + remote + " ../app/inc\n" : ""));
+        make("app", (inLibrary ? std::string() : kTarget + ("includes=" + remote + " inc\n")) + "[folders]\naZ3kP9q=inc\n[files]\nd4Rb9nW=main.bas\n[files/aZ3kP9q]\ne8Tz3kP=util.bas\n", { "lib" });
         open();
         EXPECT_EQ(m_project->getModules().size(), 1U) << inLibrary;
         EXPECT_EQ(settings().includes.size(), 2U);
@@ -239,26 +241,23 @@ TEST_F(ProjectDependenciesTests, SameTargetAndConfiguration) {
     open();
     const auto choose = [&](const int index, const wxString& configuration) {
         auto options = m_project->getOptions();
-        options.target = index < 0 ? BuildTarget::Id {} : m_project->getBuildSettings().targets[static_cast<std::size_t>(index)].id;
+        options.target = m_project->getBuildSettings().targets[static_cast<std::size_t>(index)].id;
         options.setConfiguration(options.target, configuration);
         m_project->setOptions(options);
     };
-    const auto target = [&](const wxString& name) {
-        const auto* chosen = get(name).getTarget();
-        return chosen != nullptr ? chosen->name : wxString("-");
-    };
-    EXPECT_EQ(target("lib"), "-");
+    const auto target = [&](const wxString& name) { return get(name).getTarget().name; };
     choose(0, "other");
     EXPECT_EQ(target("lib"), "Debug");
-    EXPECT_EQ(target("plain"), "-");
+    EXPECT_EQ(target("plain"), "Default"); // the only one
     EXPECT_EQ(get("lib").getCompilerConfig(nullptr).slug, "other");
     EXPECT_EQ(get("plain").getCompilerConfig(nullptr).slug, "other");
     EXPECT_EQ(get("lib").getBuildFolder(), m_dir / "lib" / ".fbide" / "build" / "q7Lm2Xc");
     choose(1, {});
     EXPECT_EQ(target("lib"), "release");
+    EXPECT_EQ(get("lib").getBuildFolder(), m_dir / "lib" / ".fbide" / "build" / "a4Tn8Rw");
     EXPECT_NE(get("lib").getCompilerConfig(nullptr).slug, "other");
     choose(2, {});
-    EXPECT_EQ(target("lib"), "-");
+    EXPECT_EQ(target("lib"), "Debug"); // has none with that name, so its first
 }
 
 TEST_F(ProjectDependenciesTests, NothingIsWrittenThere) {
@@ -268,7 +267,7 @@ TEST_F(ProjectDependenciesTests, NothingIsWrittenThere) {
     open();
     auto options = m_project->getOptions();
     options.target = m_project->getBuildSettings().targets[0].id;
-    options.setConfiguration({}, "other");
+    options.setConfiguration(options.target, "other");
     m_project->setOptions(options);
     m_project->setName("New");
     EXPECT_TRUE(fs::exists(m_dir / "app" / ".fbide" / "options.ini"));
@@ -281,7 +280,7 @@ TEST_F(ProjectDependenciesTests, LoadedAgainWhenNeeded) {
     make("app", {}, { "lib" });
     open();
     const auto before = m_project->getBuildInputs();
-    make("lib", std::string(kStatic) + "flags=-g\n");
+    make("lib", std::string(kStatic) + kTarget + "flags=-g\n");
     EXPECT_EQ(m_project->getBuildInputs(), before);
     const auto old = m_project->getDependencies(); // as a build has it
     m_project->loadDependencies();
@@ -367,7 +366,7 @@ TEST_F(ProjectDependenciesTests, KeptWhileTheirFilesStayTheSame) {
     const auto first = m_project->getDependencies();
     m_project->refreshDependencies();
     EXPECT_EQ(m_project->getDependencies(), first);
-    make("base", std::string(kStatic) + "publicDefines=MORE\n");
+    make("base", std::string(kStatic) + kTarget + "publicDefines=MORE\n");
     m_project->refreshDependencies();
     EXPECT_NE(m_project->getDependencies(), first);
     EXPECT_EQ(settings().defines, (Texts { "MORE" }));
@@ -383,11 +382,11 @@ TEST_F(ProjectDependenciesTests, KeptWhileTheirFilesStayTheSame) {
 // --- what a project gets -----------------------------------------------------
 
 TEST_F(ProjectDependenciesTests, PublicFoldersAndDefines) {
-    make("base", std::string(kStatic) + "includes=private\ndefines=SECRET\npublicIncludes=<$system>/<$target> \"base inc\"\npublicDefines=BASE LEVEL=1 MODE=base\n");
-    make("engine", std::string(kDynamic) + "publicIncludes=.\npublicDefines=LEVEL=2 ENGINE\n", { "base" });
-    make("tool", "publicIncludes=never\npublicDefines=NEVER\n", { "hidden" });
-    make("hidden", std::string(kStatic) + "publicIncludes=never\npublicDefines=NEVER\n");
-    make("app", "includes=inc\ndefines=mode=own\n", { "base", "tool", "engine" });
+    make("base", std::string(kStatic) + kTarget + "includes=private\ndefines=SECRET\npublicIncludes=<$system>/<$target> \"base inc\"\npublicDefines=BASE LEVEL=1 MODE=base\n");
+    make("engine", std::string(kDynamic) + kTarget + "publicIncludes=.\npublicDefines=LEVEL=2 ENGINE\n", { "base" });
+    make("tool", std::string(kTarget) + "publicIncludes=never\npublicDefines=NEVER\n", { "hidden" });
+    make("hidden", std::string(kStatic) + kTarget + "publicIncludes=never\npublicDefines=NEVER\n");
+    make("app", std::string(kTarget) + "includes=inc\ndefines=mode=own\n", { "base", "tool", "engine" });
     open();
     EXPECT_EQ(order(), "base engine hidden tool");
     EXPECT_EQ(settings().includes, (Texts { "inc", "../engine", "../base/win64/Default", "../base/base inc" }));
@@ -401,7 +400,7 @@ TEST_F(ProjectDependenciesTests, PublicFoldersAndDefines) {
 TEST_F(ProjectDependenciesTests, IncludesAreFoundThroughAPublicFolder) {
     write("app/shared/code.bas", "");
     write("app/main.bas", "#include \"code.bas\"\n");
-    make("lib", std::string(kStatic) + "publicIncludes=../app/shared\n");
+    make("lib", std::string(kStatic) + kTarget + "publicIncludes=../app/shared\n");
     make("app", "[folders]\naZ3kP9q=shared\n[files]\nd4Rb9nW=main.bas\n[files/aZ3kP9q]\ne8Tz3kP=code.bas\n", { "lib" });
     open();
     EXPECT_EQ(m_project->getModules().size(), 1U);
@@ -414,12 +413,12 @@ TEST_F(ProjectDependenciesTests, IncludesAreFoundThroughAPublicFolder) {
 TEST_F(ProjectDependenciesTests, LibrariesToLink) {
     // app -> gui (static) -> core (dynamic) -> base (static) -> sound (dynamic)
     //     -> tool
-    make("sound", std::string(kDynamic) + "output=bin\n");
-    make("base", std::string(kStatic) + "libraryPaths=lib\n", { "sound" });
+    make("sound", std::string(kDynamic) + kTarget + "output=bin\n");
+    make("base", std::string(kStatic) + kTarget + "libraryPaths=lib\n", { "sound" });
     make("core", kDynamic, { "base" });
-    make("gui", std::string(kStatic) + "libraryPaths=lib \"my lib\"\nlibraries=gfx\n", { "core" });
+    make("gui", std::string(kStatic) + kTarget + "libraryPaths=lib \"my lib\"\nlibraries=gfx\n", { "core" });
     make("tool");
-    make("app", "libraryPaths=own\n", { "gui", "tool" });
+    make("app", std::string(kTarget) + "libraryPaths=own\n", { "gui", "tool" });
     open();
     auto used = m_project->getUsedLibraries(m_system);
     EXPECT_EQ(names(used.linked), "gui/libgui.a core/libcore.dll.a"); // base is in core
@@ -448,9 +447,9 @@ TEST_F(ProjectDependenciesTests, LibrariesInOrder) {
 }
 
 TEST_F(ProjectDependenciesTests, DynamicLibrariesAreCopied) {
-    make("core", std::string(kDynamic) + "output=bin\n");
-    make("local", std::string(kDynamic) + "output=../app/out\n");
-    make("app", "output=out\n", { "core", "local" });
+    make("core", std::string(kDynamic) + kTarget + "output=bin\n");
+    make("local", std::string(kDynamic) + kTarget + "output=../app/out\n");
+    make("app", std::string(kTarget) + "output=out\n", { "core", "local" });
     open();
     const auto prepare = [&] {
         return prepareOutputFolder(m_project->getOutputPath(m_system).parent_path(), m_project->getUsedLibraries(m_system).dynamic);

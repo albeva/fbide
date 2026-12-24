@@ -286,13 +286,7 @@ auto WorkspaceManager::newProject() -> Project* {
         return nullptr;
     }
     auto created = readProject(projectFile);
-    if (created == nullptr) {
-        return nullptr;
-    }
-    auto options = created->getOptions();
-    options.target = created->getBuildSettings().targets.front().id; // Debug
-    created->setOptions(std::move(options));
-    return installProject(std::move(created));
+    return created != nullptr ? installProject(std::move(created)) : nullptr;
 }
 
 auto WorkspaceManager::getProjects() const -> std::vector<Project*> {
@@ -359,9 +353,9 @@ void WorkspaceManager::setProjectToBuild(Project& project) {
     m_project->setOptions(std::move(options));
 
     std::error_code ec;
-    if (const auto* target = m_project->getTarget(); target != nullptr && !std::filesystem::exists(project.getStateFolder() / ProjectOptions::kFileName, ec)) {
+    if (!std::filesystem::exists(project.getStateFolder() / ProjectOptions::kFileName, ec)) {
         auto own = project.getOptions();
-        own.target = project.getBuildSettings().findTargetId(target->name);
+        own.target = project.getBuildSettings().findTargetId(m_project->getTarget().name);
         project.setOptions(std::move(own));
     }
     project.refreshDependencies();

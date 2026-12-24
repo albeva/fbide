@@ -72,8 +72,7 @@ auto fbide::readMessages(
 namespace {
 /// The project as the user knows it, with the target that is built.
 auto describeProject(const Project& project) -> wxString {
-    const auto* target = project.getTarget();
-    return target != nullptr ? project.getName() + " (" + target->name + ")" : project.getName();
+    return project.getName() + " (" + project.getTarget().name + ")";
 }
 } // namespace
 

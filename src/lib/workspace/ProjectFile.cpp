@@ -49,7 +49,6 @@ void visitSettings(Settings& settings, const Visit& visit) {
     visit("includes", settings.includes);
     visit("defines", settings.defines);
     visit("flags", settings.flags);
-    visit("flagsOff", settings.flagsOff);
     visit("libraries", settings.libraries);
     visit("libraryPaths", settings.libraryPaths);
     visit("linkerFlags", settings.linkerFlags);
@@ -205,9 +204,6 @@ private:
         const bool isOneCall = m_cfg.Read(kBuild + wxString("oneCall"), wxEmptyString) == "yes";
         settings.method = parseName<BuildSettings::Method>(kMethods, method).value_or(isOneCall ? BuildSettings::Method::OneCall : settings.method);
         settings.useCmdline = m_cfg.Read(kBuild + wxString("cmdline"), wxEmptyString) != "no";
-
-        settings.defaults = readSettings(kBuild);
-        settings.defaults.flagsOff.clear(); // there is nothing to turn off
     }
 
     auto readSettings(const wxString& section) const -> TargetSettings {
@@ -227,7 +223,7 @@ private:
     /// Unlike a setting, a target or dependency that can't be read has no default.
     /// Dropping it would remove it from the file on the next save.
     auto readTargets() -> std::expected<void, Error> {
-        auto& targets = m_project.m_buildSettings.targets;
+        std::vector<BuildTarget> targets;
         const auto written = writtenTargetKeys();
         const auto isSameAs = [](const wxString& key) {
             return [&key](const wxString& other) { return other.IsSameAs(key, false); };
@@ -242,15 +238,16 @@ private:
             const auto name = m_cfg.Read(kTargets + ("/" + key), wxEmptyString);
             // wxFileConfig keeps only one of those with the same key.
             const bool isTwice = std::ranges::count_if(written, isSameAs(key)) > 1;
-            if (!id || name.empty() || isTwice || key.IsSameAs(kDefaultTargetKey, false)) {
+            if (!id || name.empty() || isTwice) {
                 return std::unexpected(invalidEntry(kTargets, key));
             }
             // The same target may have been added on two merged branches.
-            const bool taken = name.IsSameAs(kDefaultTargetName, false)
-                            || std::ranges::any_of(targets, [&](const BuildTarget& other) { return other.name.IsSameAs(name, false); });
-            if (!taken) {
+            if (std::ranges::none_of(targets, [&](const BuildTarget& other) { return other.name.IsSameAs(name, false); })) {
                 targets.push_back({ .id = *id, .name = name, .settings = readSettings(kTargets + ("/" + key) + "/") });
             }
+        }
+        if (!targets.empty()) {
+            m_project.m_buildSettings.targets = std::move(targets);
         }
         return {};
     }
@@ -449,13 +446,14 @@ void writeBuildSettings(wxFileConfig& cfg, const Project& project) {
     if (!settings.useCmdline) {
         cfg.Write(kBuild + wxString("cmdline"), wxString("no"));
     }
-    writeSettings(cfg, kBuild, settings.defaults);
 
-    for (const auto& target : settings.targets) {
-        cfg.Write(kTargets + ("/" + target.id.string()), target.name);
-    }
-    for (const auto& target : settings.targets) {
-        writeSettings(cfg, kTargets + ("/" + target.id.string()) + "/", target.settings);
+    if (settings.targets != defaults.targets) {
+        for (const auto& target : settings.targets) {
+            cfg.Write(kTargets + ("/" + target.id.string()), target.name);
+        }
+        for (const auto& target : settings.targets) {
+            writeSettings(cfg, kTargets + ("/" + target.id.string()) + "/", target.settings);
+        }
     }
 
     for (const auto& [id, path] : settings.dependencies) {

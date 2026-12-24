@@ -23,7 +23,6 @@ auto BuildCommands::forProject(
     const Project& project, const FbcSystem& system, const ConfigManager& config, const fs::path& make
 ) -> BuildCommands {
     auto settings = project.getTargetSettings(system);
-    const auto* target = project.getTarget();
     const auto native = [](const fs::path& path) { return toWxString(path.lexically_normal().make_preferred()); };
     const auto& root = project.getRoot()->path;
     const auto callMake = [&](const MakeCommand::Purpose purpose) {
@@ -39,7 +38,7 @@ auto BuildCommands::forProject(
         .variables = {
             { "FBIDE_PROJECT_DIR", native(root) },
             { "FBIDE_OUTPUT", native(project.getOutputPath(system)) },
-            { "FBIDE_TARGET", target != nullptr ? target->name : wxString(kDefaultTargetName) },
+            { "FBIDE_TARGET", project.getTarget().name },
             { "FBIDE_SYSTEM", system.name },
             { "FBIDE_FBC", native(config.getAppDir() / project.getCompilerConfig(nullptr).path) },
         },

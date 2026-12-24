@@ -54,16 +54,18 @@ e8Tz3kP=util.bi
 f2Yh7Qm=socket.bas
 [build]
 main=d4Rb9nW
-output=bin/<$target>
-includes=inc "third party/inc"
 [targets]
 a4Tn8Rw=Debug
 q7Lm2Xc=Release
 [targets/a4Tn8Rw]
+output=bin/<$target>
+includes=inc "third party/inc"
 flags=-g -exx
 [targets/q7Lm2Xc]
-flags=-O 2
+output=bin/<$target>
 subsystem=gui
+includes=inc "third party/inc"
+flags=-O 2
 [dependencies]
 h3Vn5Qs=../engine/engine.fbp
 [options]
@@ -124,7 +126,7 @@ as on Windows, items whose names differ in case only are read as one item.
 How to build the project. What the settings mean is described in
 [project-build.md](./project-build.md#build-settings). Only values that differ from
 the default are written, in the order of this table. A project with default settings
-has no `[build]`, and one without targets no `[targets]`.
+has no `[build]`. Without `[targets]` it has one target, *Default*, with the id `1` and no settings.
 
 | Key | Value | Default |
 |---|---|---|
@@ -132,11 +134,15 @@ has no `[build]`, and one without targets no `[targets]`.
 | `type` | `executable`, `staticLibrary`, `dynamicLibrary` | `executable` |
 | `method` | what builds the project: `steps`, `oneCall`, `mainFile`, `makefile` | `steps` |
 | `cmdline` | `no`: `fbc` ignores `#cmdline` in the source | yes |
+
+Each target has all of its settings in `[targets/<id>]`, and none of them comes from elsewhere:
+
+| Key | Value | Default |
+|---|---|---|
 | `name`, `output` | text | empty |
 | `subsystem` | `console`, `gui` | not set |
 | `includes`, `defines` | list | empty |
 | `flags` | text | empty |
-| `flagsOff` | text: flags of `[build]` that the target turns off. Only in a target | empty |
 | `libraries`, `libraryPaths` | list | empty |
 | `linkerFlags`, `assemblerFlags`, `cFlags`, `runDir`, `before`, `after` | text | empty |
 | `publicIncludes`, `publicDefines` | list | empty |
@@ -145,14 +151,11 @@ has no `[build]`, and one without targets no `[targets]`.
 | `makeBuild`, `makeRun`, `makeClean` | text | empty |
 
 - `[targets]` has the name of each target by its id, in the order in which the user sees them. An
-  id is made like that of a file, and can't be `default`. Two targets never have the same name,
-  ignoring case; of those that do in a file, the later one is ignored. So is one with the name
-  `Default`.
-- A `[targets/<id>]` whose id is not in `[targets]` is ignored. So are other sections below
-  `[build]`.
-- `main`, `type`, `method` and `cmdline` are only in `[build]`. The others can also be in a target.
+  id is made like that of a file. Two targets never have the same name, ignoring case; of those that
+  do in a file, the later one is ignored.
+- A `[targets/<id>]` whose id is not in `[targets]` is ignored. So are sections below `[build]`, and
+  settings of targets in `[build]` itself.
 - Older files have `oneCall=yes`. It is read as `method=oneCall` when there is no `method`, and saved as that.
-- An empty text is the same as none: a target has then what `[build]` has.
 - `before` and `after` are command lines for the shell, see
   [the design](./project-build.md#commands-before-and-after-the-build).
 - **Lists** are separated by spaces. An item with a space, a tab or a quote is in double
@@ -245,7 +248,7 @@ says what is wrong and names the line or section:
 | `NotAProject` | `format` is missing |
 | `NewerFormat` | `format` is higher than this FBIde knows |
 | `MergeConflict` | conflict markers are left in the file |
-| `InvalidEntry` | malformed id, id used twice, name that is not a single path component, file and folder with the same path, dependency without a path, target without a name or with the id `default`, `session` that is outside the project or the `.fbp` itself |
+| `InvalidEntry` | malformed id, id used twice, name that is not a single path component, file and folder with the same path, dependency without a path, target without a name, `session` that is outside the project or the `.fbp` itself |
 | `UnknownFolder` | entries under a folder id that is not in the project |
 | `NetworkPath` | only for a dependency: its path starts with two slashes, so it isn't read |
 
@@ -275,17 +278,16 @@ project=h3Vn5Qs
 target=q7Lm2Xc
 parameters=--level 3
 [configurations]
-default=cfg-1
 q7Lm2Xc=cfg-2
 ```
 
 - `project` — which of the projects that this one uses is built instead of it: its id in `[dependencies]`, which
   can also be that of a used project. Missing for this one, which also takes the place of one that isn't there.
-- `target` — id of the chosen target; missing for *Default*. An id that the project doesn't have
-  means *Default* too, and is kept.
+- `target` — id of the chosen target. Without it, or with one that the project doesn't have, it is
+  the first one. Such an id is kept.
 - `parameters` — command line parameters for the program.
 - `[configurations]` — slug of the compiler configuration by the id of the target. A target
-  that isn't there has that of `default`, and without that it is the active one of FBIde.
+  that isn't there has the active one of FBIde.
 
 Written at once when a value changes, never otherwise. Read when the project is opened.
 Missing or invalid values have their default. That of a project which another one uses counts only

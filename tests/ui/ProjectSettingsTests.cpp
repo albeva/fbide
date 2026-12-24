@@ -30,7 +30,8 @@ public:
     Answers() { Register(); }
     fs::path folder;
     fs::path file;
-    std::vector<wxString> names;
+    std::vector<wxString> names;   ///< To enter, one in each dialog for a name. Without any it is cancelled.
+    std::vector<wxString> offered; ///< What was in these dialogs.
     wxString messages;
     int answer = wxID_YES; ///< To questions.
 
@@ -47,6 +48,7 @@ private:
             if (names.empty()) {
                 return wxID_CANCEL;
             }
+            offered.push_back(entry->GetValue());
             entry->SetValue(names.front());
             names.erase(names.begin());
         } else if (const auto* message = dynamic_cast<wxMessageDialogBase*>(dialog)) {
@@ -60,9 +62,8 @@ private:
 /// Works with the dialog the way a user does.
 class ProjectSettingsTests : public IdeTest {
 protected:
-    /// The entries of the list on the Build page. The last two are those of `kFull`.
+    /// The entries of the list on the Build page for `kFull`.
     enum Entry : int {
-        Default,
         Debug,
         Release,
     };
@@ -164,26 +165,6 @@ protected:
         button->ProcessWindowEvent(event);
     }
 
-    /// How the user sees where a value comes from.
-    static auto isBold(const wxWindow* window) -> bool { return window->GetFont().GetNumericWeight() >= wxFONTWEIGHT_BOLD; }
-    /// The same for a field, whose label is right before it, or above it.
-    [[nodiscard]] auto isBold(const wxString& name) const -> bool {
-        const auto text = m_ctx->tr("project.settings." + name);
-        const auto* label = search(m_dialog, [&](wxWindow* window) {
-            return dynamic_cast<wxStaticText*>(window) != nullptr && window->GetLabel() == text;
-        });
-        EXPECT_NE(label, nullptr) << name;
-        return label != nullptr && isBold(label);
-    }
-    [[nodiscard]] auto isGrey(const wxString& flag) const -> bool {
-        return box(flag)->GetForegroundColour() != wxSystemSettings::GetColour(wxSYS_COLOUR_LISTBOXTEXT);
-    }
-    /// The line above a list with what *Default* has; empty when it is hidden.
-    [[nodiscard]] auto inherited(const wxString& name) const -> wxString {
-        const auto* label = find<wxStaticText>(name + ".inherited");
-        return label->IsShown() ? label->GetLabelText() : wxString {};
-    }
-
     /// The checkbox of a flag.
     [[nodiscard]] auto box(const wxString& flag) const -> wxCheckBox* {
         auto* found = search(m_dialog, [&](wxWindow* window) {
@@ -225,6 +206,10 @@ constexpr auto kFull = R"([build]
 main=e8Tz3kP
 type=dynamicLibrary
 oneCall=yes
+[targets]
+q7Lm2Xc=Debug
+a4Tn8Rw=Release
+[targets/q7Lm2Xc]
 name=snake
 output=bin\\x
 subsystem=console
@@ -237,17 +222,9 @@ linkerFlags= --stats
 before=run me
 publicIncludes=inc
 publicDefines=DLL
-[targets]
-q7Lm2Xc=Debug
-a4Tn8Rw=Release
-[targets/q7Lm2Xc]
-flags=-g -e
-includes=inc
-subsystem=console
 [targets/a4Tn8Rw]
 name=
 flags=-O 2 -d "X=1 2"
-flagsOff=-g -vec 2
 defines=NDEBUG "TITLE=1"
 subsystem=gui
 after=pack
@@ -260,19 +237,19 @@ h3Vn5Qs=../engine/engine.fbp
 TEST_F(ProjectSettingsTests, NothingIsWrittenWithoutAChange) {
     open(kFull);
     const auto before = settings();
-    ASSERT_EQ(before.defaults.flags, "-g   -vec 2 -exx");
+    ASSERT_EQ(before.targets.front().settings.flags, "-g   -vec 2 -exx");
     edit([&] {
-        for (const int target : { Default, Debug, Release, Debug, Default }) {
+        for (const int target : { Debug, Release, Debug }) {
             pick(target);
         }
         // To another value and back.
-        pick(Debug);
+        pick(Release);
         tick("-mt");
         tick("-mt", false);
         text("output.name")->SetValue("x");
-        text("output.name")->SetValue("snake"); // is that of Default
-        pressListButton("moveDown");
+        text("output.name")->SetValue("");
         pressListButton("moveUp");
+        pressListButton("moveDown");
         choose("type", 0);
         choose("type", 2);
         press(wxID_OK);
@@ -289,13 +266,13 @@ TEST_F(ProjectSettingsTests, CancelChangesNothing) {
     m_project->setOptions({ .target = settings().targets[1].id });
     const auto before = settings();
     const auto options = m_project->getOptions();
-    m_answers.names = { "New" };
+    m_answers.names = { "New", "Copy" };
     edit([&] {
         text("name")->SetValue("Other");
         choose("mainFile", 0);
         choose("type", 0);
         text("parameters")->SetValue("-x");
-        EXPECT_EQ(targets(), "Default Debug [Release]"); // the one that is built
+        EXPECT_EQ(targets(), "Debug [Release]"); // the one that is built
         tick("-mt");
         text("compiler.defines")->SetValue("A");
         pressListButton("add");
@@ -306,9 +283,9 @@ TEST_F(ProjectSettingsTests, CancelChangesNothing) {
         pressListButton("copy");
         pick(Release);
         pressListButton("remove");
-        pick(1);
+        pick(0);
         pressListButton("moveDown");
-        EXPECT_EQ(targets(), "Default New [Renamed] Renamed (copy)");
+        EXPECT_EQ(targets(), "New [Renamed] Copy");
         press(wxID_CANCEL);
     });
     EXPECT_EQ(settings(), before);
@@ -322,7 +299,7 @@ TEST_F(ProjectSettingsTests, EachFieldEndsUpInItsTarget) {
     open("");
     m_answers.names = { " Win GUI ", "Tests" };
     edit([&] {
-        EXPECT_EQ(targets(), "[Default]");
+        EXPECT_EQ(targets(), "[Default]"); // a file without any has this one
         text("compiler.defines")->SetValue("A=1\n\n TITLE=\"My app\" \n");
         text("folders.includes")->SetValue("\"third party/inc\"\ninc");
         text("folders.libraryPaths")->SetValue("lib/<$system>");
@@ -348,23 +325,18 @@ TEST_F(ProjectSettingsTests, EachFieldEndsUpInItsTarget) {
         EXPECT_EQ(text("output.name")->GetValue(), "");
         EXPECT_EQ(text("compiler.others")->GetValue(), "");
         choose("linker.subsystem", 2);
-        EXPECT_EQ(text("commands.after")->GetHint(), "copy a b");
+        EXPECT_EQ(text("commands.after")->GetHint(), "");
         text("commands.after")->SetValue("copy a c");
-        EXPECT_TRUE(isBold("commands.after") && !isBold("commands.before"));
-        text("commands.before")->SetValue("copy a b");
-        text("commands.before")->SetValue(""); // as in Default again
-        EXPECT_FALSE(isBold("commands.before"));
         text("linker.libraries")->SetValue("gdi32");
-        tick("-e");
         EXPECT_FALSE(box("-exx")->IsChecked());
+        tick("-e");
 
         pressListButton("add");
-        EXPECT_TRUE(box("-exx")->IsChecked());
-        tick("-exx", false);
+        EXPECT_FALSE(box("-e")->IsChecked());
         choose("linker.subsystem", 1);
         text("compiler.others")->SetValue("-vec 4");
 
-        pick(Default);
+        pick(0);
         EXPECT_EQ(text("compiler.others")->GetValue(), "-vec 2");
         EXPECT_TRUE(box("-mt")->IsChecked() && box("-exx")->IsChecked());
         EXPECT_EQ(text("compiler.defines")->GetValue(), "A=1\nTITLE=\"My app\"");
@@ -373,10 +345,10 @@ TEST_F(ProjectSettingsTests, EachFieldEndsUpInItsTarget) {
         press(wxID_OK);
     });
 
-    ASSERT_EQ(settings().targets.size(), 2U);
+    ASSERT_EQ(settings().targets.size(), 3U);
     BuildSettings expected;
     expected.type = BuildSettings::OutputType::StaticLibrary;
-    expected.defaults = {
+    expected.targets.front().settings = {
         .name = "snake",
         .output = "bin/<$target>",
         .defines = { "A=1", "TITLE=\"My app\"" },
@@ -393,20 +365,18 @@ TEST_F(ProjectSettingsTests, EachFieldEndsUpInItsTarget) {
         .publicIncludes = { "inc" },
         .publicDefines = { "PUB" },
     };
-    expected.targets = {
-        {
-            .id = settings().targets[0].id,
-            .name = "Win GUI",
-            .settings = { .subsystem = TargetSettings::Subsystem::Gui, .libraries = { "gdi32" }, .flags = "-e", .after = "copy a c" },
-        },
-        {
-            .id = settings().targets[1].id,
-            .name = "Tests",
-            .settings = { .subsystem = TargetSettings::Subsystem::Console, .flags = "-vec 4", .flagsOff = "-exx" },
-        },
-    };
+    expected.targets.push_back({
+        .id = settings().targets[1].id,
+        .name = "Win GUI",
+        .settings = { .subsystem = TargetSettings::Subsystem::Gui, .libraries = { "gdi32" }, .flags = "-e", .after = "copy a c" },
+    });
+    expected.targets.push_back({
+        .id = settings().targets[2].id,
+        .name = "Tests",
+        .settings = { .subsystem = TargetSettings::Subsystem::Console, .flags = "-vec 4" },
+    });
     EXPECT_EQ(settings(), expected);
-    EXPECT_NE(expected.targets[0].id, expected.targets[1].id);
+    EXPECT_NE(expected.targets[1].id, expected.targets[2].id);
     EXPECT_TRUE(wasWritten());
     EXPECT_EQ(m_answers.messages, "");
     // And so it is when it is read again.
@@ -415,113 +385,28 @@ TEST_F(ProjectSettingsTests, EachFieldEndsUpInItsTarget) {
     EXPECT_EQ(settings(), expected);
 }
 
-TEST_F(ProjectSettingsTests, TargetsShowWhereAValueComesFrom) {
+TEST_F(ProjectSettingsTests, EachTargetShowsItsOwn) {
     open(kFull);
     edit([&] {
-        EXPECT_FALSE(text("targets.name")->IsEnabled());
+        EXPECT_EQ(text("output.name")->GetValue(), "snake");
         EXPECT_EQ(text("output.runDir")->GetHint(), "folder of the program");
-        EXPECT_FALSE(isGrey("-g") || isBold(box("-g")) || isBold("output.name") || isBold("compiler.defines"));
-        EXPECT_EQ(inherited("compiler.defines"), "");
-
-        pick(Debug);
-        EXPECT_TRUE(text("targets.name")->IsEnabled());
-        EXPECT_EQ(text("output.name")->GetHint(), "snake");
-        EXPECT_FALSE(isBold("output.name"));
-        EXPECT_EQ(text("output.runDir")->GetHint(), "folder of the program"); // nothing in Default either
-        EXPECT_EQ(text("compiler.others")->GetHint(), "-vec 2");
-        // Its own in the file, though Default has it too.
-        EXPECT_TRUE(box("-g")->IsChecked() && !isGrey("-g") && isBold(box("-g")));
-        EXPECT_TRUE(!box("-mt")->IsChecked() && isGrey("-mt") && !isBold(box("-mt")));
-        EXPECT_EQ(inherited("compiler.defines"), "From Default: LOG, TITLE=\"My app\"");
-        EXPECT_EQ(inherited("linker.libraries"), "From Default: gfx");
-        EXPECT_TRUE(isBold("folders.includes"));
-        EXPECT_FALSE(isBold("folders.libraryPaths"));
-        // From the file, though it is that of Default.
+        EXPECT_TRUE(box("-g")->IsChecked() && box("-exx")->IsChecked() && !box("-O 2")->IsChecked());
+        EXPECT_EQ(wxJoin(find<wxChoice>("linker.subsystem")->GetStrings(), '|'), "As in the compiler configuration|Console|GUI");
         EXPECT_EQ(find<wxChoice>("linker.subsystem")->GetStringSelection(), "Console");
-        EXPECT_TRUE(isBold("linker.subsystem"));
-        EXPECT_EQ(wxJoin(find<wxChoice>("linker.subsystem")->GetStrings(), '|'), "Console|GUI");
-        choose("linker.subsystem", 0);
-        EXPECT_EQ(find<wxChoice>("linker.subsystem")->GetStringSelection(), "Console");
-        EXPECT_FALSE(isBold("linker.subsystem"));
 
         pick(Release);
-        EXPECT_TRUE(!box("-g")->IsChecked() && isBold(box("-g")) && !isGrey("-g")); // turned off
-        EXPECT_TRUE(box("-exx")->IsChecked() && isGrey("-exx") && !isBold(box("-exx"))); // as in Default
-        EXPECT_TRUE(box("-O 2")->IsChecked() && isBold(box("-O 2")) && !isGrey("-O 2"));
+        EXPECT_EQ(text("output.name")->GetValue(), "");
+        EXPECT_FALSE(text("output.name")->GetHint().Contains("snake"));
+        EXPECT_TRUE(!box("-g")->IsChecked() && !box("-exx")->IsChecked() && box("-O 2")->IsChecked());
         EXPECT_EQ(text("compiler.others")->GetValue(), "-d \"X=1 2\"");
-        EXPECT_TRUE(isBold("compiler.others") && isBold("compiler.defines"));
-        EXPECT_EQ(inherited("compiler.defines"), "From Default: LOG"); // the other one is replaced
-        text("compiler.defines")->SetValue("");
-        EXPECT_EQ(inherited("compiler.defines"), "From Default: LOG, TITLE=\"My app\"");
-        EXPECT_FALSE(isBold("compiler.defines"));
-        text("output.folder")->SetValue("out");
-        EXPECT_TRUE(isBold("output.folder"));
-        text("output.folder")->SetValue("bin/x");
-        EXPECT_FALSE(isBold("output.folder")); // as in Default
-        text("output.folder")->SetValue("");
-        EXPECT_EQ(text("output.folder")->GetHint(), "bin\\x");
-    });
-}
-
-TEST_F(ProjectSettingsTests, FlagsGoBackToDefaultWithASecondClick) {
-    open(kFull);
-    const auto before = settings();
-    edit([&] {
-        pick(Debug);
-        EXPECT_TRUE(box("-e")->IsChecked() && !box("-exx")->IsChecked()); // its own replaces that of Default
-        tick("-e", false);
-        EXPECT_TRUE(box("-exx")->IsChecked() && isGrey("-exx"));
-        tick("-g", false);
-        EXPECT_TRUE(isBold(box("-g")));
-        tick("-g");
-        EXPECT_TRUE(isGrey("-g") && !isBold(box("-g")));
-        press(wxID_OK);
-    });
-    EXPECT_EQ(settings().targets[0].settings.flags, "");
-    EXPECT_EQ(settings().targets[0].settings.flagsOff, "");
-    EXPECT_EQ(settings().targets[1], before.targets[1]);
-}
-
-TEST_F(ProjectSettingsTests, ChangesInDefaultShowInTheTargets) {
-    open(kFull);
-    edit([&] {
-        tick("-mt");
-        tick("-g", false);
-        text("compiler.others")->SetValue("-vec 4");
-        text("compiler.defines")->SetValue("OTHER");
-        text("output.name")->SetValue("lizard");
-        choose("linker.subsystem", 2);
-        pick(Debug);
-        EXPECT_TRUE(box("-mt")->IsChecked() && isGrey("-mt"));
-        EXPECT_TRUE(box("-g")->IsChecked() && isBold(box("-g"))); // has its own
-        EXPECT_EQ(text("compiler.others")->GetHint(), "-vec 4");
-        EXPECT_EQ(inherited("compiler.defines"), "From Default: OTHER");
-        EXPECT_EQ(text("output.name")->GetHint(), "lizard");
-        choose("linker.subsystem", 0);
+        EXPECT_EQ(text("compiler.defines")->GetValue(), "NDEBUG\nTITLE=1");
+        EXPECT_EQ(text("linker.libraries")->GetValue(), "");
         EXPECT_EQ(find<wxChoice>("linker.subsystem")->GetStringSelection(), "GUI");
-    });
-}
-
-TEST_F(ProjectSettingsTests, FlagStaysWithItsTargetWhenDefaultGetsItToo) {
-    open("[build]\nflags=-g\n[targets]\na4Tn8Rw=Debug\n[targets/a4Tn8Rw]\nflags=-mt\nflagsOff=-g\n");
-    edit([&] {
-        pick(0);
-        tick("-mt");
-        tick("-g", false);
-        EXPECT_FALSE(isBold(box("-mt")));
-        pick(Debug);
-        EXPECT_TRUE(box("-mt")->IsChecked() && isBold(box("-mt")));
-        EXPECT_TRUE(!box("-g")->IsChecked() && isBold(box("-g")));
-        // A click changes them, and the next one goes back to Default.
-        tick("-mt", false);
-        tick("-mt");
-        EXPECT_TRUE(isGrey("-mt"));
-        tick("-g");
-        tick("-g", false);
-        EXPECT_TRUE(isGrey("-g"));
+        choose("linker.subsystem", 0);
         press(wxID_OK);
     });
-    EXPECT_EQ(settings().targets[0].settings, TargetSettings {});
+    EXPECT_FALSE(settings().targets[1].settings.subsystem.has_value());
+    EXPECT_EQ(settings().targets[0].settings.subsystem, TargetSettings::Subsystem::Console);
 }
 
 TEST_F(ProjectSettingsTests, TargetsAreAddedCopiedAndRemoved) {
@@ -531,49 +416,58 @@ TEST_F(ProjectSettingsTests, TargetsAreAddedCopiedAndRemoved) {
     const auto before = settings();
     const auto debug = before.targets[0].id;
     m_project->setOptions({ .target = debug, .configurations = { { debug, slug } } });
-    m_answers.names = { "debug", "a/b", "", "Tests" }; // asks until the name is good
+    m_answers.names = { "Debug", "a/b", "", "Fast" }; // asks until the name is good
     edit([&] {
-        pick(Default);
-        EXPECT_FALSE(listButton("remove")->IsEnabled() || listButton("moveUp")->IsEnabled() || listButton("moveDown")->IsEnabled());
-        pick(Debug);
         EXPECT_FALSE(listButton("moveUp")->IsEnabled());
         text("compiler.others")->SetValue("-vec 8"); // still has the focus
         pressListButton("copy");
-        EXPECT_EQ(targets(), "Default Debug Release [Debug (copy)]");
-        EXPECT_EQ(find<wxChoice>("compiler.configuration")->GetStringSelection(), "Other");
-        EXPECT_FALSE(listButton("moveDown")->IsEnabled());
-        pick(Debug);
-        pressListButton("copy");
-        EXPECT_EQ(targets(), "Default Debug Release Debug (copy) [Debug (copy) (copy)]");
-        pressListButton("add");
+        EXPECT_EQ(targets(), "Debug Release [Fast]");
         EXPECT_EQ(m_answers.messages.Freq('\n'), 3) << m_answers.messages;
-        pressListButton("moveUp");
-        EXPECT_EQ(targets(), "Default Debug Release Debug (copy) [Tests] Debug (copy) (copy)");
-        pick(Default);
+        EXPECT_EQ(m_answers.offered, (std::vector<wxString> { "Debug (copy)", "Debug", "a/b", "" }));
+        EXPECT_EQ(find<wxChoice>("compiler.configuration")->GetStringSelection(), "Other");
+        EXPECT_EQ(text("output.name")->GetValue(), "snake");
+        EXPECT_FALSE(listButton("moveDown")->IsEnabled());
+        tick("-O 3");            // only here
+        pressListButton("copy"); // cancelled
+        EXPECT_EQ(targets(), "Debug Release [Fast]");
+        m_answers.names = { "Fast (copy)", "Tests" };
         pressListButton("copy");
-        EXPECT_EQ(targets(), "Default Debug Release Debug (copy) Tests Debug (copy) (copy) [Default (copy)]");
+        pressListButton("copy");
+        EXPECT_EQ(m_answers.offered.back(), "Fast (copy) (copy)");
+        pressListButton("moveUp");
+        EXPECT_EQ(targets(), "Debug Release Fast [Tests] Fast (copy)");
 
         m_answers.answer = wxID_NO;
         pressListButton("remove");
-        EXPECT_EQ(list()->GetCount(), 7U);
+        EXPECT_EQ(list()->GetCount(), 5U);
         m_answers.answer = wxID_YES;
         pressListButton("remove");
+        EXPECT_EQ(targets(), "Debug Release Fast [Fast (copy)]");
+        pressListButton("remove");
+        EXPECT_EQ(targets(), "Debug Release [Fast]"); // the last one was removed
         pick(Debug);
         pressListButton("remove");
-        EXPECT_EQ(targets(), "[Default] Release Debug (copy) Tests Debug (copy) (copy)");
+        EXPECT_EQ(targets(), "[Release] Fast");
         press(wxID_OK);
     });
     const auto& after = settings().targets;
-    ASSERT_EQ(after.size(), 4U);
+    ASSERT_EQ(after.size(), 2U);
     EXPECT_EQ(after[0], before.targets[1]);
-    EXPECT_EQ(after[1].settings.flags, "-g -e -vec 8");
-    EXPECT_EQ(after[1].settings, after[3].settings);
+    auto fast = before.targets[0].settings;
+    fast.flags = "-g -vec 8 -exx -O 3";
+    EXPECT_EQ(after[1].settings, fast);
     EXPECT_NE(after[1].id, debug);
-    EXPECT_NE(after[1].id, after[3].id);
-    EXPECT_EQ(after[2].settings, TargetSettings {});
     // The chosen one is gone, and with it its compiler configuration.
-    EXPECT_EQ(m_project->getOptions(), (ProjectOptions { .configurations = { { after[1].id, slug }, { after[3].id, slug } } }));
-    EXPECT_EQ(m_ctx->getCompilerManager().configurationStatusLabel(), "Default");
+    EXPECT_EQ(m_project->getOptions(), (ProjectOptions { .configurations = { { after[1].id, slug } } }));
+    EXPECT_EQ(m_ctx->getCompilerManager().configurationStatusLabel(), "Release");
+
+    edit([&] {
+        pressListButton("remove");
+        EXPECT_EQ(targets(), "[Fast]");
+        EXPECT_FALSE(listButton("remove")->IsEnabled() || listButton("moveUp")->IsEnabled() || listButton("moveDown")->IsEnabled());
+        press(wxID_OK);
+    });
+    EXPECT_EQ(settings().targets.size(), 1U);
 }
 
 TEST_F(ProjectSettingsTests, DropdownFollowsTheDialog) {
@@ -592,13 +486,13 @@ TEST_F(ProjectSettingsTests, DropdownFollowsTheDialog) {
         pressListButton("moveUp");
         press(wxID_OK);
     });
-    EXPECT_EQ(entries(), "Default|Development|Tests|Release Development");
+    EXPECT_EQ(entries(), "Development|Tests|Release Development");
     EXPECT_EQ(m_ctx->getCompilerManager().configurationStatusLabel(), "Development");
     edit([&] {
         pressListButton("remove");
         press(wxID_OK);
     });
-    EXPECT_EQ(entries(), "Default|Tests|Release Default");
+    EXPECT_EQ(entries(), "Tests|Release Tests");
 }
 
 TEST_F(ProjectSettingsTests, FieldsCanBeEmptied) {
@@ -613,7 +507,7 @@ TEST_F(ProjectSettingsTests, FieldsCanBeEmptied) {
         choose("linker.subsystem", 0);
         press(wxID_OK);
     });
-    const auto& all = settings().defaults;
+    const auto& all = settings().targets.front().settings;
     EXPECT_EQ(all.flags, "");
     EXPECT_EQ(all.name + all.output + all.linkerFlags, "");
     EXPECT_FALSE(all.subsystem.has_value());
@@ -655,9 +549,9 @@ TEST_F(ProjectSettingsTests, FoldersArePicked) {
         pressFolderButton("folders.libraryPaths");
         press(wxID_OK);
     });
-    EXPECT_EQ(settings().defaults.includes, (Texts { "inc", "src" }));
-    EXPECT_EQ(settings().defaults.output, "src");
-    EXPECT_EQ(settings().defaults.libraryPaths, Texts { ".." });
+    EXPECT_EQ(settings().targets.front().settings.includes, (Texts { "inc", "src" }));
+    EXPECT_EQ(settings().targets.front().settings.output, "src");
+    EXPECT_EQ(settings().targets.front().settings.libraryPaths, Texts { ".." });
 }
 
 TEST_F(ProjectSettingsTests, GeneralPageChangesProjectAndOptions) {
@@ -687,49 +581,33 @@ TEST_F(ProjectSettingsTests, CompilerConfigurationOfATarget) {
     const auto shown = [&] { return find<wxChoice>("compiler.configuration")->GetStringSelection(); };
     open(kFull);
     const auto debug = settings().targets[0].id;
+    const auto release = settings().targets[1].id;
     edit([&] {
         EXPECT_EQ(entries(), "Active in FBIde (" + standard + ")|First|Second");
-        pick(Debug);
         EXPECT_EQ(shown(), "Active in FBIde (" + standard + ")");
-        pick(0);
-        choose("compiler.configuration", 1);
-        EXPECT_FALSE(isBold("compiler.configuration"));
-        pick(Debug);
-        EXPECT_EQ(entries(), "First|" + standard + "|Second");
-        EXPECT_FALSE(isBold("compiler.configuration"));
         choose("compiler.configuration", 2);
-        EXPECT_TRUE(isBold("compiler.configuration"));
         pick(Release);
-        EXPECT_EQ(shown(), "First");
+        EXPECT_EQ(shown(), "Active in FBIde (" + standard + ")");
+        choose("compiler.configuration", 1);
+        pick(Debug);
+        EXPECT_EQ(shown(), "Second");
         press(wxID_OK);
     });
-    EXPECT_EQ(m_project->getOptions(), (ProjectOptions { .configurations = { { {}, first }, { debug, second } } }));
+    EXPECT_EQ(m_project->getOptions(), (ProjectOptions { .configurations = { { debug, second }, { release, first } } }));
     EXPECT_FALSE(wasWritten()); // is not for the others who have the project
-
-    // The same as in Default is one entry, also when the target has it as its own.
-    edit([&] {
-        choose("compiler.configuration", 2);
-        pick(Debug);
-        EXPECT_EQ(entries(), "Second|" + standard + "|First");
-        EXPECT_EQ(shown(), "Second");
-        EXPECT_TRUE(isBold("compiler.configuration"));
-    });
 
     // Deleted in FBIde's settings: the active one is used, until there is one with that name again.
     catalog.remove(second);
     edit([&] {
-        pick(Debug);
         EXPECT_EQ(shown(), "Not found, so the active one is used (" + standard + ")");
-        EXPECT_TRUE(isBold("compiler.configuration"));
         press(wxID_OK);
     });
     EXPECT_EQ(m_project->getOptions().getConfiguration(debug), second);
     edit([&] {
-        pick(Debug);
         choose("compiler.configuration", 0);
         press(wxID_OK);
     });
-    EXPECT_EQ(m_project->getOptions(), (ProjectOptions { .configurations = { { {}, first } } }));
+    EXPECT_EQ(m_project->getOptions(), (ProjectOptions { .configurations = { { release, first } } }));
 }
 
 TEST_F(ProjectSettingsTests, Methods) {
@@ -795,20 +673,21 @@ TEST_F(ProjectSettingsTests, Makefile) {
         EXPECT_EQ(text("make.clean")->GetHint(), "clean");
         text("make.makefile")->SetValue("build\\app.mk");
         text("make.build")->SetValue("all");
-        pick(Debug);
-        EXPECT_EQ(text("make.build")->GetHint(), "all");
+        pick(Release);
+        EXPECT_EQ(text("make.build")->GetValue(), "");
+        EXPECT_EQ(text("make.arguments")->GetValue(), kCompilerForMake); // each needs it
         text("make.run")->SetValue("run");
         text("make.arguments")->SetValue("DEBUG=1\n");
         press(wxID_OK);
     });
     EXPECT_EQ(settings().method, BuildSettings::Method::Makefile);
-    EXPECT_EQ(settings().defaults.makeArguments, Texts { kCompilerForMake });
+    EXPECT_EQ(settings().targets.front().settings.makeArguments, Texts { kCompilerForMake });
 #ifdef __WXMSW__
-    EXPECT_EQ(settings().defaults.makefile, "build/app.mk");
+    EXPECT_EQ(settings().targets.front().settings.makefile, "build/app.mk");
 #endif
-    EXPECT_EQ(settings().targets[0].settings.makeRun, "run");
-    EXPECT_EQ(settings().targets[0].settings.makeArguments, Texts { "DEBUG=1" });
-    EXPECT_EQ(settings().defaults.flags, before.defaults.flags); // for when that is used again
+    EXPECT_EQ(settings().targets[1].settings.makeRun, "run");
+    EXPECT_EQ(settings().targets[1].settings.makeArguments, Texts { "DEBUG=1" });
+    EXPECT_EQ(settings().targets.front().settings.flags, before.targets.front().settings.flags); // for when that is used again
     edit([&] {
         choose("method", 0);
         dynamic_cast<wxNotebook*>(search(m_dialog, [](wxWindow* window) { return dynamic_cast<wxNotebook*>(window) != nullptr; }))->SetSelection(1);
@@ -824,7 +703,7 @@ TEST_F(ProjectSettingsTests, SourceDecides) {
     compiler["compileCommand"] = R"("<$fbc>" "<$file>")";
     m_ctx->getCompilerManager().catalog().reload();
     std::ofstream(m_root / "main.bas") << "#cmdline \"-dll -x win.dll -s gui\"\n";
-    open("[build]\nname=game\nmethod=oneCall\n");
+    open("[build]\nmethod=oneCall\n[targets]\na4Tn8Rw=Debug\n[targets/a4Tn8Rw]\nname=game\n");
     const auto shown = [&] { return find<wxStaticText>("sourceOptions")->GetLabelText(); };
     edit([&] {
         EXPECT_TRUE(pumpUntil([&] { return !shown().empty(); })); // fbc answers
@@ -843,7 +722,7 @@ TEST_F(ProjectSettingsTests, SourceDecides) {
         press(wxID_OK);
     });
     EXPECT_EQ(settings().type, BuildSettings::OutputType::Executable);
-    EXPECT_EQ(settings().defaults.name, "game");
+    EXPECT_EQ(settings().targets.front().settings.name, "game");
 }
 
 TEST_F(ProjectSettingsTests, StaysOpenAtWhatCannotBeUsed) {
@@ -857,17 +736,17 @@ TEST_F(ProjectSettingsTests, StaysOpenAtWhatCannotBeUsed) {
 
         pick(Release);
         text("compiler.others")->SetValue("-target dos");
-        pick(Default);
+        pick(Debug);
         press(wxID_OK);
         EXPECT_TRUE(m_dialog->IsModal());
-        EXPECT_EQ(targets(), "Default Debug [Release]");
+        EXPECT_EQ(targets(), "Debug [Release]");
         EXPECT_EQ(text("compiler.others")->GetValue(), "-target dos");
         EXPECT_TRUE(text("compiler.others")->IsShownOnScreen());
         text("compiler.others")->SetValue("");
 
         pick(Debug);
         text("output.name")->SetValue("bin/snake");
-        pick(Default);
+        pick(Release);
         press(wxID_OK);
         EXPECT_TRUE(m_dialog->IsModal());
         EXPECT_EQ(text("output.name")->GetValue(), "bin/snake");
@@ -877,9 +756,10 @@ TEST_F(ProjectSettingsTests, StaysOpenAtWhatCannotBeUsed) {
         EXPECT_TRUE(m_answers.messages.Contains("\"-target\"")) << m_answers.messages;
         EXPECT_TRUE(m_answers.messages.Contains("\"bin/snake\"")) << m_answers.messages;
 
-        for (const auto* name : { "", "release", "default", "a/b" }) {
+        for (const auto* name : { "", "release", "a/b" }) {
             pick(Debug);
             text("targets.name")->SetValue(name);
+            m_answers.names = { "Other" };
             pressListButton("copy"); // also when the name can't be used
             pressListButton("remove");
             m_answers.messages.clear();
@@ -986,7 +866,7 @@ TEST_F(ProjectDependenciesPageTests, UsedProjectHasNothingThatTheOpenOneDecides)
     edit([&] {
         EXPECT_EQ(wxWindow::FindWindowByName("parameters", m_dialog), nullptr);
         EXPECT_EQ(wxWindow::FindWindowByName("compiler.configuration", m_dialog), nullptr);
-        EXPECT_EQ(targets(), "Default Debug [Release]"); // what the open one builds
+        EXPECT_EQ(targets(), "Debug [Release]"); // what the open one builds
         text("name")->SetValue("Tools");
         text("output.publicDefines")->SetValue("TOOLS");
         press(wxID_OK);

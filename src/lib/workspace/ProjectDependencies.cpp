@@ -77,10 +77,8 @@ private:
             return nullptr;
         }
         auto project = std::move(*loaded);
-        if (const auto* target = m_user.getTarget()) {
-            project->m_options.target = project->m_buildSettings.findTargetId(target->name);
-        }
-        project->m_options.setConfiguration({}, m_user.getConfigurationSlug(nullptr).value_or(wxString {}));
+        project->m_options.target = project->m_buildSettings.findTargetId(m_user.getTarget().name);
+        project->m_options.setConfiguration(project->getTarget().id, m_user.getConfigurationSlug(nullptr).value_or(wxString {}));
         project->m_used = load(project->getRoot()->path, project->m_buildSettings.dependencies);
         m_result.states.push_back(state);
         return m_result.projects.emplace_back(std::move(project)).get();

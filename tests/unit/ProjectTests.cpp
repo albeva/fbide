@@ -944,7 +944,7 @@ TEST_F(ProjectTest, PersistentHasOneArtefact) {
     EXPECT_EQ(project.getArtefact(file->document()), fs::path { "/out/demo.exe" });
 
     BuildSettings settings;
-    settings.defaults.name = "other";
+    settings.targets.front().settings.name = "other";
     project.setBuildSettings(settings);
     EXPECT_TRUE(project.getArtefact(nullptr).empty()); // Run must compile first
 }
@@ -965,15 +965,13 @@ TEST_F(ProjectTest, ArtefactIsForOneTargetAndConfiguration) {
     std::swap(settings.targets[0], settings.targets[1]);
     settings.targets[0].settings.flags = "-O 3";
     settings.targets[1].name = "Development";
-    settings.targets[1].settings.flags = "-exx";
-    settings.defaults.flags = "-g";
     project.setBuildSettings(settings);
-    EXPECT_TRUE(has()); // still "-g -exx"
-    settings.targets[1].settings.flagsOff = "-g";
+    EXPECT_TRUE(has());
+    settings.targets[1].settings.flags = "-exx";
     project.setBuildSettings(settings);
     EXPECT_FALSE(has());
-    settings.targets[1].settings.flagsOff.clear();
-    settings.defaults.output = "bin/<$target>"; // now the name counts
+    settings.targets[1].settings.flags = "-g -exx";
+    settings.targets[1].settings.output = "bin/<$target>"; // now the name counts
     project.setBuildSettings(settings);
     EXPECT_FALSE(has());
     project.setArtefact(nullptr, "/out/demo.exe");
@@ -1024,16 +1022,17 @@ TEST_F(ProjectTest, EachTargetHasACompilerConfiguration) {
     const auto active = m_catalog->activeSlug();
     EXPECT_EQ(used({ .target = debug }), active);
     EXPECT_FALSE(project.getConfigurationSlug(nullptr).has_value()); // follows the active one
-    // Without one of its own a target has that of Default.
-    EXPECT_EQ(used({ .target = debug, .configurations = { { {}, first } } }), first);
-    EXPECT_EQ(used({ .target = debug, .configurations = { { {}, first }, { debug, second } } }), second);
-    EXPECT_EQ(used({ .configurations = { { {}, first }, { debug, second } } }), first);
-    EXPECT_EQ(used({ .configurations = { { debug, second } } }), active);
+    const auto release = settings.targets[1].id;
+    const std::map<BuildTarget::Id, wxString> both { { debug, first }, { release, second } };
+    EXPECT_EQ(used({ .target = debug, .configurations = both }), first);
+    EXPECT_EQ(used({ .target = release, .configurations = both }), second);
+    EXPECT_EQ(used({ .target = debug, .configurations = { { release, second } } }), active);
     // Not defined on this computer: like for documents, the active one is used.
-    EXPECT_EQ(used({ .target = debug, .configurations = { { {}, first }, { debug, "cfg-99" } } }), active);
-    // A target that the project doesn't have is Default.
+    EXPECT_EQ(used({ .target = debug, .configurations = { { debug, "cfg-99" } } }), active);
+    // Without a target, or with one that the project doesn't have, it is the first one.
+    EXPECT_EQ(used({ .configurations = both }), first);
     const auto gone = BuildTarget::Id::generate();
-    EXPECT_EQ(used({ .target = gone, .configurations = { { {}, first }, { gone, second } } }), first);
+    EXPECT_EQ(used({ .target = gone, .configurations = { { debug, first }, { gone, second } } }), first);
 }
 
 TEST_F(ProjectTest, SessionOfAStandaloneFileDoesNotSetTheConfigurationOfAProject) {
@@ -1045,7 +1044,7 @@ TEST_F(ProjectTest, SessionOfAStandaloneFileDoesNotSetTheConfigurationOfAProject
     file->document()->loadSessionAttributes(cfg, SessionScope::Ephemeral);
     EXPECT_FALSE(project.getConfigurationSlug(nullptr).has_value());
 
-    project.setOptions({ .configurations = { { {}, "cfg-2" } } });
+    project.setOptions({ .configurations = { { project.getTarget().id, "cfg-2" } } });
     wxFileConfig saved(wxEmptyString, wxEmptyString, wxEmptyString, wxEmptyString, 0);
     file->document()->setSessionAttributes(saved, SessionScope::Ephemeral);
     EXPECT_FALSE(saved.HasEntry("configuration"));
@@ -1611,6 +1610,9 @@ protected:
                "type=dynamicLibrary\n"
                "method=mainFile\n"
                "cmdline=no\n"
+               // In the order of the list, which is not that of the ids or names.
+               "[targets]\nq7Lm2Xc=Release\na4Tn8Rw=Debug\nzz8Rw=Linux & more\nB1=Empty\n"
+               "[targets/q7Lm2Xc]\n"
                "name=snake\n"
                "output=bin/<$target>\n"
                "subsystem=console\n"
@@ -1632,31 +1634,6 @@ protected:
                "makeBuild=all docs\n"
                "makeRun=run\n"
                "makeClean=distclean\n"
-               // In the order of the list, which is not that of the ids or names.
-               "[targets]\nq7Lm2Xc=Release\na4Tn8Rw=Debug\nzz8Rw=Linux & more\nB1=Empty\n"
-               "[targets/q7Lm2Xc]\n"
-               "name=snake2\n"
-               "output=out\n"
-               "subsystem=gui\n"
-               "includes=more\n"
-               "defines=NDEBUG\n"
-               "flags=-O 3\n"
-               "flagsOff=-mt -w all\n"
-               "libraries=zlib\n"
-               "libraryPaths=lib2\n"
-               "linkerFlags=--large\n"
-               "assemblerFlags=-W\n"
-               "cFlags=-O3\n"
-               "runDir=data2\n"
-               "before=gen\n"
-               "after=pack\n"
-               "publicIncludes=api2\n"
-               "publicDefines=FAST\n"
-               "makefile=release.mk\n"
-               "makeArguments=-j4\n"
-               "makeBuild=release\n"
-               "makeRun=play\n"
-               "makeClean=clean-release\n"
                "[targets/a4Tn8Rw]\nflags=-g -exx\n"
                "[targets/zz8Rw]\nlibraries=X11\n"
                "[dependencies]\nh3Vn5Qs=../engine/engine.fbp\n"
@@ -1679,21 +1656,20 @@ TEST_F(ProjectBuildFileTest, EveryKeySurvives) {
     EXPECT_EQ(build.type, BuildSettings::OutputType::DynamicLibrary);
     EXPECT_EQ(build.method, BuildSettings::Method::MainFile);
     EXPECT_FALSE(build.useCmdline);
-    EXPECT_EQ(build.defaults.makeArguments, (Strings { "FBC=<$fbc>", "NAME=My app" }));
-    EXPECT_EQ(build.defaults.output, "bin/<$target>");
-    EXPECT_EQ(build.defaults.includes, (Strings { "inc", "third party/inc" }));
-    EXPECT_EQ(build.defaults.defines, (Strings { "APP_VERSION=12", "TITLE=My app", "QUOTED=\"a b\"" }));
-    EXPECT_EQ(build.defaults.before, "scripts\\gen.cmd \"a b\"");
-    EXPECT_EQ(build.defaults.after, "echo %PATH% $HOME");
-    EXPECT_EQ(build.defaults.subsystem, TargetSettings::Subsystem::Console);
     ASSERT_EQ(build.targets.size(), 4U);
     const auto& release = build.targets[0];
     EXPECT_EQ(release.id, BuildTarget::Id { "q7Lm2Xc" });
     EXPECT_EQ(release.name, "Release");
-    EXPECT_EQ(release.settings.subsystem, TargetSettings::Subsystem::Gui);
-    EXPECT_EQ(release.settings.flags, "-O 3");
-    EXPECT_EQ(release.settings.flagsOff, "-mt -w all");
-    EXPECT_EQ(release.settings.publicDefines, Strings { "FAST" });
+    EXPECT_EQ(release.settings.makeArguments, (Strings { "FBC=<$fbc>", "NAME=My app" }));
+    EXPECT_EQ(release.settings.output, "bin/<$target>");
+    EXPECT_EQ(release.settings.flags, "-mt -w all");
+    EXPECT_EQ(release.settings.includes, (Strings { "inc", "third party/inc" }));
+    EXPECT_EQ(release.settings.defines, (Strings { "APP_VERSION=12", "TITLE=My app", "QUOTED=\"a b\"" }));
+    EXPECT_EQ(release.settings.before, "scripts\\gen.cmd \"a b\"");
+    EXPECT_EQ(release.settings.after, "echo %PATH% $HOME");
+    EXPECT_EQ(release.settings.subsystem, TargetSettings::Subsystem::Console);
+    EXPECT_EQ(release.settings.publicDefines, Strings { "USE_SNAKE" });
+    EXPECT_EQ(build.targets[1].settings, TargetSettings { .flags = "-g -exx" });
     EXPECT_EQ(build.targets[2].name, "Linux & more");
     EXPECT_EQ(build.targets[2].settings.libraries, Strings { "X11" });
     EXPECT_EQ(build.targets[3], (BuildTarget { .id = BuildTarget::Id { "B1" }, .name = "Empty" }));
@@ -1709,7 +1685,11 @@ TEST_F(ProjectBuildFileTest, DefaultsAreNotWritten) {
     ASSERT_TRUE(project.has_value());
     EXPECT_EQ((*project)->getBuildSettings(), BuildSettings {});
 
-    // The targets of a new project are written, as they are no default.
+    // The targets of a new project are written, as they are no default. So is the only one, once it changes.
+    BuildSettings changed;
+    changed.targets.front().settings.flags = "-g";
+    (*project)->setBuildSettings(changed);
+    EXPECT_EQ(load(read()).value()->getBuildSettings(), changed) << read();
     const auto settings = makeNewProjectSettings();
     (*project)->setBuildSettings(settings);
     const auto debug = settings.targets[0].id.string();
@@ -1727,14 +1707,14 @@ TEST_F(ProjectBuildFileTest, AnyTextSurvives) {
     const wxString umlauts = L"Gr\u00F6\u00DFe \u65E5\u672C";
     const std::vector<wxString> list { "\"first quoted\"", "", "a\"b", "C:\\dir\\", "with space\\", "tab\there", "\"", "\"\"", umlauts, "$HOME", "x=1" };
     BuildSettings settings;
-    settings.defaults.defines = list;
-    settings.defaults.includes = { "one two" };
-    settings.defaults.flags = " -leading \"q\" \\ ";
-    settings.defaults.name = umlauts;
-    settings.defaults.before = "\"C:\\my tools\\gen.exe\" \"%1\" \\\"x\\\"";
-    settings.defaults.after = "line 1\nline 2";
-    settings.targets = { { .id = BuildTarget::Id::generate(), .name = umlauts + " = $HOME; [x] #1", .settings = settings.defaults } };
-    settings.targets[0].settings.flagsOff = "\"-x y\" -z";
+    settings.targets = { { .id = BuildTarget::Id::generate(), .name = umlauts + " = $HOME; [x] #1", .settings = {
+                                                                                                        .name = umlauts,
+                                                                                                        .defines = list,
+                                                                                                        .includes = { "one two" },
+                                                                                                        .flags = " -leading \"q\" \\ ",
+                                                                                                        .before = "\"C:\\my tools\\gen.exe\" \"%1\" \\\"x\\\"",
+                                                                                                        .after = "line 1\nline 2",
+                                                                                                    } } };
     settings.dependencies = { { .id = BuildDependency::Id::generate(), .path = "../" + umlauts + "/a b.fbp" } };
     (*project)->setBuildSettings(settings);
 
@@ -1766,28 +1746,16 @@ TEST_F(ProjectBuildFileTest, InvalidValuesHaveTheirDefault) {
     // As for the options of a file: ignored, and gone with the next save.
     const auto project = load(
         demo() + "build=perhaps\n"
-                 "[build]\nmain=not-an-id\ntype=game\nmethod=magic\ncmdline=perhaps\nsubsystem=tty\nfuture=1\nname=snake\nflagsOff=-g\n"
-                 "[targets]\na4Tn8Rw=Debug\n[targets/a4Tn8Rw]\nsubsystem=tty\nmain=d4Rb9nW\n"
+                 "[build]\nmain=not-an-id\ntype=game\nmethod=magic\ncmdline=perhaps\nfuture=1\nname=snake\nflags=-g\n"
+                 "[targets]\na4Tn8Rw=Debug\n[targets/a4Tn8Rw]\nsubsystem=tty\nmain=d4Rb9nW\nname=snake\nflagsOff=-g\n"
     );
     ASSERT_TRUE(project.has_value());
     BuildSettings expected;
-    expected.defaults.name = "snake";
-    expected.targets = { { .id = BuildTarget::Id { "a4Tn8Rw" }, .name = "Debug" } };
+    expected.targets = { { .id = BuildTarget::Id { "a4Tn8Rw" }, .name = "Debug", .settings = { .name = "snake" } } };
     EXPECT_EQ((*project)->getBuildSettings(), expected);
     EXPECT_EQ((*project)->getChosenMainFile(), nullptr);
     EXPECT_EQ((*project)->getDocuments().size(), 4U);
-    EXPECT_EQ(linesOnlyIn(save(**project), demo()), (std::vector<wxString> { "[build]", "name=snake", "[targets]", "a4Tn8Rw=Debug" }));
-}
-
-TEST_F(ProjectBuildFileTest, SectionsForSystemsAndProfilesAreIgnored) {
-    // Development versions of FBIde wrote these.
-    const auto project = load(demo() + "[build]\noutput=bin\n[build/debug]\nflags=-g\n[build/release]\nflags=\n[build/windows]\nsubsystem=gui\n");
-    ASSERT_TRUE(project.has_value());
-    EXPECT_EQ((*project)->getDocuments().size(), 4U);
-    BuildSettings expected;
-    expected.defaults.output = "bin";
-    EXPECT_EQ((*project)->getBuildSettings(), expected);
-    EXPECT_EQ(linesOnlyIn(save(**project), demo()), (std::vector<wxString> { "[build]", "output=bin" }));
+    EXPECT_EQ(linesOnlyIn(save(**project), demo()), (std::vector<wxString> { "[targets]", "a4Tn8Rw=Debug", "[targets/a4Tn8Rw]", "name=snake" }));
 }
 
 TEST_F(ProjectBuildFileTest, TargetsKeepTheirOrder) {
@@ -1810,8 +1778,8 @@ TEST_F(ProjectBuildFileTest, TargetsKeepTheirOrder) {
 }
 
 TEST_F(ProjectBuildFileTest, TargetsWithTheSameName) {
-    // As when two branches add one. Default isn't in the list, so its name is taken as well.
-    const auto project = load(header() + "[targets]\nzz1=Debug\nAa2=DEBUG\nmm3=default\n[targets/zz1]\nflags=-g\n[targets/Aa2]\nflags=-O 1\n[targets/bb4]\nflags=-mt\n");
+    // As when two branches add one.
+    const auto project = load(header() + "[targets]\nzz1=Debug\nAa2=DEBUG\n[targets/zz1]\nflags=-g\n[targets/Aa2]\nflags=-O 1\n[targets/bb4]\nflags=-mt\n");
     ASSERT_TRUE(project.has_value());
     EXPECT_EQ(save(**project), header() + "[targets]\nzz1=Debug\n[targets/zz1]\nflags=-g\n");
 }
@@ -1819,8 +1787,6 @@ TEST_F(ProjectBuildFileTest, TargetsWithTheSameName) {
 TEST_F(ProjectBuildFileTest, InvalidTargetsAreReported) {
     expectError(header() + "[targets]\nnot-an-id=Debug\n", Kind::InvalidEntry, "[targets] not-an-id=Debug");
     expectError(header() + "[targets]\nzz1=\n", Kind::InvalidEntry, "[targets] zz1=");
-    // The key of Default in options.ini, and the name of its build folder.
-    expectError(header() + "[targets]\nDefault=Debug\n", Kind::InvalidEntry, "[targets] Default=Debug");
     // One would be gone with the next save.
     const wxLogNull quiet;
     expectError(header() + "[targets]\nzz1=Debug\nZZ1=Release\n", Kind::InvalidEntry, "[targets] zz1=Release");
@@ -1855,14 +1821,15 @@ TEST_F(ProjectBuildFileTest, ChangesAreSavedAndReportedOnce) {
     auto* src = (*project)->findByPath(rootDir() / "src");
     const auto* main = (*project)->findByPath(rootDir() / "src" / "main.bas");
     BuildSettings settings;
-    settings.defaults.name = "snake";
+    settings.targets.front().settings.name = "snake";
     for (int i = 0; i < 2; i++) {
         (*project)->setMainFile(main);
         (*project)->setBuildSettings(settings);
         (*project)->setExcluded(src, true);
     }
     EXPECT_EQ(changes, 3);
-    EXPECT_TRUE(read().Contains("[build]\nmain=d4Rb9nW\nname=snake\n")) << read();
+    EXPECT_TRUE(read().Contains("[build]\nmain=d4Rb9nW\n")) << read();
+    EXPECT_TRUE(read().Contains("name=snake\n")) << read();
     EXPECT_TRUE(read().Contains("[options/aZ3kP9q]\nbuild=no\n")) << read();
     EXPECT_TRUE((*project)->isExcluded(main)); // with the folder
 
@@ -1907,7 +1874,7 @@ TEST_F(ProjectBuildFileTest, OptionsAreStoredNextToTheSession) {
     const ProjectOptions chosen {
         .target = target,
         .parameters = "\"a b\" c:\\d $HOME %PATH%",
-        .configurations = { { {}, "cfg-1" }, { target, "cfg-2" }, { BuildTarget::Id::generate(), "default" } }
+        .configurations = { { target, "cfg-2" }, { BuildTarget::Id::generate(), "default" } }
     };
     (*project)->setOptions(chosen);
     EXPECT_TRUE(fs::exists(options));
@@ -1924,24 +1891,25 @@ TEST_F(ProjectBuildFileTest, FormatOfTheOptions) {
     const auto project = load(demo());
     ASSERT_TRUE(project.has_value());
     const BuildTarget::Id release { "q7Lm2Xc" };
-    (*project)->setOptions({ .target = release, .parameters = "--level 3", .configurations = { { {}, "cfg-1" }, { release, "cfg-2" } } });
+    (*project)->setOptions({ .target = release, .parameters = "--level 3", .configurations = { { release, "cfg-2" }, { BuildTarget::Id { "zz1" }, "cfg-1" } } });
     const auto path = rootDir() / ".fbide" / "options.ini";
     wxString text;
     ASSERT_TRUE(wxFFile(toWxString(path), "rb").ReadAll(&text));
     text.Replace("\r\n", "\n");
-    EXPECT_EQ(text, "target=q7Lm2Xc\nparameters=--level 3\n[configurations]\ndefault=cfg-1\nq7Lm2Xc=cfg-2\n");
+    EXPECT_EQ(text, "target=q7Lm2Xc\nparameters=--level 3\n[configurations]\nzz1=cfg-1\nq7Lm2Xc=cfg-2\n");
 
     // What is not valid has its default. That includes what development versions wrote.
-    std::ofstream(path, std::ios::binary) << "target=no id\nprofile=release\nconfiguration=cfg-3\n[configurations]\nno id=cfg-1\nzz1=\nDEFAULT=cfg-4\n";
-    EXPECT_EQ(load(demo()).value()->getOptions(), (ProjectOptions { .configurations = { { {}, "cfg-4" } } }));
+    std::ofstream(path, std::ios::binary) << "target=no id\nprofile=release\nconfiguration=cfg-3\n[configurations]\nno id=cfg-1\nzz1=\nq7Lm2Xc=cfg-4\n";
+    EXPECT_EQ(load(demo()).value()->getOptions(), (ProjectOptions { .configurations = { { release, "cfg-4" } } }));
 }
 
 TEST_F(ProjectBuildFileTest, SessionDirectlyInTheStateFolderWorks) {
     const auto project = load(demo());
     ASSERT_TRUE(project.has_value());
-    (*project)->setOptions({ .configurations = { { {}, "cfg-1" } } });
+    const auto target = (*project)->getTarget().id;
+    (*project)->setOptions({ .configurations = { { target, "cfg-1" } } });
     EXPECT_TRUE(fs::exists(rootDir() / ".fbide" / "options.ini"));
-    EXPECT_EQ(load(demo()).value()->getOptions().getConfiguration({}), "cfg-1");
+    EXPECT_EQ(load(demo()).value()->getOptions().getConfiguration(target), "cfg-1");
     // The options must not replace the session.
     expectError("format=1\nsession=.fbide/options.ini\n", Kind::InvalidEntry, "session=.fbide/options.ini");
 }
@@ -2030,7 +1998,7 @@ protected:
 
     void setIncludes(std::vector<wxString> folders) const {
         BuildSettings settings;
-        settings.defaults.includes = std::move(folders);
+        settings.targets.front().settings.includes = std::move(folders);
         m_project->setBuildSettings(settings);
     }
 
@@ -2137,8 +2105,7 @@ TEST_F(ProjectModulesTest, IncludeFoldersOfAllTargetsCount) {
     add("linux/b.bas");
     add("debug/c.bas");
     auto settings = makeNewProjectSettings();
-    settings.defaults.includes = { "all" };
-    settings.targets[0].settings.includes = { "debug" };
+    settings.targets[0].settings.includes = { "all", "debug" };
     settings.targets[1].settings.includes = { "linux" };
     m_project->setBuildSettings(settings);
     EXPECT_EQ(modules(), "main.bas");
@@ -2236,13 +2203,14 @@ TEST_F(ProjectModulesTest, TheChosenMainFileIsAlwaysCompiled) {
 
 TEST_F(ProjectModulesTest, TagsInIncludeFolders) {
     add("main.bas", "#include \"d.bas\"\n#include \"r.bas\"\n#include \"n.bas\"\n#include \"s.bas\"\n");
-    add("gen/Default/d.bas");
+    add("gen/Debug/d.bas");
     add("gen/Release/r.bas");
     add("gen/game/n.bas");
     add("gen/win64/s.bas");
     auto settings = makeNewProjectSettings();
-    settings.defaults.name = "game";
-    settings.defaults.includes = { "gen/<$target>", "gen/<$name>", "gen/<$system>" };
+    for (auto& target : settings.targets) {
+        target.settings = { .name = "game", .includes = { "gen/<$target>", "gen/<$name>", "gen/<$system>" } };
+    }
     m_project->setBuildSettings(settings);
     EXPECT_EQ(modules(), "gen/win64/s.bas main.bas"); // only the compiler knows the system
 }
@@ -2324,7 +2292,7 @@ TEST_F(ProjectModulesTest, Makefile) {
     EXPECT_FALSE(m_project->supports(main, Project::Action::ExcludeFromBuild) || m_project->supports(main, Project::Action::SetMainFile));
     EXPECT_FALSE(can(Capability::CompileFile) || can(Capability::Run));
     EXPECT_FALSE(m_project->hasRunRule());
-    settings.defaults.makeRun = "test"; // may run something else than a library
+    settings.targets.front().settings.makeRun = "test"; // may run something else than a library
     m_project->setBuildSettings(settings);
     EXPECT_TRUE(can(Capability::Run) && can(Capability::Compile));
     EXPECT_TRUE(m_project->hasRunRule());
@@ -2343,8 +2311,8 @@ protected:
     void setOutput(const BuildSettings::OutputType type, const wxString& name = {}, const wxString& folder = {}) const {
         BuildSettings settings;
         settings.type = type;
-        settings.defaults.name = name;
-        settings.defaults.output = folder;
+        settings.targets.front().settings.name = name;
+        settings.targets.front().settings.output = folder;
         m_project->setBuildSettings(settings);
     }
 
@@ -2374,8 +2342,8 @@ TEST_F(ProjectCompileTest, SourceSaysWhatIsMade) {
     add("more.bas");
     BuildSettings settings;
     settings.method = Method::OneCall;
-    settings.defaults.name = "app";
-    settings.defaults.output = "bin";
+    settings.targets.front().settings.name = "app";
+    settings.targets.front().settings.output = "bin";
     m_project->setBuildSettings(settings);
     EXPECT_EQ(arguments(), "-x bin/app main.bas more.bas util.bas");
     EXPECT_TRUE(m_project->setSourceOptions({ .type = BuildSettings::OutputType::DynamicLibrary, .output = "out/lib.so", .files = { "util.bas" } }));
@@ -2430,48 +2398,46 @@ TEST_F(ProjectCompileTest, OutputNameFollowsTheSystem) {
 TEST_F(ProjectCompileTest, SettingsOfTheTarget) {
     add("main.bas");
     auto settings = makeNewProjectSettings();
-    settings.defaults.name = "demo";
-    settings.defaults.output = "bin/<$target>/<$system>";
-    settings.defaults.subsystem = TargetSettings::Subsystem::Gui;
-    settings.defaults.defines = { "TITLE=My app" };
-    settings.defaults.flags = "-mt -exx";
+    auto& debug = settings.targets[0];
+    debug.settings = {
+        .name = "demo", .output = "bin/<$target>/<$system>", .subsystem = TargetSettings::Subsystem::Gui, .defines = { "TITLE=My app" }, .flags = "-mt -exx"
+    };
     auto& release = settings.targets[1];
-    release.settings.libraryPaths = { "my libs/<$system>" };
-    release.settings.flagsOff = "-exx";
-    release.settings.runDir = "data";
+    release.settings = { .libraryPaths = { "my libs/<$system>" }, .flags = "-O 2", .runDir = "data" };
     m_project->setBuildSettings(settings);
 
-    const auto title = R"( -d "TITLE=My app" )";
-    EXPECT_EQ(arguments(), wxString("-x bin/Default/linux-x86_64/demo") + title + "-mt -exx main.bas"); // no window type there
-    m_project->setOptions({ .target = settings.targets[0].id });
-    EXPECT_EQ(arguments(), wxString("-x bin/Debug/linux-x86_64/demo") + title + "-mt -g -exx main.bas");
+    const auto expected = R"(-x bin/Debug/linux-x86_64/demo -d "TITLE=My app" -mt -exx main.bas)"; // no window type there
+    EXPECT_EQ(arguments(), expected);                                                              // the first one
+    m_project->setOptions({ .target = debug.id });
+    EXPECT_EQ(arguments(), expected);
     EXPECT_EQ(m_project->getRunDirectory(m_system), m_project->getOutputPath(m_system).parent_path());
+    m_system = { .name = "win64", .family = FbcSystem::Family::Windows };
+    EXPECT_EQ(arguments(), R"(-x bin/Debug/win64/demo.exe -s gui -d "TITLE=My app" -mt -exx main.bas)");
 
     m_project->setOptions({ .target = release.id });
-    m_system = { .name = "win64", .family = FbcSystem::Family::Windows };
-    EXPECT_EQ(arguments(), wxString("-x bin/Release/win64/demo.exe -s gui") + title + R"(-p "my libs/win64" -mt -O 2 main.bas)");
+    EXPECT_EQ(arguments(), R"(-x "my demo.exe" -p "my libs/win64" -O 2 main.bas)");
     EXPECT_EQ(m_project->getRunDirectory(m_system), rootDir() / "data");
 }
 
 TEST_F(ProjectCompileTest, BuildFolderIsThatOfTheTarget) {
     const auto folder = [&] { return toUtf8(m_project->getBuildFolder().lexically_relative(rootDir())); };
+    const auto folderOf = [](const BuildTarget& target) { return ".fbide/build/" + target.id.string().utf8_string(); };
     auto settings = makeNewProjectSettings();
-    auto& debug = settings.targets[0];
+    auto& release = settings.targets[1];
     m_project->setBuildSettings(settings);
-    EXPECT_EQ(folder(), ".fbide/build/default");
-    m_project->setOptions({ .target = debug.id });
-    const auto expected = ".fbide/build/" + debug.id.string().utf8_string();
-    EXPECT_EQ(folder(), expected);
-    debug.name = "Development";
+    EXPECT_EQ(folder(), folderOf(settings.targets[0]));
+    m_project->setOptions({ .target = release.id });
+    EXPECT_EQ(folder(), folderOf(release));
+    release.name = "Production";
     m_project->setBuildSettings(settings);
-    m_project->setOptions({ .target = debug.id, .configurations = { { debug.id, "cfg-2" } } });
-    EXPECT_EQ(folder(), expected);
-    // The target is gone, for example with another branch: Default, until it is there again.
+    m_project->setOptions({ .target = release.id, .configurations = { { release.id, "cfg-2" } } });
+    EXPECT_EQ(folder(), folderOf(release));
+    // The target is gone, for example with another branch: the first one, until it is there again.
     m_project->setBuildSettings({});
-    EXPECT_EQ(m_project->getTarget(), nullptr);
-    EXPECT_EQ(folder(), ".fbide/build/default");
+    EXPECT_EQ(m_project->getTarget().name, "Default");
+    EXPECT_EQ(folder(), folderOf(m_project->getTarget()));
     m_project->setBuildSettings(settings);
-    EXPECT_EQ(folder(), expected);
+    EXPECT_EQ(folder(), folderOf(release));
 }
 
 TEST_F(ProjectCompileTest, MainFileGoesFirst) {

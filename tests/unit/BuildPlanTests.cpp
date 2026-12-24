@@ -55,9 +55,9 @@ protected:
         add("src/b.bas");
         m_includes["main.bas"] = { "inc/util.bi", "inc/deep.bi" };
         m_includes["src/a.bas"] = { "inc/deep.bi" };
-        m_settings.defaults.name = "app";
-        m_settings.defaults.output = "bin";
-        m_settings.defaults.libraryPaths = { "lib" };
+        m_settings.targets.front().settings.name = "app";
+        m_settings.targets.front().settings.output = "bin";
+        m_settings.targets.front().settings.libraryPaths = { "lib" };
         m_project->setBuildSettings(m_settings);
     }
 
@@ -244,11 +244,11 @@ TEST_F(BuildPlanTests, ObjectIsGoneOrAnother) {
 
 TEST_F(BuildPlanTests, OtherFlags) {
     build();
-    changeSettings([](auto& settings) { settings.defaults.flags = "-w all"; });
+    changeSettings([](auto& settings) { settings.targets.front().settings.flags = "-w all"; });
     const std::string all = "main.bas: command; src/a.bas: command; src/b.bas: command; link: compiled main.bas";
     EXPECT_EQ(build(), all);
     EXPECT_EQ(build(), "");
-    changeSettings([](auto& settings) { settings.defaults.flags = ""; });
+    changeSettings([](auto& settings) { settings.targets.front().settings.flags = ""; });
     EXPECT_EQ(build(), all); // the objects from before were overwritten
     setTemplate(R"("<$fbc>" -mt "<$file>")");
     EXPECT_EQ(build(), all);
@@ -257,9 +257,9 @@ TEST_F(BuildPlanTests, OtherFlags) {
 
 TEST_F(BuildPlanTests, FlagsChangedBackDuringAnInterruptedBuild) {
     build();
-    changeSettings([](auto& settings) { settings.defaults.flags = "-w all"; });
+    changeSettings([](auto& settings) { settings.targets.front().settings.flags = "-w all"; });
     EXPECT_EQ(build({}, [](const auto& step) { return step == "src/a.bas"; }), "main.bas: command");
-    changeSettings([](auto& settings) { settings.defaults.flags = ""; });
+    changeSettings([](auto& settings) { settings.targets.front().settings.flags = ""; });
     EXPECT_EQ(build(), "main.bas: command; src/a.bas: unknown; src/b.bas: unknown; link: compiled main.bas");
 }
 
@@ -578,14 +578,15 @@ TEST_F(BuildPlanTests, OutputIsGoneOrAnother) {
 
 TEST_F(BuildPlanTests, OtherOutput) {
     build();
-    changeSettings([](auto& settings) { settings.defaults.name = "other"; });
+    changeSettings([](auto& settings) { settings.targets.front().settings.name = "other"; });
     EXPECT_EQ(build(), "link: command"); // the objects don't depend on it
     EXPECT_EQ(build(), "");
 }
 
 TEST_F(BuildPlanTests, TargetsWithTheSameOutput) {
-    const BuildTarget release { .id = m_settings.makeTargetId(), .name = "Release", .settings = { .flags = "-O 2" } };
-    changeSettings([&](auto& settings) { settings.targets = { release }; });
+    BuildTarget release { .id = m_settings.makeTargetId(), .name = "Release", .settings = m_settings.targets.front().settings };
+    release.settings.flags = "-O 2";
+    changeSettings([&](auto& settings) { settings.targets.push_back(release); });
     const auto choose = [&](const BuildTarget::Id target) { m_project->setOptions({ .target = target }); };
     build();
     choose(release.id);
@@ -601,7 +602,7 @@ TEST_F(BuildPlanTests, TargetsWithTheSameOutput) {
 
 TEST_F(BuildPlanTests, CleanIsForTheChosenTarget) {
     const BuildTarget release { .id = m_settings.makeTargetId(), .name = "Release", .settings = { .output = "release" } };
-    changeSettings([&](auto& settings) { settings.targets = { release }; });
+    changeSettings([&](auto& settings) { settings.targets.push_back(release); });
     build();
     m_project->setOptions({ .target = release.id });
     build();
@@ -670,7 +671,7 @@ TEST_F(BuildPlanTests, LibraryWithATimeInTheFuture) {
 TEST_F(BuildPlanTests, OutputIsNoLibraryOfItself) {
     changeSettings([](auto& settings) {
         settings.type = BuildSettings::OutputType::DynamicLibrary;
-        settings.defaults.output = "lib";
+        settings.targets.front().settings.output = "lib";
     });
     const auto link = [this](const std::string& name) {
         if (name == "link") {
@@ -696,7 +697,7 @@ TEST_F(BuildPlanTests, LibraryFolderAndFileInTheTemplate) {
 
 TEST_F(BuildPlanTests, FilesInTheFlagsAreOnlyLinked) {
     write("engine/libengine.a", "1");
-    changeSettings([](auto& settings) { settings.defaults.flags = "engine/libengine.a -w all -g"; });
+    changeSettings([](auto& settings) { settings.targets.front().settings.flags = "engine/libengine.a -w all -g"; });
     BuildRecord record;
     const auto todo = plan(record);
     EXPECT_TRUE(todo.link->command.Contains("engine/libengine.a -w all -g"));
@@ -780,7 +781,7 @@ TEST_F(BuildPlanTests, CleanDeletesWhatABuildHasMade) {
 
 TEST_F(BuildPlanTests, CleanKeepsWhatIsNotOurs) {
     // The project comes from someone else, and its output is a file of the user.
-    changeSettings([](auto& settings) { settings.defaults.output = "../documents"; });
+    changeSettings([](auto& settings) { settings.targets.front().settings.output = "../documents"; });
     const auto output = m_project->getOutputPath(m_system);
     writeFile(output, "mine");
     EXPECT_EQ(clean().kept, output);
@@ -943,12 +944,12 @@ TEST_F(BuildPlanTests, ResourceScriptsAreForWindows) {
 }
 
 TEST_F(BuildPlanTests, OtherCommands) {
-    changeSettings([](auto& settings) { settings.defaults.before = "one"; settings.defaults.after = "one"; });
+    changeSettings([](auto& settings) { settings.targets.front().settings.before = "one"; settings.targets.front().settings.after = "one"; });
     build();
     EXPECT_EQ(build(), "");
-    changeSettings([](auto& settings) { settings.defaults.before = "two"; });
+    changeSettings([](auto& settings) { settings.targets.front().settings.before = "two"; });
     EXPECT_EQ(build(), "");
-    changeSettings([](auto& settings) { settings.defaults.after = "two"; });
+    changeSettings([](auto& settings) { settings.targets.front().settings.after = "two"; });
     EXPECT_EQ(build(), "link: command"); // the command hasn't seen the output yet
     EXPECT_EQ(build(), "");
 }
@@ -981,7 +982,7 @@ protected:
         write("main.bas", "#include \"inc/util.bi\"\nprint \"main\"; add_one(LEVEL)\n");
         write("src/a.bas", "#include \"../inc/util.bi\"\nfunction add_one(byval n as integer) as integer export\nreturn n + 1\nend function\nprint \"a\"\n");
         write("src/b.bas", "print \"b\"\n");
-        changeSettings([](auto& settings) { settings.defaults.output = "bin folder"; settings.defaults.name = "my app"; });
+        changeSettings([](auto& settings) { settings.targets.front().settings.output = "bin folder"; settings.targets.front().settings.name = "my app"; });
         fs::create_directories(at("bin folder"));
     }
 
@@ -1122,7 +1123,7 @@ TEST_F(BuildPlanFbcTests, Libraries) {
         return result + run("\"" + toWxString(at("bin folder/user.exe")) + "\"");
     };
     for (const auto type : { BuildSettings::OutputType::StaticLibrary, BuildSettings::OutputType::DynamicLibrary }) {
-        changeSettings([&](auto& settings) { settings.type = type; settings.defaults.name = "engine"; });
+        changeSettings([&](auto& settings) { settings.type = type; settings.targets.front().settings.name = "engine"; });
         EXPECT_EQ(buildInOneCall(), "");
         const auto expected = use();
         EXPECT_NE(expected.find(" 42|"), std::string::npos) << expected;

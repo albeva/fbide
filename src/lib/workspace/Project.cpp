@@ -735,6 +735,7 @@ void Project::destroySubtree(Node* node) {
 // --- Build settings --------------------------------------------------------
 
 void Project::setBuildSettings(BuildSettings settings) {
+    assert(!settings.targets.empty() && "a project has at least one target");
     settings.sortDependencies();
     if (settings != m_buildSettings) {
         m_buildSettings = std::move(settings);
@@ -904,14 +905,14 @@ auto Project::getOutputType() const -> BuildSettings::OutputType {
 auto Project::findLinks(const std::vector<const Node*>& files) const -> Links {
     // Where fbc looks after the folder of the including file: the folder it runs
     // in, and the include folders. These depend on the target, but the tree shows
-    // one answer for all: a file counts as included when it is for any of them, or
-    // for *Default*. The name of the system is only known to the compiler, so folders
-    // with `<$system>` are left as they are and not found.
+    // one answer for all: a file counts as included when it is for any of them. The
+    // name of the system is only known to the compiler, so folders with `<$system>`
+    // are left as they are and not found.
     std::vector<std::vector<fs::path>> searches;
     const auto used = getUsedIncludes("<$system>", true); // for the chosen target only
-    const auto addSearch = [&](const BuildTarget::Id target) {
+    for (const auto& target : m_buildSettings.targets) {
         std::vector<fs::path> folders { {}, m_root->path };
-        auto includes = resolveSettings(m_buildSettings, target, "<$system>", defaultOutputName()).includes;
+        auto includes = resolveSettings(target, "<$system>", defaultOutputName()).includes;
         std::erase_if(includes, isNetworkPath);
         std::ranges::copy(used, std::back_inserter(includes));
         for (const auto& folder : includes) {
@@ -920,10 +921,6 @@ auto Project::findLinks(const std::vector<const Node*>& files) const -> Links {
         if (std::ranges::find(searches, folders) == searches.end()) {
             searches.push_back(std::move(folders));
         }
-    };
-    addSearch({});
-    for (const auto& target : m_buildSettings.targets) {
-        addSearch(target.id);
     }
 
     Links links;
@@ -1016,7 +1013,7 @@ auto Project::defaultOutputName() const -> wxString {
 }
 
 auto Project::getOwnSettings(const wxString& system) const -> TargetSettings {
-    return resolveSettings(m_buildSettings, m_options.target, system, defaultOutputName());
+    return resolveSettings(getTarget(), system, defaultOutputName());
 }
 
 auto Project::getTargetSettings(const FbcSystem& system, const bool isLookup) const -> TargetSettings {
@@ -1032,10 +1029,14 @@ auto Project::getTargetSettings(const FbcSystem& system, const bool isLookup) co
         settings.flags = CompileCommand::joinTokens(flags);
     }
     std::ranges::move(getUsedIncludes(system.name, isLookup), std::back_inserter(settings.includes));
+    const auto nameOf = [](const wxString& define) { return define.BeforeFirst('='); };
     for (const auto* library : findLibraries(true)) {
-        std::ranges::move(
-            inheritedDefines(library->getOwnSettings(system.name).publicDefines, settings.defines), std::back_inserter(settings.defines)
-        );
+        auto defines = library->getOwnSettings(system.name).publicDefines;
+        // fbc takes the first with a name.
+        std::erase_if(defines, [&](const wxString& define) {
+            return std::ranges::any_of(settings.defines, [&](const wxString& other) { return nameOf(other).IsSameAs(nameOf(define), false); });
+        });
+        std::ranges::move(defines, std::back_inserter(settings.defines));
     }
     return settings;
 }
@@ -1128,13 +1129,11 @@ auto Project::getImportLibraryPath(const FbcSystem& system) const -> fs::path {
 }
 
 auto Project::hasRunRule() const -> bool {
-    const auto* target = getTarget();
-    return !(target != nullptr && !target->settings.makeRun.empty() ? target->settings : m_buildSettings.defaults).makeRun.empty();
+    return !getTarget().settings.makeRun.empty();
 }
 
 auto Project::getBuildFolder() const -> fs::path {
-    const auto* target = getTarget();
-    return getStateFolder() / "build" / toFsPath(target != nullptr ? target->id.string() : wxString(kDefaultTargetKey));
+    return getStateFolder() / "build" / toFsPath(getTarget().id.string());
 }
 
 auto Project::getRunDirectory(const FbcSystem& system) const -> fs::path {
@@ -1149,21 +1148,19 @@ auto Project::getResolvedSettings() const -> BuildSettings {
     // Other targets don't matter, and neither does a name that no tag uses. The system
     // follows from the configuration, so its tag can stay.
     auto settings = m_buildSettings;
-    settings.targets.clear();
-    settings.defaults = getOwnSettings("<$system>");
+    settings.targets = { BuildTarget { .id = {}, .name = {}, .settings = getOwnSettings("<$system>") } };
     return settings;
 }
 
 auto Project::getBuildInputs() const -> BuildInputs {
     const auto& config = getCompilerConfig(nullptr);
-    const auto* target = getTarget();
     std::vector<BuildSettings> used;
     if (m_dependencies != nullptr) {
         std::ranges::transform(m_dependencies->projects, std::back_inserter(used), [](const auto& project) { return project->getResolvedSettings(); });
     }
     return {
         .settings = getResolvedSettings(),
-        .target = target != nullptr ? target->id : BuildTarget::Id {},
+        .target = getTarget().id,
         .mainFile = m_mainFile != nullptr ? m_mainFile->id : Node::Id {},
         .compiler = config.path,
         .compileCommand = config.compileCommand,
@@ -1225,11 +1222,7 @@ void Project::setArtefact(const Document* /*doc*/, const fs::path& path) {
 }
 
 auto Project::getConfigurationSlug(const Document* /*doc*/) const -> std::optional<wxString> {
-    const auto* target = getTarget();
-    auto slug = m_options.getConfiguration(target != nullptr ? target->id : BuildTarget::Id {});
-    if (slug.empty()) {
-        slug = m_options.getConfiguration({});
-    }
+    auto slug = m_options.getConfiguration(getTarget().id);
     return slug.empty() ? std::nullopt : std::optional { std::move(slug) };
 }
 

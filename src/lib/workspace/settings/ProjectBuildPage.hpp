@@ -15,9 +15,8 @@ namespace fbide {
 class Project;
 struct ResolvedCompilerConfig;
 
-/// The targets of the project and their settings. The list on the left has *Default*
-/// and the targets. The tabs show what a build of the selected one uses: grey is what
-/// comes from *Default*, bold is what the target has for itself.
+/// The targets of the project and their settings: a list on the left, and tabs with all that the
+/// selected one uses.
 class ProjectBuildPage final : public Panel {
 public:
     NO_COPY_AND_MOVE(ProjectBuildPage)
@@ -49,23 +48,18 @@ private:
         Commands,
     };
 
-    /// A field for a text. When it is empty it has as a hint what is used instead: the
-    /// value of *Default*, or `unset` when that is empty too.
+    /// A field for a text. When it is empty it has as a hint what is used instead.
     struct TextField final {
         wxString TargetSettings::* value;
         bool isFolder = false;
         bool isFile = false;
         wxString unset {};
-        wxStaticText* label = nullptr;
         wxTextCtrl* control = nullptr;
     };
-    /// A field for a list, with an item in each line. The entries of *Default* are in a
-    /// line above it.
+    /// A field for a list, with an item in each line.
     struct ListField final {
         std::vector<wxString> TargetSettings::* value;
         bool isFolders = false;
-        wxStaticText* label = nullptr;
-        wxStaticText* inherited = nullptr;
         wxTextCtrl* control = nullptr;
     };
 
@@ -91,44 +85,39 @@ private:
     /// `proportion` is its share of the height that a larger dialog adds. Returns the sizer
     /// with all of it, to show or hide.
     auto listField(const wxString& key, ListField field, int proportion = 1) -> wxSizer*;
-    /// Like `Panel::alignLabels`, with room for bold text, so that no field moves when a label becomes that.
-    static void alignLabels(const std::vector<wxStaticText*>& labels);
     /// Let the user pick a folder. Returns it as the `.fbp` has it; empty when cancelled.
     [[nodiscard]] auto askFolder() -> wxString;
     /// The same for the makefile.
     [[nodiscard]] auto askMakefile() -> wxString;
     void updateTabs();
 
-    [[nodiscard]] auto isDefault() const -> bool { return m_selected == 0; }
-    /// The settings and id of the selected target, or of *Default*.
-    [[nodiscard]] auto selected() const -> TargetSettings&;
-    [[nodiscard]] auto selectedId() const -> BuildTarget::Id;
-
-    /// Make `label` bold when the target has its own value for what stands next to it.
-    void mark(wxStaticText* label, bool hasOwn) const;
+    /// The selected target.
+    [[nodiscard]] auto target() const -> BuildTarget&;
 
     /// Select the target at `index` of the list and show its values.
     void select(std::size_t index);
-    /// The user changed a field. Keeps nothing that is the same as in *Default*.
+    /// The user changed a field.
     void readText(const TextField& field) const;
     void readList(const ListField& field) const;
     /// Take over what was typed as other options.
     void readOtherFlags();
     void showFlags();
     void showList(const ListField& field) const;
-    void showInherited(const ListField& field) const;
     void showConfigurations();
     void showSubsystems();
 
     void addTarget();
+    /// Add a target with the settings of the selected one, under a name that the user is asked for.
     void copyTarget();
     void removeTarget();
     /// Move the target one place up (-1) or down (1).
     void moveTarget(int by);
     void renameTarget();
+    /// Let the user enter a name for a new target, starting with `name`. Empty when cancelled.
+    [[nodiscard]] auto askName(const wxString& title, const wxString& name) -> wxString;
     /// Add `target` to the end of the list and select it.
     void insertTarget(BuildTarget target);
-    /// Whether *Default* or a target other than the one with this `id` has the `name`.
+    /// Whether a target other than the one with this `id` has the `name`.
     [[nodiscard]] auto isNameTaken(const wxString& name, BuildTarget::Id id) const -> bool;
     /// Why the target with this `id` can't have the `name`; empty when it can.
     [[nodiscard]] auto findNameProblem(const wxString& name, BuildTarget::Id id) const -> wxString;
@@ -138,14 +127,13 @@ private:
     const Project& m_project;
     BuildSettings& m_settings;  ///< What the dialog edits.
     ProjectOptions& m_options;  ///< The same.
-    std::size_t m_selected = 0; ///< Entry of the list: 0 is *Default*, then come the targets.
+    std::size_t m_selected = 0; ///< Index of the target.
 
     Unowned<wxListBox> m_targets;
     Unowned<wxBitmapButton> m_removeButton;
     Unowned<wxBitmapButton> m_upButton;
     Unowned<wxBitmapButton> m_downButton;
     Unowned<wxTextCtrl> m_name;
-    Unowned<wxStaticText> m_note; ///< Only has a text for *Default*.
     Unowned<wxNotebook> m_tabs;
     struct TabPage final {
         wxWindow* window = nullptr;
@@ -153,15 +141,11 @@ private:
     };
     std::array<TabPage, 6> m_pages; ///< By the value of `Tab`.
 
-    Unowned<wxStaticText> m_configurationLabel;
     Unowned<wxChoice> m_configuration;      ///< Null for a project that the open one uses.
     std::vector<wxString> m_configurations; ///< The slugs of its entries; empty for the first one.
     std::array<wxCheckBox*, kKnownFlags.size()> m_flagBoxes {};
-    Unowned<wxStaticText> m_otherFlagsLabel;
     Unowned<wxTextCtrl> m_otherFlags;
-    Unowned<wxStaticText> m_subsystemLabel;
     Unowned<wxChoice> m_subsystem;
-    std::vector<std::optional<TargetSettings::Subsystem>> m_subsystems; ///< The values of its entries.
     Unowned<wxTextCtrl> m_outputName;
     std::vector<wxWindow*> m_outputPath; ///< The fields that say where the output goes.
     Unowned<wxStaticText> m_outputNote;

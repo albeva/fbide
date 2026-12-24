@@ -27,8 +27,7 @@ struct FbcSystem final {
     auto operator==(const FbcSystem&) const -> bool = default;
 };
 
-/// The settings that a target can have for itself, and that *Default* has for all of them.
-/// What is empty is not set. Paths are relative to the project root, with '/' as separator.
+/// The settings of a target. What is empty is not set. Paths are relative to the project root, with '/' as separator.
 struct TargetSettings final {
     enum class Subsystem : std::uint8_t {
         Console,
@@ -43,7 +42,6 @@ struct TargetSettings final {
     std::vector<wxString> libraries {};      ///< Names of libraries, as for `-l`.
     std::vector<wxString> libraryPaths {};   ///< Folders to search for libraries.
     wxString flags {};                       ///< Flags for fbc, as on the command line.
-    wxString flagsOff {};                    ///< Flags of *Default* that a target turns off. Always empty in *Default*.
     wxString linkerFlags {};                 ///< Options for the linker, as for `-Wl`.
     wxString assemblerFlags {};              ///< Options for the assembler, as for `-Wa`.
     wxString cFlags {};                      ///< Options for the C compiler, as for `-Wc`.
@@ -68,20 +66,16 @@ inline constexpr auto kDefaultCleanRule = "clean";
 /// call it `$(FBC)`.
 inline constexpr auto kCompilerForMake = "FBC=<$fbc>";
 
-/// A way to build the project, such as Debug or Release.
+/// A way to build the project, such as Debug or Release. Each has all of its settings for itself.
 struct BuildTarget final {
     using Id = IdentifierBase<BuildTarget, IdKind::Random>;
 
-    Id id;         ///< Stays when the target is renamed. Invalid stands for *Default*, which isn't a `BuildTarget`.
+    Id id;         ///< Stays when the target is renamed.
     wxString name; ///< Unique, ignoring case. Can be the name of a folder.
     TargetSettings settings {};
 
     auto operator==(const BuildTarget&) const -> bool = default;
 };
-
-/// What is called *Default*, where a target has its name or id.
-inline constexpr auto kDefaultTargetName = "Default";
-inline constexpr auto kDefaultTargetKey = "default";
 
 /// Another project that must be built first.
 struct BuildDependency final {
@@ -122,8 +116,8 @@ struct BuildSettings final {
     /// uses those of each module for that one.
     bool useCmdline = true;
 
-    TargetSettings defaults {};          ///< *Default*, which all targets inherit.
-    std::vector<BuildTarget> targets {}; ///< In the order in which the user sees them.
+    /// In the order in which the user sees them. Never empty: a project file without targets has this one.
+    std::vector<BuildTarget> targets { BuildTarget { .id = BuildTarget::Id { 1 }, .name = "Default" } };
 
     std::vector<BuildDependency> dependencies {}; ///< In the order of their paths, see `sortDependencies`.
 
@@ -132,8 +126,8 @@ struct BuildSettings final {
     /// Whether fbc gets all of the project at once, so `#cmdline` in the main file is about the whole.
     [[nodiscard]] auto isSingleCall() const -> bool { return method == Method::OneCall || method == Method::MainFile; }
 
-    /// The target with this `id`; null for *Default*, and when there is none.
-    [[nodiscard]] auto findTarget(BuildTarget::Id id) const -> const BuildTarget*;
+    /// The target with this `id`, or the first one when there is none.
+    [[nodiscard]] auto getTarget(BuildTarget::Id id) const -> const BuildTarget&;
     /// The id of the target that is called `name`, ignoring case. Invalid when there is none.
     [[nodiscard]] auto findTargetId(const wxString& name) const -> BuildTarget::Id;
 
@@ -148,19 +142,9 @@ struct BuildSettings final {
 /// The settings of a new project, with the targets Debug and Release.
 [[nodiscard]] auto makeNewProjectSettings() -> BuildSettings;
 
-/// What a target with its `own` settings uses. A text is the own one when that is set, and the
-/// own entries of a list come after those of `defaults`. For the flags see `combineFlags`.
-[[nodiscard]] auto combineSettings(const TargetSettings& defaults, const TargetSettings& own) -> TargetSettings;
-
-/// `defaults` without the ones that `own` defines too, as fbc takes the first with a name.
-[[nodiscard]] auto inheritedDefines(const std::vector<wxString>& defaults, const std::vector<wxString>& own) -> std::vector<wxString>;
-
-/// What a build of `target`, or of *Default* when there is no such target, uses for a
-/// `system`: the combined settings with the tags `<$target>`, `<$system>` and `<$name>` replaced.
-/// The result has always a name, which is `defaultName` when none is set.
-[[nodiscard]] auto resolveSettings(
-    const BuildSettings& settings, BuildTarget::Id target, const wxString& system, const wxString& defaultName
-) -> TargetSettings;
+/// What a build of `target` uses for a `system`: its settings with the tags `<$target>`, `<$system>`
+/// and `<$name>` replaced. The result has always a name, which is `defaultName` when none is set.
+[[nodiscard]] auto resolveSettings(const BuildTarget& target, const wxString& system, const wxString& defaultName) -> TargetSettings;
 
 /// The arguments that `settings`, from `resolveSettings`, mean for fbc. Without those
 /// for the output, which depend on more than these.

@@ -37,15 +37,10 @@ protected:
         fs::remove_all(m_root, ec);
     }
 
-    /// The commands for Default, or for a target with this name.
-    auto commands(const wxString& target = {}) -> BuildCommands {
-        if (!target.empty()) {
-            m_settings.targets = { { .id = m_settings.makeTargetId(), .name = target } };
-        }
+    /// The commands, for a target with this name.
+    auto commands(const wxString& target = "Fast") -> BuildCommands {
+        m_settings.targets.front().name = target;
         m_project->setBuildSettings(m_settings);
-        auto options = m_project->getOptions();
-        options.target = target.empty() ? BuildTarget::Id {} : m_settings.targets.front().id;
-        m_project->setOptions(options);
         return BuildCommands::forProject(*m_project, { .name = "win64", .family = FbcSystem::Family::Windows }, *m_config);
     }
 
@@ -59,18 +54,18 @@ protected:
 TEST_F(BuildCommandsTests, CommandsOfTheTarget) {
     EXPECT_TRUE(commands().empty());
 
-    m_settings.defaults.before = "make <$target> <$system>";
-    m_settings.defaults.after = "copy <$name>";
-    m_settings.defaults.name = "app";
-    EXPECT_EQ(commands("Fast").before, "make Fast win64");
-    EXPECT_EQ(commands("Fast").after, "copy app");
+    m_settings.targets.front().settings.before = "make <$target> <$system>";
+    m_settings.targets.front().settings.after = "copy <$name>";
+    m_settings.targets.front().settings.name = "app";
+    EXPECT_EQ(commands().before, "make Fast win64");
+    EXPECT_EQ(commands().after, "copy app");
 }
 
 TEST_F(BuildCommandsTests, Variables) {
-    m_settings.defaults.before = "x";
-    m_settings.defaults.name = "app";
-    m_settings.defaults.output = "bin/<$target>";
-    const auto all = commands("Fast");
+    m_settings.targets.front().settings.before = "x";
+    m_settings.targets.front().settings.name = "app";
+    m_settings.targets.front().settings.output = "bin/<$target>";
+    const auto all = commands();
     std::map<wxString, wxString> values(all.variables.begin(), all.variables.end());
     const auto native = [&](fs::path path) { return toWxString(path.make_preferred()); };
     EXPECT_EQ(values["FBIDE_PROJECT_DIR"], native(m_root));
@@ -94,23 +89,20 @@ TEST_F(BuildCommandsTests, Make) {
     EXPECT_EQ(arguments(Purpose::Build), Strings {});
     EXPECT_EQ(arguments(Purpose::Clean), Strings { "clean" });
 
-    auto& defaults = m_settings.defaults;
-    defaults.makefile = "build/app.mk";
-    defaults.makeArguments = { kCompilerForMake, "TARGET=<$target>" };
-    defaults.makeBuild = "all \"the docs\"";
-    defaults.makeRun = "run";
-    defaults.makeClean = "distclean";
-    commands("Fast");
-    m_settings.targets.front().settings.makeArguments = { "-j4" };
-    m_settings.targets.front().settings.makeRun = "play";
-    m_project->setBuildSettings(m_settings);
+    auto& settings = m_settings.targets.front().settings;
+    settings.makefile = "build/app.mk";
+    settings.makeArguments = { kCompilerForMake, "TARGET=<$target>" };
+    settings.makeBuild = "all \"the docs\"";
+    settings.makeRun = "run";
+    settings.makeClean = "distclean";
+    commands();
     const auto fbc = "FBC=" + wxString::FromUTF8(toUtf8(m_root / "fb/fbc.exe"));
-    EXPECT_EQ(arguments(Purpose::Build), (Strings { "-f", "build/app.mk", fbc, "TARGET=Fast", "-j4", "all", "the docs" }));
-    EXPECT_EQ(arguments(Purpose::Clean), (Strings { "-f", "build/app.mk", fbc, "TARGET=Fast", "-j4", "distclean" }));
+    EXPECT_EQ(arguments(Purpose::Build), (Strings { "-f", "build/app.mk", fbc, "TARGET=Fast", "all", "the docs" }));
+    EXPECT_EQ(arguments(Purpose::Clean), (Strings { "-f", "build/app.mk", fbc, "TARGET=Fast", "distclean" }));
     auto options = m_project->getOptions();
     options.parameters = "-level 2";
     m_project->setOptions(options);
-    EXPECT_EQ(arguments(Purpose::Run), (Strings { "-f", "build/app.mk", fbc, "TARGET=Fast", "-j4", "ARGS=-level 2", "play" }));
+    EXPECT_EQ(arguments(Purpose::Run), (Strings { "-f", "build/app.mk", fbc, "TARGET=Fast", "ARGS=-level 2", "run" }));
 
     // The value goes to a shell, which needs quotes for a path with a space.
     m_config->config()["compiler"]["path"] = "my fb/fbc.exe";

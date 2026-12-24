@@ -31,41 +31,16 @@ auto ticked(const FlagView& view) -> wxString {
     return result;
 }
 
-/// What a target has for itself: flags, and the ones of Default that it turns off.
-struct Own final {
-    wxString flags {};
-    wxString off {};
-
-    auto operator==(const Own&) const -> bool = default;
-};
-
-void PrintTo(const Own& own, std::ostream* out) {
-    *out << "{ \"" << own.flags.utf8_string() << "\", off \"" << own.off.utf8_string() << "\" }";
+/// `flags` after ticking or unticking one of them in the dialog.
+auto withTick(wxString flags, const wxString& flag, const bool on) -> wxString {
+    changeFlag(flags, indexOf(flag), on);
+    return flags;
 }
 
-/// `own` after a click on the checkbox of `flag`, with these flags of Default.
-auto clicked(const wxString& defaults, Own own, const wxString& flag) -> Own {
-    const auto index = indexOf(flag);
-    const bool isOn = splitFlags(combineFlags(defaults, own.flags, own.off)).ticked.at(index);
-    changeFlag(defaults, own.flags, own.off, index, !isOn);
-    EXPECT_NE(splitFlags(combineFlags(defaults, own.flags, own.off)).ticked.at(index), isOn) << flag;
-    return own;
-}
-
-/// `flags` of Default after ticking or unticking one of them in the dialog.
-auto withTick(const wxString& flags, const wxString& flag, const bool on) -> wxString {
-    Own own { .flags = flags };
-    changeFlag({}, own.flags, own.off, indexOf(flag), on);
-    EXPECT_EQ(own.off, "");
-    return own.flags;
-}
-
-/// `flags` of Default after typing `others` in the dialog.
-auto withOthers(const wxString& flags, const wxString& others) -> wxString {
-    Own own { .flags = flags };
-    changeOtherFlags({}, own.flags, own.off, others);
-    EXPECT_EQ(own.off, "");
-    return own.flags;
+/// `flags` after typing `others` in the dialog.
+auto withOthers(wxString flags, const wxString& others) -> wxString {
+    changeOtherFlags(flags, others);
+    return flags;
 }
 } // namespace
 
@@ -134,74 +109,6 @@ TEST(BuildFlagsTests, NoCheckboxHasARefusedFlag) {
         EXPECT_FALSE(findRefusedFlag(known.flag).has_value()) << known.flag;
         EXPECT_EQ(ticked(splitFlags(known.flag)), known.flag);
     }
-}
-
-// --- flags of a target --------------------------------------------------------
-
-TEST(BuildFlagsTests, TargetWithoutFlagsHasThoseOfDefault) {
-    EXPECT_EQ(combineFlags("-g  -vec 2 -exx", "", ""), "-g -vec 2 -exx");
-    EXPECT_EQ(combineFlags("", " -foo  -g", ""), " -foo  -g"); // as it is written
-    EXPECT_EQ(combineFlags("-g -mt", "-w all", ""), "-g -mt -w all");
-}
-
-TEST(BuildFlagsTests, TargetTurnsAFlagOff) {
-    EXPECT_EQ(combineFlags("-g -exx -mt", "", "-g"), "-exx -mt");
-    EXPECT_EQ(combineFlags("-g -g", "-O 2", "-g -exx"), "-O 2"); // one that isn't on doesn't matter
-    // Also one without a checkbox, which only the file can say.
-    EXPECT_EQ(combineFlags("-g -vec 2 -fancy", "", "-vec 2"), "-g -fancy");
-}
-
-TEST(BuildFlagsTests, OwnFlagReplacesTheOnesItExcludes) {
-    EXPECT_EQ(combineFlags("-g -exx", "-e", ""), "-g -e"); // for fbc -exx would win
-    EXPECT_EQ(combineFlags("-O 2 -g", "-O 3", ""), "-g -O 3");
-    EXPECT_EQ(combineFlags("-w all -w error", "-w none", ""), "-w error -w none");
-    EXPECT_EQ(combineFlags("-mt", "-mt", ""), "-mt");
-}
-
-TEST(BuildFlagsTests, OwnOtherOptionsReplaceThoseOfDefault) {
-    EXPECT_EQ(combineFlags("-vec 2 -g -fancy", "-vec 4", ""), "-g -vec 4");
-    EXPECT_EQ(combineFlags("-vec 2 -g -fancy", "-mt", ""), "-vec 2 -g -fancy -mt"); // -mt has a checkbox
-}
-
-TEST(BuildFlagsTests, ClickOnAFlagChangesItAndTheNextGoesBack) {
-    const wxString defaults = "-g -exx -vec 2";
-    const Own nothing {};
-    EXPECT_EQ(clicked(defaults, nothing, "-g"), (Own { .off = "-g" }));
-    EXPECT_EQ(clicked(defaults, nothing, "-mt"), (Own { .flags = "-mt" }));
-    EXPECT_EQ(clicked(defaults, nothing, "-e"), (Own { .flags = "-e" }));
-    EXPECT_EQ(clicked(defaults, nothing, "-exx"), (Own { .off = "-exx" }));
-    for (const auto& known : kKnownFlags) {
-        EXPECT_EQ(clicked(defaults, clicked(defaults, nothing, known.flag), known.flag), nothing) << known.flag;
-    }
-}
-
-TEST(BuildFlagsTests, OnlyWhatDiffersFromDefaultIsKept) {
-    const wxString defaults = "-g -exx";
-    // Back to the flag of Default by choosing it, instead of clicking the other one again.
-    EXPECT_EQ(clicked(defaults, { .flags = "-e" }, "-exx"), Own {});
-    // From off to another one of the group: that replaces it, so it needs not be turned off.
-    EXPECT_EQ(clicked(defaults, { .off = "-exx" }, "-ex"), (Own { .flags = "-ex" }));
-    EXPECT_EQ(clicked(defaults, { .flags = "-w all -w error" }, "-w pedantic"), (Own { .flags = "-w error -w pedantic" }));
-    // What the file has twice goes with the first click.
-    EXPECT_EQ(clicked(defaults, { .flags = "-g" }, "-g"), (Own { .off = "-g" }));
-}
-
-TEST(BuildFlagsTests, ClickLeavesTheOtherFlagsAsTheyAre) {
-    const Own own { .flags = "-vec  4 -O 2", .off = "-fancy  -g" };
-    EXPECT_EQ(clicked("-g -exx -fancy", own, "-mt"), (Own { .flags = "-vec 4 -O 2 -mt", .off = "-fancy  -g" }));
-    EXPECT_EQ(clicked("-g -exx -fancy", own, "-g"), (Own { .flags = "-vec  4 -O 2", .off = "-fancy" }));
-}
-
-TEST(BuildFlagsTests, OtherOptionsOfATarget) {
-    const auto typed = [](Own own, const wxString& text) {
-        changeOtherFlags("-g -vec 2 -exx", own.flags, own.off, text);
-        return own;
-    };
-    EXPECT_EQ(typed({ .flags = "-mt" }, "-vec 4"), (Own { .flags = "-mt -vec 4" }));
-    EXPECT_EQ(typed({ .flags = "-mt -vec 4" }, " -vec  2"), (Own { .flags = "-mt" })); // as in Default
-    EXPECT_EQ(typed({ .flags = "-mt -vec 4" }, ""), (Own { .flags = "-mt" }));
-    // One with a checkbox works like a click on that.
-    EXPECT_EQ(typed({ .off = "-g" }, "-g -e -vec 4"), (Own { .flags = "-e -vec 4" }));
 }
 
 // --- refused flags ----------------------------------------------------------

@@ -71,21 +71,11 @@ struct FlagView final {
 /// and other flags that were edited stand together where the first of them was.
 [[nodiscard]] auto joinFlags(const wxString& flags, const FlagView& view) -> wxString;
 
-/// The flags of a target, given those of *Default*, the `own` ones, and the ones of
-/// *Default* that are turned `off`. fbc can't undo most flags, so what an own one
-/// replaces is left out: the one that it excludes, and all without a checkbox when
-/// there is an own one without.
-[[nodiscard]] auto combineFlags(const wxString& defaults, const wxString& own, const wxString& off) -> wxString;
+/// Turn the flag at `index` of `kKnownFlags` on or off. Turning it on turns off the ones that it excludes.
+void changeFlag(wxString& flags, std::size_t index, bool on);
 
-/// Turn the flag at `index` of `kKnownFlags` on or off for a target with these `own`
-/// flags, and with these ones of *Default* turned `off`. Turning it on turns off the ones that it
-/// excludes. Keeps only what differs from `defaults`, so doing the opposite goes back to those.
-/// For *Default* itself, `defaults` is empty.
-void changeFlag(const wxString& defaults, wxString& own, wxString& off, std::size_t index, bool on);
-
-/// The same for the flags without a checkbox, which become `text`. A flag in it that has
-/// a checkbox is turned on instead.
-void changeOtherFlags(const wxString& defaults, wxString& own, wxString& off, const wxString& text);
+/// Replace the flags without a checkbox by `text`. A flag in it that has a checkbox is turned on instead.
+void changeOtherFlags(wxString& flags, const wxString& text);
 
 /// Whether the `option` of fbc has the next argument as its value, whatever that is.
 [[nodiscard]] auto takesValue(const wxString& option) -> bool;

@@ -19,7 +19,6 @@ projects that use the output of other projects.
 | **Main file** | The module where the program starts. |
 | **Compiler configuration** | An entry from FBIde's settings: which `fbc`, and its command template. Belongs to the machine. |
 | **Target** | A way to build the project, such as Debug or Release. The user adds and removes them. Belongs to the project. |
-| **Default** | The settings that all targets inherit. Can be built like a target. |
 | **System** | What the program is built *for*, as `fbc` reports it, such as `win64`. Not the one FBIde runs on. |
 
 ## What fbc does
@@ -65,7 +64,7 @@ Tested with fbc 1.10.1 on Windows, 64-bit unless noted. Linux, macOS and DOS are
 | Of two defines with the same name, the **first** one counts, without a message. | Pass only the one of the target. One in the compiler configuration's template can't be changed by a project. |
 | `-Wl`, `-Wa`, `-Wc`: commas become spaces, the rest is appended to the command of the tool as written. Given twice, both count. | One text with commas or spaces. An item with a space needs quotes of its own. A comma can't be passed on. |
 | The last one wins for `-O`, `-s`, `-gen`, `-lang`, `-arch`, `-target` and mostly `-w`; `-w pedantic` isn't undone by a level after it. Of `-e`, `-ex`, `-exx` the strictest wins, in any order. `-g` can't be undone. | See [Order](#build-settings). |
-| `-i` and `-p` folders are searched in the given order, `-i` folders before the compiler's own `inc`. | The folders of *Default* come first. |
+| `-i` and `-p` folders are searched in the given order, `-i` folders before the compiler's own `inc`. | Keep the order that the user gave them. |
 | `fbc -v -pp file.bas` prints the target (`target: win64, x86-64, 64bit`) and what `#print` in the file says, in 20 ms and without starting another tool. So it works for `-target linux` when there is no `gcc` for that. | One question to the compiler gives the target and its `__FB_*` macros. |
 | A name outside the system code page (`日本.bas`) is "not found". Only the names in the command matter, not the folder `fbc` runs in. | Pass paths relative to the project root. Say so, instead of showing the compiler's message. |
 
@@ -111,7 +110,7 @@ Details:
   `#cmdline "q.bas"`, which adds a module.
 - An `#include` is searched like `fbc` does: the folder of the including file, the
   project root (where `fbc` runs), then the include folders. A file counts as included when
-  it is for *Default* or any target, so the answer doesn't depend on the chosen one.
+  it is for any target, so the answer doesn't depend on the chosen one.
 - Include folders with `<$system>` are not searched, as only the compiler knows the system.
   Neither are the `-i` folders in the template of the compiler configuration.
 - What an excluded file includes doesn't count, unless a file that is built includes the
@@ -143,44 +142,30 @@ In a static library they are of no use: the program that links it doesn't get th
 | Include folders | `includes` | `-i` | yes |
 | Libraries | `libraries` | `-l` | yes |
 | Library folders | `libraryPaths` | `-p` | yes |
-| Compiler flags; those of *Default* that a target turns off | `flags`; `flagsOff` | as written | yes |
+| Compiler flags | `flags` | as written | yes |
 | Options for linker, assembler, C compiler | `linkerFlags`, `assemblerFlags`, `cFlags` | `-Wl`, `-Wa`, `-Wc` | yes |
 | Commands before and after the build | `before`, `after` | – | yes |
 | Folder to run in; default is the folder of the program, as today | `runDir` | – | yes |
 | Public include folders and defines, for libraries | `publicIncludes`, `publicDefines` | – | yes |
 | For make: the makefile, arguments, and the rules to build, run and clean with | `makefile`, `makeArguments`, `makeBuild`, `makeRun`, `makeClean` | – | yes |
 
-**Targets.** The project has *Default* and any number of targets, which the user adds, copies,
+**Targets.** The project has any number of targets, at least one, which the user adds, copies,
 renames, removes and sorts. A new project has Debug (`-g -exx`) and Release (`-O 2`), and
-Debug is chosen. Without any target the project is built with *Default*. All targets make the
-same type of output.
+Debug is chosen. All targets make the same type of output.
 
+- Each target has all of its settings itself. What its page shows is what is built, and an empty field
+  means what `fbc` does without it. A copy is the way to get one with nearly the same.
 - A target has a name that is unique, ignoring case, and can be a folder name, as `<$target>`
   stands for it. Its id stays when it is renamed.
 - There are no settings per system. A project that needs other libraries on Linux has a target
   for that. Often it needs none, as `#ifdef __FB_LINUX__` with `#inclib` in the source does it.
 
-**Inheritance** has one level: a target inherits from *Default*. One rule per kind of setting:
-
-| Kind | In a target |
-|---|---|
-| Flag with a checkbox | On or off as in *Default*, unless the target says otherwise |
-| Text, also linker options and *Other options* | That of *Default* when empty, else its own instead |
-| List: defines, folders, libraries, arguments of make | Its own entries come after those of *Default*. A define replaces the one with the same name, ignoring case |
-| Window type | That of *Default* when not set |
-
-- FBIde makes the command line from the result. So a target can turn off `-g` or choose `-e` where
-  *Default* has `-exx`, although `fbc` can't undo these. Of flags that exclude each other, a target's
-  own one replaces that of *Default*.
-- Choosing the same as *Default* means inheriting it again, so a target has only what differed
-  from it. When *Default* gets the same value later, the target keeps its own, and the dialog
-  still shows it as changed.
-- A define or a flag in the template of the compiler configuration can't be taken back by a project.
+Of flags that exclude each other the dialog keeps one. A define or a flag in the template of the
+compiler configuration can't be taken back by a project.
 
 **Order** of the arguments: those of the compiler configuration's template that stand
 before `<$file>`, output, window type, defines, include folders, libraries, library folders,
-options for the tools, flags, files, and what the template has after `<$file>`. Within each group
-those of *Default* come first.
+options for the tools, flags, files, and what the template has after `<$file>`.
 
 **System.** The compiler tells which one it builds for. It is asked with the `-target` and `-arch`
 of the compiler configuration's template, so that cross-compiling works. It decides the name of
@@ -202,8 +187,8 @@ the output and whether the window type is used.
 **Paths** are relative to the project root, use `/`, and `fbc` runs in the project
 root.
 
-**Tags** are replaced in all texts and lists: `<$target>` with the name of the target, or
-`Default`, `<$system>` with the name of the system, such as `win64`, and `<$name>` with the name
+**Tags** are replaced in all texts and lists: `<$target>` with the name of the target,
+`<$system>` with the name of the system, such as `win64`, and `<$name>` with the name
 of the output without folder and extension. In the setting for the name itself, `<$name>` is
 the name of the `.fbp`, which is also the default.
 
@@ -211,7 +196,7 @@ the name of the `.fbp`, which is also the default.
 `-o`, `-x`, `-m`, `-a`, `-b`, `-lib`, `-dll`, `-dylib`, `-r`, `-rr`, `-pp`, `-print`,
 `-prefix`, `-target`, `@file`, a `.bas` file, which fbc would take as the main file, and an
 option without its value, which would take the next flag as that.
-`-target` belongs in the compiler configuration. A build stops when *Default* or any target has
+`-target` belongs in the compiler configuration. A build stops when any target has
 one of them, also a target that isn't used, and the message names the flag and the reason. The
 value of an option isn't checked.
 
@@ -226,8 +211,8 @@ Standalone files share one text, which is gone when FBIde ends.
 
 ### Compiler configuration
 
-Each target has one, chosen in Project Settings. Without a choice it is that of *Default*, and
-for *Default* the active one of FBIde. The choices are stored per user, never in the `.fbp`,
+Each target has one, chosen in Project Settings. Without a choice it is the active one of
+FBIde. The choices are stored per user, never in the `.fbp`,
 because names like `cfg-2` mean something else on another machine.
 
 Its command template is used as it is: `<$file>` is replaced by the arguments that
@@ -236,7 +221,7 @@ FBIde makes, so flags and wrappers in the template keep working.
 A configuration that was deleted, or that this computer doesn't have, is replaced by the active one, as
 for a standalone file.
 
-**One dropdown in the toolbar** picks what the next build uses. It shows *Default* and the targets
+**One dropdown in the toolbar** picks what the next build uses. It shows the targets
 while a project is open, and else the compiler configurations for the active file. The same with the setting
 that puts the configurations into the status bar: field and menu have the targets for a project.
 Before it is the one with the [project to build](#project-to-build), when there are several.
@@ -538,7 +523,7 @@ also outside the project root.
   each are compiled in parallel already, so building projects side by side would save little. A project that is
   reached in several ways is built once.
 - All use the compiler configuration of the project being built, and the target with the same
-  name, ignoring case, or *Default* when there is none.
+  name, ignoring case, or their first one when there is none.
 - A `.fbp` that is missing or damaged, or a loop, stops the build with a message that names the projects.
 - Everything that can keep one of them from being built comes before the first one is: refused flags, unsaved
   files, the main file, the locks, commands that Windows can't run. Only what depends on the
@@ -643,7 +628,7 @@ Compile File, Clean, Run or a standalone file.
   |---|---|
   | `FBIDE_PROJECT_DIR` | Project root |
   | `FBIDE_OUTPUT` | The program or library |
-  | `FBIDE_TARGET` | Name of the target, or `Default` |
+  | `FBIDE_TARGET` | Name of the target |
   | `FBIDE_SYSTEM` | As for `<$system>` |
   | `FBIDE_FBC` | The compiler |
 
@@ -724,10 +709,10 @@ General
 
 Build
   +-----------+ Name: [ Debug      ]
-  | Default   | [ Compiler ][ Folders ][ Linker ][ Output ][ Commands ]
-  | Debug     | +---------------------------------------------------+
-  | Release   | | Compiler configuration: [ FreeBASIC 64-bit      v]|
-  | Win32 GUI | | +-----------------------------------------------+ |
+  | Debug     | [ Compiler ][ Folders ][ Linker ][ Output ][ Commands ]
+  | Release   | +---------------------------------------------------+
+  | Win32 GUI | | Compiler configuration: [ FreeBASIC 64-bit      v]|
+  |           | | +-----------------------------------------------+ |
   |           | | | Debugging                                     | |
   |           | | | [x] Add debug information ... [-g]            | |
   |           | | | [ ] Check errors at run time [-e]             | |
@@ -735,7 +720,7 @@ Build
   |           | | +-----------------------------------------------+ |
   |           | | Other options: [                                ] |
   |           | | Defines, one per line, such as ...:               |
-  +-----------+ |   From Default: APP_VERSION=12                    |
+  +-----------+ | [ APP_VERSION=12                                ] |
   [+][=][x]     | [                                               ] |
   [^][v]        +---------------------------------------------------+
 ```
@@ -750,37 +735,28 @@ Dependencies
   | ../net/net.fbp       | The project file could not be ..|                 |   red
   +----------------------+---------------------------------+-----------------+
   [+][x]
-  They are built first, with the target of the same name, or Default ...
+  They are built first, with the target of the same name, or their first ...
 ```
 
 **General** has what applies to the project as a whole. *This computer* is stored in
 `options.ini`, the rest in the `.fbp`.
 
-**Build** has what can differ. The list on the left has *Default* and the targets, with buttons
+**Build** has what can differ. The list on the left has the targets, with buttons
 for add, copy, remove, up and down below it, like the list of configurations on FBIde's Compiler
-page. The page opens with the chosen target. A target is renamed in the field *Name*. *Default* can't
-be renamed, moved or removed.
+page. The page opens with the chosen target. A target is renamed in the field *Name*. The last one can't
+be removed.
 
-- A copy has the settings and the compiler configuration of the original, and an id of its own. A copy
-  of *Default* has nothing of its own, so it is the same as *Default*.
-- Removing asks first. When the chosen target is removed, *Default* is chosen.
+- *Copy* asks for a name, with *Debug (copy)* as the offer. The copy has the settings and the compiler
+  configuration of the original, and an id of its own. *Add* asks for a name too, and makes one without settings.
+- Removing asks first. When the chosen target is removed, the first one is chosen.
 - Nothing of this is stored before OK.
 
-The tabs show what a build of the selected target uses, and where each value comes from:
+The tabs show what a build of the selected target uses.
 
-- **Checkbox:** ticked or not as in the build. Grey text: as in *Default*. Bold: changed here. A
-  click on it changes it for this target, and a second click goes back to *Default*. A flag that
-  the target's own one replaces is bold too, as it isn't what *Default* has.
-- **Text:** empty, with the value of *Default* as a grey hint, or its own value. The label is bold then.
-- **List:** a grey line above the field names the entries of *Default*, without defines that the target
-  replaces. It is hidden when there are none. The field has the target's own entries. The label is bold
-  when there are any. Entries stay as typed, also one that *Default* has as well.
-- **Dropdown:** the first entry is the value of *Default*, with the same text as on that page. It isn't in
-  the list again. The label is bold when the target has its own value.
+- **Text:** a grey hint in an empty field says what is used without it, such as the folder of the program.
+- **Dropdown:** the first entry is what is used without a choice.
 - **Compiler configuration:** one that was deleted in FBIde's settings, or that this computer
   doesn't have, is shown as *Not found, so the active one is used (...)*. It stays until another is chosen.
-
-On the page of *Default* nothing is grey or bold.
 
 | Tab | Content |
 |---|---|
@@ -812,7 +788,7 @@ refuses the project itself, one that is in the list, one that leads to a loop, o
 one on another computer without a drive letter, and says why. One that uses a project with such a problem can be added, and is shown in red with the reason.
 The path is stored relative to the project root with `/`, and absolute only on another drive.
 
-**OK** checks *Default* and all targets. For a refused flag, an output name that can't be a file
+**OK** checks all targets. For a refused flag, an output name that can't be a file
 name, or a target name that is empty, used twice or no folder name, it goes to the target and
 field, says why, and the dialog stays open.
 
@@ -824,21 +800,25 @@ field, says why, and the dialog stays open.
 [build]
 main=d4Rb9nW
 type=executable
-name=snake
-output=bin/<$target>
-includes=inc "third party/inc"
-defines=APP_VERSION=12 "TITLE=My app"
-flags=-mt -w all
 [targets]
 a4Tn8Rw=Debug
 q7Lm2Xc=Release
 v9Hs3Kd=Linux Release
 [targets/a4Tn8Rw]
+output=bin/<$target>
+includes=inc "third party/inc"
+defines=APP_VERSION=12 "TITLE=My app"
 flags=-g -exx
 [targets/q7Lm2Xc]
+output=bin/<$target>
+includes=inc "third party/inc"
+defines=APP_VERSION=12 "TITLE=My app"
 flags=-O 3
 after=scripts\\pack.cmd
 [targets/v9Hs3Kd]
+output=bin/<$target>
+includes=inc "third party/inc"
+defines=APP_VERSION=12 "TITLE=My app"
 flags=-O 3
 libraries=X11
 after=sh scripts/pack.sh
@@ -868,7 +848,7 @@ build=no
     ├── session.ini               # tabs, carets, tree
     ├── options.ini               # project to build, chosen target, compiler configurations, run parameters
     └── build/
-        └── a4Tn8Rw/              # id of the target, or `default`
+        └── a4Tn8Rw/              # id of the target
             ├── record.txt
             ├── started           # its time is the start of the last build
             └── obj/main-d4Rb9nW.o
@@ -914,8 +894,8 @@ later phase, except that the file format reads and writes all keys from the star
 
 | Unit | Does | wx UI |
 |---|---|---|
-| `BuildFlags` | Table of the flags with a checkbox; functions that read, combine and change flags, and find refused ones | no |
-| `BuildSettings` | Struct with the values of `[build]`, `[targets]` and `[dependencies]`; functions that combine a target with *Default* and make the arguments for `fbc`. `Project` has the main file, as it follows changes in the tree | no |
+| `BuildFlags` | Table of the flags with a checkbox; functions that read and change flags, and find refused ones | no |
+| `BuildSettings` | Struct with the values of `[build]`, `[targets]` and `[dependencies]`; functions that replace the tags in a target and make the arguments for `fbc`. `Project` has the main file, as it follows changes in the tree | no |
 | `ProjectOptions` | Struct with the values of `options.ini`; load and save | no |
 | `FbcOutput` | Functions that turn compiler output into messages and included files | no |
 | `BuildRecord` | Struct with what was built from what; reads and writes `record.txt` | no |
@@ -1017,8 +997,11 @@ Accepted by the maintainer on 2026-12-23.
    toolbar. The price is that a project may build differently on another machine.
 4. **`__FB_OUT_OBJ__` is acceptable** in projects with several modules, with a single call of `fbc`
    as the way out.
-5. **Targets instead of fixed platforms and profiles.** With *Default*, the system and the
+5. **Targets instead of fixed platforms and profiles.** With the project, the system and the
    target there would be three places a value can come from, which is hard to show. The price
    is more targets in a project that needs other settings on each system.
 6. **No question before the commands of a project run**, decided on 2026-12-24. There was one that showed the
    commands and remembered the answer. Who opens a project knows what they are doing.
+7. **Targets are independent**, decided on 2026-12-24. They inherited from *Default* first. It was hard to
+   see where a value comes from and what a build uses. The price is that a change for all targets has to be
+   made in each.

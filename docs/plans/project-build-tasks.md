@@ -162,16 +162,15 @@ large build leaves a state from which the next build is correct.
 
 Replaces the fixed platforms and profiles of 2A and 2B, before anything else builds on them.
 
-- `BuildSettings` has *Default* and a list of targets. Inheritance, tags, storage in `.fbp` and
+- `BuildSettings` has a list of targets, each with all of its settings. Tags, storage in `.fbp` and
   `options.ini`, build folder and compiler configuration per target as in the design. No reading of
   the old sections, as no released version has written them.
-- Page *Build*: list with its buttons, and what is inherited or changed.
+- Page *Build*: list with its buttons, and the settings of the selected target.
 - One dropdown in the toolbar, and the same in the status bar.
 - A new project gets Debug and Release.
 
-*Accepted when* targets can be added, copied, renamed, removed and sorted; every kind of setting shows
-where it comes from and goes back to *Default*; a target can turn off `-g`; and nothing is left in the
-code of platforms as layers or of profiles.
+*Accepted when* targets can be added, copied, renamed, removed and sorted; each shows exactly what it is
+built with; and nothing is left in the code of platforms as layers or of profiles.
 
 ## Phase 4: commands and resources
 
@@ -209,8 +208,8 @@ All in `src/lib/workspace/`.
 | What | Where |
 |---|---|
 | Values of `[build]`, `[targets]` and `[dependencies]` | `BuildSettings.hpp` |
-| *Default* and the targets, in the order of the list | `BuildSettings::defaults`, `targets`; `findTarget(id)` |
-| The chosen target | `Project::getTarget`; null for *Default* |
+| The targets, in the order of the list; never empty | `BuildSettings::targets`; `getTarget(id)` is the first one when there is none with that id |
+| The chosen target | `Project::getTarget` |
 | Read and change settings | `Project::getBuildSettings`, `setBuildSettings` (assigns a whole copy) |
 | Main file to build with | `Project::getMainFile(modules)`; null means ask the user, or a static library |
 | Main file the user chose, for the dialog | `Project::getChosenMainFile`, `setMainFile` |
@@ -311,11 +310,11 @@ For all packages:
 `-dll` also makes the import library `lib<name>.dll.a` next to the `.dll`. It is
 `LinkStep::importLibrary`.
 
-### From 2A: combined settings and IntelliSense
+### From 2A: settings of the target and IntelliSense
 
 | What | Where |
 |---|---|
-| Combine a target with *Default* | `combineSettings` (`BuildSettings.hpp`). The only place that does it: `resolveSettings` calls it and replaces the tags, the dialog calls the parts `combineFlags` and `inheritedDefines` |
+| Replace the tags in the settings of a target | `resolveSettings` (`BuildSettings.hpp`) |
 | The settings of the project for its chosen target, with what it gets from the libraries it uses | `Project::getTargetSettings(system)` |
 | Arguments for `fbc` from that | `makeArguments`. Without `-lib`, `-dll` and `-x`, which `CompileJob::forProject` adds |
 | Refused flags | `findRefusedFlag`; `describeRefusedFlag` gives the text to show (`BuildFlags.hpp`) |
@@ -422,17 +421,15 @@ For all packages:
 
 ### From 3C: targets
 
-- The id of *Default* is an invalid `BuildTarget::Id`. In `options.ini` and as a build folder it is
-  `kDefaultTargetKey`.
-- An id in `options.ini` that the project doesn't have means *Default*, and stays there: the target may
+- A project file without targets has one with the id `1`, so that its build folder and its compiler
+  configuration stay the same whenever it is loaded.
+- An id in `options.ini` that the project doesn't have means the first target, and stays there: the target may
   come back with another branch. The same for a compiler configuration that this computer doesn't have.
 - `getTargetSettings`, `getOutputPath`, `getRunDirectory`, `getBuildFolder` and `getCompilerConfig` all
   use the chosen target of the project itself.
 - The build folder of a removed target stays on disk.
 - Two targets with the same output overwrite each other's program. The record of each notices that and
   links again.
-- `flagsOff` only has flags of *Default* that a target turns off. A flag that is there but has no
-  checkbox, as the file was edited by hand, works and is kept.
 
 ### From 4: commands and resources
 

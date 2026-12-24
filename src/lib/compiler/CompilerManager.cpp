@@ -1109,10 +1109,8 @@ auto CompilerManager::checkFlags(const Project& project) const -> bool {
     if (settings.method == BuildSettings::Method::Makefile) {
         return true; // not used
     }
-    std::vector flags { settings.defaults.flags };
-    std::ranges::transform(settings.targets, std::back_inserter(flags), [](const BuildTarget& target) { return target.settings.flags; });
-    for (const auto& text : flags) {
-        if (const auto problem = describeRefusedFlag(text, m_ctx.getConfigManager().locale()); !problem.empty()) {
+    for (const auto& target : settings.targets) {
+        if (const auto problem = describeRefusedFlag(target.settings.flags, m_ctx.getConfigManager().locale()); !problem.empty()) {
             showBuildProblem(project, problem);
             return false;
         }
@@ -1421,10 +1419,9 @@ auto CompilerManager::getChoices() const -> std::vector<Choice> {
     std::vector<Choice> choices;
     if (!project->isEphemeral()) {
         const auto& whole = static_cast<const Project&>(*project);
-        const auto* chosen = whole.getTarget();
-        choices.push_back({ .label = m_ctx.tr("project.settings.targets.default"), .value = BuildTarget::Id {}, .selected = chosen == nullptr });
+        const auto& chosen = whole.getTarget();
         for (const auto& target : whole.getBuildSettings().targets) {
-            choices.push_back({ .label = target.name, .value = target.id, .selected = &target == chosen });
+            choices.push_back({ .label = target.name, .value = target.id, .selected = &target == &chosen });
         }
         return choices;
     }

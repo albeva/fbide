@@ -51,9 +51,8 @@ auto ProjectOptions::load(const fs::path& path) -> ProjectOptions {
     wxString key;
     long cookie = 0;
     for (bool more = cfg.GetFirstEntry(key, cookie); more; more = cfg.GetNextEntry(key, cookie)) {
-        const bool isDefault = key.IsSameAs(kDefaultTargetKey, false);
-        if (const auto id = isDefault ? BuildTarget::Id {} : BuildTarget::Id::parse(key); isDefault || id) {
-            options.setConfiguration(isDefault ? BuildTarget::Id {} : *id, cfg.Read(key, wxEmptyString));
+        if (const auto id = BuildTarget::Id::parse(key)) {
+            options.setConfiguration(*id, cfg.Read(key, wxEmptyString));
         }
     }
     return options;
@@ -71,7 +70,7 @@ auto ProjectOptions::save(const fs::path& path) const -> bool {
         cfg.Write("/parameters", parameters);
     }
     for (const auto& [id, slug] : configurations) {
-        cfg.Write(kConfigurations + (id ? id.string() : wxString(kDefaultTargetKey)), slug);
+        cfg.Write(kConfigurations + id.string(), slug);
     }
     wxString text;
     wxStringOutputStream buffer(&text, wxConvUTF8);

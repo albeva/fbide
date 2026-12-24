@@ -372,8 +372,8 @@ public:
     /// The name of the output when the settings have none.
     [[nodiscard]] auto defaultOutputName() const -> wxString;
 
-    /// The target that the user chose to build; null for *Default*.
-    [[nodiscard]] auto getTarget() const -> const BuildTarget* { return m_buildSettings.findTarget(m_options.target); }
+    /// The target that the user chose to build, or the first one.
+    [[nodiscard]] auto getTarget() const -> const BuildTarget& { return m_buildSettings.getTarget(m_options.target); }
 
     /// What a build of the chosen target uses for `system`, see `resolveSettings`. The
     /// output is named like the `.fbp` when it has no name. After its own include folders and
@@ -417,7 +417,7 @@ public:
 
     /// Everything but the files that decides what a build makes.
     struct BuildInputs final {
-        BuildSettings settings {}; ///< With what the chosen target uses as *Default*, and without targets.
+        BuildSettings settings {}; ///< With the chosen target only, as `getResolvedSettings` returns it.
         BuildTarget::Id target {};
         Node::Id mainFile {}; ///< The one that the user chose, if any.
         std::filesystem::path compiler {};
@@ -489,7 +489,7 @@ public:
     [[nodiscard]] auto getArtefact(const Document* doc) const -> std::filesystem::path override;
     void setArtefact(const Document* doc, const std::filesystem::path& path) override;
 
-    /// The one of the chosen target, or that of *Default* when it has none.
+    /// The one that the user chose for the chosen target.
     [[nodiscard]] auto getConfigurationSlug(const Document* doc) const -> std::optional<wxString> override;
 
     /// The parameters are one of the project's options too.
@@ -609,29 +609,29 @@ private:
         bool hasCmdline = false;           ///< See `mentionsCmdline`.
     };
 
-    ConfigManager& m_config;                       ///< Source of document encoding/EOL/type defaults.
-    wxString m_name;                               ///< Project display name (title bar + tree root label).
-    std::filesystem::path m_projectFile;           ///< `.fbp` path for auto-save (empty = not persisted).
-    wxString m_savedText;                          ///< What `m_projectFile` holds, in the form we write.
-    wxString m_fileText;                           ///< What `m_projectFile` holds, as it was read or written last.
-    bool m_unsaved = false;                        ///< Something that `m_projectFile` stores may have changed.
-    wxString m_sessionFile = ".fbide/session.ini"; ///< Session file, relative to the root.
-    std::unique_ptr<ProjectSession> m_session;     ///< Session sidecar (null until loaded from disk).
-    ProjectOptions m_options;                      ///< What `options.ini` holds.
-    BuildSettings m_buildSettings;                 ///< How to build, without the main file.
-    const Node* m_mainFile = nullptr;              ///< Main file that the user chose, or null.
+    ConfigManager& m_config;                                   ///< Source of document encoding/EOL/type defaults.
+    wxString m_name;                                           ///< Project display name (title bar + tree root label).
+    std::filesystem::path m_projectFile;                       ///< `.fbp` path for auto-save (empty = not persisted).
+    wxString m_savedText;                                      ///< What `m_projectFile` holds, in the form we write.
+    wxString m_fileText;                                       ///< What `m_projectFile` holds, as it was read or written last.
+    bool m_unsaved = false;                                    ///< Something that `m_projectFile` stores may have changed.
+    wxString m_sessionFile = ".fbide/session.ini";             ///< Session file, relative to the root.
+    std::unique_ptr<ProjectSession> m_session;                 ///< Session sidecar (null until loaded from disk).
+    ProjectOptions m_options;                                  ///< What `options.ini` holds.
+    BuildSettings m_buildSettings;                             ///< How to build, without the main file.
+    const Node* m_mainFile = nullptr;                          ///< Main file that the user chose, or null.
     std::shared_ptr<const ProjectDependencies> m_dependencies; ///< Shared with a build that runs, which goes on with the old ones.
     std::vector<const Project*> m_used;                        ///< Those of `m_dependencies`, or of the project that needs this one, that are used directly.
-    std::filesystem::path m_artefact;              ///< What was built last; empty when nothing was.
-    BuildInputs m_artefactInputs;                  ///< What `m_artefact` was built with.
-    std::function<void()> m_listener;              ///< Told about changes, see `onChange`.
+    std::filesystem::path m_artefact;                          ///< What was built last; empty when nothing was.
+    BuildInputs m_artefactInputs;                              ///< What `m_artefact` was built with.
+    std::function<void()> m_listener;                          ///< Told about changes, see `onChange`.
     /// Owning node arena. The ids are keys in the `.fbp`, which ignores their case.
     std::unordered_map<Node::Id, std::unique_ptr<Node>, HashIgnoringCase, EqualIgnoringCase> m_nodes;
-    std::unordered_map<wxString, Node*> m_pathMap;                    ///< `spellingKey` of the path → node index (all nodes).
-    Node* m_root = nullptr;                                           ///< Tree root (real anchor directory).
-    mutable std::unordered_map<Node::Id, SourceScan> m_scans;         ///< See `updateScan`.
-    mutable std::optional<SourceFiles> m_sources;                     ///< Result of `getSourceFiles`, until something changes.
-    mutable SourceOptions m_sourceOptions;                            ///< See `setSourceOptions`.
+    std::unordered_map<wxString, Node*> m_pathMap;            ///< `spellingKey` of the path → node index (all nodes).
+    Node* m_root = nullptr;                                   ///< Tree root (real anchor directory).
+    mutable std::unordered_map<Node::Id, SourceScan> m_scans; ///< See `updateScan`.
+    mutable std::optional<SourceFiles> m_sources;             ///< Result of `getSourceFiles`, until something changes.
+    mutable SourceOptions m_sourceOptions;                    ///< See `setSourceOptions`.
 };
 
 } // namespace fbide

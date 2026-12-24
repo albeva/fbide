@@ -87,10 +87,14 @@ void ProjectGeneralPage::create() {
 
 void ProjectGeneralPage::setMethod(const BuildSettings::Method method) {
     m_settings.method = method;
-    auto& defaults = m_settings.defaults;
-    const bool hasRules = !defaults.makeBuild.empty() || !defaults.makeRun.empty() || !defaults.makeClean.empty();
-    if (method == BuildSettings::Method::Makefile && !hasRules && defaults.makefile.empty() && defaults.makeArguments.empty()) {
-        defaults.makeArguments.emplace_back(kCompilerForMake); // most makefiles need it, and the user can remove it
+    const auto hasMakeSettings = [](const BuildTarget& target) {
+        const auto& own = target.settings;
+        return !own.makefile.empty() || !own.makeArguments.empty() || !own.makeBuild.empty() || !own.makeRun.empty() || !own.makeClean.empty();
+    };
+    if (method == BuildSettings::Method::Makefile && std::ranges::none_of(m_settings.targets, hasMakeSettings)) {
+        for (auto& target : m_settings.targets) {
+            target.settings.makeArguments.emplace_back(kCompilerForMake); // most makefiles need it, and the user can remove it
+        }
     }
     updateMethod();
 }

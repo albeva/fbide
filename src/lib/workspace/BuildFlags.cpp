@@ -94,60 +94,24 @@ auto fbide::joinFlags(const wxString& flags, const FlagView& view) -> wxString {
     return result;
 }
 
-auto fbide::combineFlags(const wxString& defaults, const wxString& own, const wxString& off) -> wxString {
-    const auto ownFlags = readFlags(own);
-    const auto offFlags = readFlags(off);
-    const bool hasOwnOthers = std::ranges::any_of(ownFlags, [](const Flag& flag) { return !flag.known; });
-    const auto isReplaced = [&](const Flag& flag) {
-        if (!flag.known) {
-            return hasOwnOthers;
-        }
-        const auto group = kKnownFlags.at(*flag.known).group;
-        return std::ranges::any_of(ownFlags, [&](const Flag& other) {
-            return other.known && (other.known == flag.known || (group != KnownFlag::Group::None && kKnownFlags.at(*other.known).group == group));
-        });
-    };
-
-    wxString result;
-    for (const auto& flag : readFlags(defaults)) {
-        const bool isOff = std::ranges::any_of(offFlags, [&](const Flag& other) { return other.text == flag.text; });
-        if (!isOff && !isReplaced(flag)) {
-            append(result, flag.text);
-        }
-    }
-    append(result, own);
-    return result;
-}
-
-void fbide::changeFlag(const wxString& defaults, wxString& own, wxString& off, const std::size_t index, const bool on) {
-    auto ownView = splitFlags(own);
-    auto offView = splitFlags(off);
-    ownView.ticked.at(index) = false;
-    offView.ticked.at(index) = false;
+void fbide::changeFlag(wxString& flags, const std::size_t index, const bool on) {
+    auto view = splitFlags(flags);
     if (on) {
-        untickOthersOfGroup(ownView, index);
-        if (!splitFlags(defaults).ticked.at(index)) {
-            ownView.ticked.at(index) = true;
-            untickOthersOfGroup(offView, index); // it replaces them anyway
-        }
-    } else {
-        const auto combined = combineFlags(defaults, joinFlags(own, ownView), joinFlags(off, offView));
-        offView.ticked.at(index) = splitFlags(combined).ticked.at(index);
+        untickOthersOfGroup(view, index);
     }
-    own = joinFlags(own, ownView);
-    off = joinFlags(off, offView);
+    view.ticked.at(index) = on;
+    flags = joinFlags(flags, view);
 }
 
-void fbide::changeOtherFlags(const wxString& defaults, wxString& own, wxString& off, const wxString& text) {
-    const auto typed = splitFlags(text);
+void fbide::changeOtherFlags(wxString& flags, const wxString& text) {
     for (const auto& flag : readFlags(text)) {
         if (flag.known) {
-            changeFlag(defaults, own, off, *flag.known, true);
+            changeFlag(flags, *flag.known, true);
         }
     }
-    auto view = splitFlags(own);
-    view.others = typed.others != splitFlags(combineFlags(defaults, {}, off)).others ? typed.others : wxString {};
-    own = joinFlags(own, view);
+    auto view = splitFlags(flags);
+    view.others = splitFlags(text).others;
+    flags = joinFlags(flags, view);
 }
 
 auto fbide::takesValue(const wxString& option) -> bool {

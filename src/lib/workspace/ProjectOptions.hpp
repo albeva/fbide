@@ -20,15 +20,15 @@ struct ProjectOptions final {
     static constexpr auto kFileName = "options.ini";
 
     BuildDependency::Id project {}; ///< Which of the projects that this one uses to build instead of it. Invalid for none.
-    BuildTarget::Id target {};      ///< What to build. Invalid for *Default*, as is one that the project doesn't have.
+    BuildTarget::Id target {};      ///< What to build. The first target when the project doesn't have this one.
     wxString parameters {};         ///< Command line parameters for the program.
-    /// Slugs of the compiler configurations by target; that of *Default* has the invalid id.
+    /// Slugs of the compiler configurations by target.
     std::map<BuildTarget::Id, wxString> configurations {};
 
     auto operator==(const ProjectOptions&) const -> bool = default;
 
     /// Slug of the configuration that the user chose for a target; empty for none, which
-    /// means that of *Default*, and for *Default* the active one of FBIde.
+    /// means the active one of FBIde.
     [[nodiscard]] auto getConfiguration(BuildTarget::Id id) const -> wxString;
     /// Choose it; empty for none.
     void setConfiguration(BuildTarget::Id id, const wxString& slug);
