@@ -83,8 +83,9 @@ private:
     /// The same for a text, with a button that picks a folder when it is for one.
     auto textRow(const wxString& key, TextField field) -> Unowned<wxStaticText>;
     /// A label with a field for a list below it, and a button that adds folders.
-    /// Returns the sizer with all of it, to show or hide.
-    auto listField(const wxString& key, ListField field) -> wxSizer*;
+    /// `proportion` is its share of the height that a larger dialog adds. Returns the sizer
+    /// with all of it, to show or hide.
+    auto listField(const wxString& key, ListField field, int proportion = 1) -> wxSizer*;
     /// Like `Panel::alignLabels`, with room for bold text, so that no field moves when a label becomes that.
     static void alignLabels(const std::vector<wxStaticText*>& labels);
     /// Let the user pick a folder. Returns it as the `.fbp` has it; empty when cancelled.

@@ -14,8 +14,8 @@ using namespace fbide;
 
 namespace {
 /// Widths of the columns: path, name or reason, and type of the output.
-constexpr std::array kColumnWidths { 280, 280, 120 };
-constexpr int kNoteWidth = 620;
+constexpr std::array kColumnWidths { 220, 220, 110 };
+constexpr int kNoteWidth = 540;
 constexpr unsigned long kProblemOnLight = 0x2828C8; // 0xBBGGRR, as for missing files in the tree
 constexpr unsigned long kProblemOnDark = 0x7878FF;
 } // namespace

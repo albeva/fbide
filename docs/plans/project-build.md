@@ -595,7 +595,8 @@ define of the project is also seen in a standalone file that is open next to it.
 
 Looks like FBIde's own Settings dialog: a notebook, bold group titles with a line below,
 labels in front of fields, OK and Cancel. Dense, no wizard, no hidden pages. Code::Blocks
-is the reference for how options are arranged, not for how they look.
+is the reference for how options are arranged, not for how they look. It is about as high as FBIde's Settings and can be made larger. Then the list
+of flags grows.
 
 Built from `Panel` and `Layout` (`src/lib/ui/controls/`), like
 `src/lib/settings/panels/`. The dialog edits a copy of the settings and assigns it on OK.
@@ -616,7 +617,7 @@ Build
   +-----------+ Name: [ Debug      ] Grey: as in Default. Bold: changed here.
   | Default   | [ Compiler ][ Folders ][ Linker ][ Output ][ Commands ]
   | Debug     | +---------------------------------------------------+
-  | Release   | | Compiler configuration ...: [ As in Default (..) v]|
+  | Release   | | Compiler configuration: [ As in Default (...)   v]|
   | Win32 GUI | | +-----------------------------------------------+ |
   |           | | | Debugging                                     | |
   |           | | | [x] Add debug information ... [-g]            | |
@@ -674,7 +675,7 @@ On the page of *Default* nothing is grey or bold.
 
 | Tab | Content |
 |---|---|
-| Compiler | Compiler configuration on this computer; list of checkboxes for common flags; other options; defines |
+| Compiler | Compiler configuration, which is stored for this computer only; list of checkboxes for common flags; other options; defines |
 | Folders | Include folders; library folders |
 | Linker | Libraries; options for linker, assembler and C compiler; window type |
 | Output | Name; folder; folder to run in; for libraries the public folders and defines |

@@ -16,12 +16,13 @@
 using namespace fbide;
 
 namespace {
-constexpr int kTargetListWidth = 150;
-constexpr int kNameWidth = 150;
-constexpr int kFlagListWidth = 420;
-constexpr int kNoteWidth = 500; ///< Of a text that would make the dialog wider.
-constexpr int kFlagListHeight = 273;
-constexpr int kListHeight = 64; ///< Of a field for a list, four lines.
+constexpr int kTargetListWidth = 120;
+constexpr int kNameWidth = 120;
+constexpr int kConfigurationWidth = 160; ///< At least. The names of configurations can be long.
+constexpr int kFlagListWidth = 380;
+constexpr int kNoteWidth = 440; ///< Of a text that would make the dialog wider.
+constexpr int kFlagListHeight = 190;
+constexpr int kListHeight = 50; ///< Of a field for a list, three lines.
 
 /// Grey `text` that can still be read on `back`. The system's colour for disabled text
 /// is too weak for that, above all on a dark background.
@@ -133,6 +134,8 @@ void ProjectBuildPage::createCompilerTab() {
         if (&m_project == getContext().getWorkspaceManager().getProject()) { // the others are built with that of the open one
             m_configurationLabel = row("compiler.configuration", [&] {
                 m_configuration = choice(wxArrayString {}, { .proportion = 1, .expand = false });
+                m_configuration->SetMinSize(FromDIP(wxSize(kConfigurationWidth, -1)));
+                m_configuration->SetToolTip(tr("compiler.configurationNote"));
                 m_configuration->Bind(wxEVT_CHOICE, [this](const wxCommandEvent& event) {
                     const auto& slug = m_configurations[static_cast<std::size_t>(event.GetSelection())];
                     m_options.setConfiguration(selectedId(), slug);
@@ -153,7 +156,7 @@ void ProjectBuildPage::createCompilerTab() {
             return m_otherFlags;
         });
         alignLabels({ m_otherFlagsLabel });
-        listField("compiler.defines", { .value = &TargetSettings::defines });
+        listField("compiler.defines", { .value = &TargetSettings::defines }, 0); // a larger dialog shows more flags
     });
 }
 
@@ -164,7 +167,7 @@ void ProjectBuildPage::createFlagList() {
     list->SetBackgroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_LISTBOX));
     list->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_LISTBOXTEXT));
     list->SetMinSize(FromDIP(wxSize(kFlagListWidth, kFlagListHeight)));
-    add(list, { .proportion = 4 }); // the defines below it get 1
+    add(list, { .proportion = 1 });
 
     const auto sizer = make_unowned<wxBoxSizer>(wxVERTICAL);
     const int gap = FromDIP(SmartBoxSizer::DEFAULT_SIZE);
@@ -200,7 +203,7 @@ void ProjectBuildPage::createFoldersTab() {
     page(m_tabs, tr("folders.title"), [&] {
         listField("folders.includes", { .value = &TargetSettings::includes, .isFolders = true });
         listField("folders.libraryPaths", { .value = &TargetSettings::libraryPaths, .isFolders = true });
-        text(tr("folders.note"));
+        text(tr("folders.note"))->Wrap(FromDIP(kNoteWidth));
     });
 }
 
@@ -229,7 +232,7 @@ void ProjectBuildPage::createOutputTab() {
         const auto folder = textRow("output.folder", { .value = &TargetSettings::output, .isFolder = true, .unset = tr("output.projectFolder") });
         const auto runDir = textRow("output.runDir", { .value = &TargetSettings::runDir, .isFolder = true, .unset = tr("output.programFolder") });
         alignLabels({ name, folder, runDir });
-        text(tr("output.note"));
+        text(tr("output.note"))->Wrap(FromDIP(kNoteWidth));
         m_libraryOnly = {
             listField("output.publicIncludes", { .value = &TargetSettings::publicIncludes, .isFolders = true }),
             listField("output.publicDefines", { .value = &TargetSettings::publicDefines }),
@@ -279,9 +282,9 @@ auto ProjectBuildPage::textRow(const wxString& key, TextField field) -> Unowned<
     return label;
 }
 
-auto ProjectBuildPage::listField(const wxString& key, ListField field) -> wxSizer* {
+auto ProjectBuildPage::listField(const wxString& key, ListField field, const int proportion) -> wxSizer* {
     wxSizer* all = nullptr;
-    vbox({ .proportion = 1, .margin = false }, [&] {
+    vbox({ .proportion = proportion, .margin = false }, [&] {
         all = currentSizer();
         const auto label = text(tr(key));
         const auto inherited = text("-", {}, wxID_ANY, wxST_ELLIPSIZE_END | wxST_NO_AUTORESIZE);
