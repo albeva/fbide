@@ -34,6 +34,13 @@ struct CompileJob final {
     ) -> CompileJob;
 };
 
+/// `path` as an argument for fbc running in `root`: relative, unless it is on another drive.
+[[nodiscard]] auto makePathArgument(const std::filesystem::path& path, const std::filesystem::path& root) -> wxString;
+
+/// The arguments for making the output of `project` for `target`, but not the files to
+/// make it from: sources, or objects.
+[[nodiscard]] auto makeOutputArguments(const Project& project, const BuildTarget& target) -> std::vector<wxString>;
+
 /// The one of `modules` that has the same name as `main`, or null. In one call fbc
 /// looks at the name without folder and extension, and would take both for the main
 /// module. Upper and lower case differ for it, on Windows too.

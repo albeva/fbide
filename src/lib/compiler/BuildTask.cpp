@@ -43,18 +43,12 @@ auto CompileJob::forFile(const wxString& source) -> CompileJob {
     };
 }
 
-auto CompileJob::forProject(
-    const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main, const BuildTarget& target
-) -> CompileJob {
-    if (const auto it = std::ranges::find(modules, main); it != modules.end()) {
-        std::rotate(modules.begin(), it, std::next(it));
-    }
+auto fbide::makePathArgument(const std::filesystem::path& path, const std::filesystem::path& root) -> wxString {
+    const auto relative = path.lexically_relative(root);
+    return toWxString(relative.empty() ? path : relative); // empty: on another drive
+}
 
-    const auto& root = project.getRoot()->path;
-    const auto relative = [&root](const std::filesystem::path& path) {
-        const auto result = path.lexically_relative(root);
-        return toWxString(result.empty() ? path : result); // empty: on another drive
-    };
+auto fbide::makeOutputArguments(const Project& project, const BuildTarget& target) -> std::vector<wxString> {
     std::vector<wxString> arguments;
     switch (project.getBuildSettings().type) {
     case BuildSettings::OutputType::Executable:
@@ -66,17 +60,28 @@ auto CompileJob::forProject(
         arguments.emplace_back("-dll");
         break;
     }
-    const auto output = project.getOutputPath(target);
     arguments.emplace_back("-x");
-    arguments.push_back(relative(output));
+    arguments.push_back(makePathArgument(project.getOutputPath(target), project.getRoot()->path));
     std::ranges::move(makeArguments(project.getBuildLayer(target), target.platform), std::back_inserter(arguments));
+    return arguments;
+}
+
+auto CompileJob::forProject(
+    const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main, const BuildTarget& target
+) -> CompileJob {
+    if (const auto it = std::ranges::find(modules, main); it != modules.end()) {
+        std::rotate(modules.begin(), it, std::next(it));
+    }
+
+    const auto& root = project.getRoot()->path;
+    auto arguments = makeOutputArguments(project, target);
     for (const auto* module : modules) {
-        arguments.push_back(relative(module->path));
+        arguments.push_back(makePathArgument(module->path, root));
     }
     return {
         .command = CompileCommand::makeProject(std::move(arguments)),
         .directory = toWxString(root),
-        .output = toWxString(output),
+        .output = toWxString(project.getOutputPath(target)),
         .runDirectory = toWxString(project.getRunDirectory(target)),
     };
 }

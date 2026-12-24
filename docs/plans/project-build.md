@@ -31,18 +31,27 @@ Tested with fbc 1.10.1 on Windows, 64-bit unless noted. Linux, macOS and DOS are
 | Finding | Consequence |
 |---|---|
 | `fbc -c main.bas` makes an object without an entry point; linking then fails with "undefined reference to `WinMain`". `-c -m main` fixes it. | The main file must be known before compiling. |
-| The main module is matched by file name without folder and extension, and with case, on Windows too. In one call, `main.bas` and `a/main.BAS` both become main, with or without `-m`, and linking fails, also for a dynamic library (`DllMain`). Compiled one by one it works, and so do `a/Main.bas` and `-lib`. | Pass `-m` for the main file only. In one call the main file goes first, without `-m`; refuse a second file with exactly that name and say why. |
-| Code outside of procedures in the other modules runs **before** the main file. | A stray `.bas` in the build changes what the program does, without an error. |
+| In a dynamic library, code outside of procedures in a module compiled with `-c -m` never runs, as it goes into a function that nobody calls. Without `-m` it runs when the library is loaded, as after one call. | `-m` only for an executable. |
+| `-lib` or `-dll` together with `-c` makes a library of each module: the last one of them wins. | Pass them to the link only. |
+| The main module is matched by file name without folder and extension, and with case, on Windows too. In one call, `main.bas` and `a/main.BAS` both become main, with or without `-m`, and linking fails, also for a dynamic library (`DllMain`). Compiled one by one it works, and so do `a/Main.bas` and `-lib`. | In one call the main file goes first, without `-m`; refuse a second file with exactly that name and say why. |
+| Code outside of procedures in the other modules runs **before** the main file, the last module first. Linking objects in the order of the sources keeps that. | A stray `.bas` in the build changes what the program does, without an error. |
 | `-showincludes` lists the files that were really included, during a normal compile and at hardly any cost (145 ms against 137 ms). Includes behind an inactive `#ifdef` are not listed. Available since fbc 1.02. | The compiler gives us the dependencies. No own preprocessor needed. |
 | Paths in messages and in that list are relative to the working directory or absolute, both in one run. | Resolve them against the directory `fbc` was started in. |
-| A failed compile leaves the old object file in place. | Delete the object before compiling. |
+| A failed compile leaves the old object file in place. | Record only a success, and only when the object is newer than the start of the build. |
 | One call with several files stops at the first file with errors. | One process per module shows the errors of all files. |
-| `.c` and `.asm` files are made next to the `-o` file. The folder must exist. | Parallel compiles don't collide when objects mirror the source tree. |
+| `.c` and `.asm` files are made next to the `-o` file. The folder must exist. | Parallel compiles don't collide when each object has a name of its own. |
 | With `-c`, `__FB_OUT_OBJ__` is set instead of `__FB_OUT_EXE__` / `__FB_OUT_DLL__` / `__FB_OUT_LIB__`. | Code that checks these builds differently. See [Build in one call](#build-in-one-call). |
 | `-g` is needed at link time too, or the debug information is stripped. `-mt` is remembered in the object. | Pass the same flags to compile and link. `fbc` accepts them all. |
 | Libraries named by `#inclib` or `-l` are stored in a static library and linked for whoever uses it. | Users of a library project don't repeat its libraries. |
 | 32-bit and 64-bit objects or libraries don't link together. | One compiler configuration for a project and everything it depends on. |
-| `@file` reads arguments from a file, also with spaces in them. | No limit on the number of objects in a link. |
+| Linking objects with the same flags runs `ld` with the same options as one call, except that a `#libpath` is searched after the `-p` folders and the project root, not before. Compared for `-s gui`, `-t`, `-Wl`, `-mt`, `-gen gcc` and `gas64`, `-O`, `-exx`, `-g`, `-profile`, `-export`, `-map`, `-l`, `-p`, `#inclib`. Programs, dynamic libraries (exports, import library) and static libraries behave the same, with 64 and 32 bit. | Linking gets all flags again. |
+| Libraries of `#inclib` are read from the objects. `-noobjinfo` turns that off, and linking fails. | Don't use it with several modules. |
+| `#cmdline` in a source, or in a file it includes, only applies to that module when compiled with `-c`. Options for linking in it have no effect: with `#cmdline "-s gui"` the program is a console program, and with `-profile` linking fails. A library named with `-l` isn't found, unlike one with `#inclib`. Only `-mt` reaches the link. | Put such flags into the project settings, or use [Build in one call](#build-in-one-call). |
+| `__FB_ARGC__` and `__FB_ARGV__` outside of procedures are unknown in a dynamic library made in steps. | An error when compiling. |
+| `fbc` replaces an existing static library, it doesn't add to it. | No need to delete it first. |
+| `fbc` passes all objects to `ld` or `ar` on the command line. At 32767 characters Windows refuses it, and `fbc` reports "error 91: Executable not found: ld.exe". 400 objects with 55 characters each work, 600 don't. | About 500 modules are the limit on Windows, depending on the length of the names. |
+| `@file` reads arguments from a file: separated by spaces or lines, in quotes when they have spaces, in the code page of the system, not as UTF-8. It doesn't help with the limit above. | Not used. |
+| A resource script among the files is compiled with `-c`, too. | Files in the flags are passed to the link only. |
 | `-d`, `-i`, `-l`, `-p`, `-s`, `-Wl`, `-Wa`, `-Wc` want the value as the next argument. Glued to the option (`-iinc`) it is an error. | Always two arguments. |
 | Folders for `-i` and `-p` may have spaces. Quotes that are part of a define stay: `TITLE="My app"` is a string constant, `TITLE=My app` is two words of code. | Pass values as they are, quoted only for the command line. |
 | A library with a space in its name isn't found: `fbc` passes `-l` to the linker without quotes. | Such a library has to be renamed. |
@@ -196,20 +205,55 @@ FBIde makes, so flags and wrappers in the template keep working.
 
 A build has four steps: run the *before* command, plan, compile, link.
 
-A module is compiled when any of these is true:
+A module is compiled when any of these is true. The first one is the reason in the log:
 
-- there is no record of a successful compile, or its object is missing or changed;
-- the command line differs from last time;
+- there is no record of a successful compile;
 - the compiler differs (path, size or time of `fbc`);
+- the command line differs from last time;
+- its object is missing, or has another time or size;
 - the source, or a file it included last time, has other content or is gone.
 
 Content is compared by time and size first, and by hash when those differ. So a
 `git checkout`, or a script that writes the same `version.bi` again, doesn't cause a
-rebuild. Files in the compiler's own `inc` folder are not tracked one by one.
+rebuild. Files in the compiler's own `inc` folder count like all others: many people copy
+libraries there, and the 38 files of `windows.bi` cost 1 ms.
 
-The program is linked when a module was compiled, the list of objects or the command
-line changed, or a library that the project builds or finds in its library folders
-changed.
+The program is linked when
+
+- a module was compiled, or the last link was not completed;
+- the command line changed, which has the list of objects;
+- the output is missing, or has another time or size, for example as the other profile
+  wrote it; the same for the import library of a dynamic library on Windows;
+- a library file in a library folder (`-p`) or in the project root, where `fbc` searches as
+  well, was added, removed, or has another time or size. The same for a file that the flags
+  name. There is no hash for these, as linking again is quick.
+
+**Doubt means compile.**
+
+- The time a build starts is taken from a file that it writes, so it is the clock and the unit
+  of the file system. A file with that time or a later one can change again without that
+  showing. Its content is compared by hash each time.
+- After a compile, all its files must be as they were when the build started. If not, or for
+  a file that nobody knew before and that has no earlier time, the module isn't recorded and is
+  compiled again by the next build.
+- All modules in the record were compiled with the same content of an included file. So what
+  has to be compiled leaves the record when the build is planned, not when it is compiled.
+- Two FBIdes must not build in the same folder at the same time. There is a lock for that.
+
+**Not noticed**, so it needs *Rebuild*:
+
+- a new file that hides an included one, as `fbc` finds it earlier. Make and Ninja have the same gap;
+- a library found through `#libpath`, or in the compiler's own folder;
+- a file with other content but the same time and size, when a tool sets the time back;
+- another compiler, when the template names it instead of using `<$fbc>`.
+
+**Objects** are in one folder and named `<name>-<id>.o`. The name is for people who read messages of
+the linker. The id tells files with the same name apart, and stays when a file is renamed or
+moved. An object of a file that isn't compiled any more stays until *Clean*, and isn't linked.
+
+**Cost** of a check without changes, in a release build: 30 ms for 200 modules that include
+100 files each, 680 different ones in all. 20 ms of that is asking for the time of each file.
+Reading the record is another 5 ms.
 
 - As many compiles at once as the processor has threads. Adjustable in FBIde's
   settings, as it depends on the machine.
@@ -446,36 +490,40 @@ build=no
     ├── options.ini               # compiler configuration, profile, run parameters
     └── build/
         └── default-debug/        # <compiler configuration>-<profile>
-            ├── dependencies.ini
-            └── obj/src/main.bas.o
+            ├── record.txt
+            ├── started           # its time is the start of the last build
+            └── obj/main-d4Rb9nW.o
 ```
 
 - **`options.ini` rather than the session file:** the session is rewritten all the time
   and can be deleted without loss. These are choices the user made.
-- **`dependencies.ini` per configuration and profile**, not one per project: a file may
+- **`record.txt` per configuration and profile**, not one per project: a file may
   include different things on Windows and Linux, or in Debug. *Clean* deletes the
   folder.
 - New projects get `session=.fbide/snake/session.ini`. The folder of the session file is
   the project's folder for all of this.
 - Our own `.gitignore` keeps objects out of git without touching the user's.
 
-`dependencies.ini` numbers the included files, as many modules include the same ones:
+`record.txt` has one entry per line. Modules refer to files by number, from 0, as many include
+the same ones. The first one is the source:
 
-```ini
-format=1
-compiler=<stamp of fbc>
-[files]
-1=<stamp> inc/util.bi
-2=<stamp> inc/deep.bi
-[modules/d4Rb9nW]
-command=<hash>
-source=<stamp>
-object=<stamp>
-includes=1 2
-[output]
-command=<hash>
-file=<stamp>
 ```
+fbide-build-record 1
+compiler <time> <size>
+file <time> <size> <hash> src/main.bas
+file <time> <size> <hash> inc/util.bi
+module d4Rb9nW <hash of the command> <time> <size> 2 0 1
+output <hash of the command> <time> <size> <time> <size>
+library <hash of names, times and sizes> lib/win64
+end
+```
+
+- The `2` is the number of files that follow. The second time and size of the output are those of
+  the import library. `library .` is the project root.
+- It is no INI file: names need no escaping, and a file that was cut off has no `end`. A line that
+  isn't understood, or another number in the first line, makes the whole record empty.
+- It is replaced as a whole, once at the end of a build. A crash loses what the build has
+  recorded, but nothing wrong stays.
 
 ## Code structure
 
@@ -488,13 +536,13 @@ later phase, except that the file format reads and writes all keys from the star
 | `BuildSettings` | Struct with the values of `[build]` and `[dependencies]`; functions that combine the layers, make the arguments for `fbc` and find refused flags. `Project` has the main file, as it follows changes in the tree | no |
 | `ProjectOptions` | Struct with the values of `options.ini`; load and save | no |
 | `FbcOutput` | Functions that turn compiler output into messages and included files | no |
-| `DependencyStore` | Reads and writes `dependencies.ini` | no |
-| `BuildPlan` | Function that decides what to compile and link, and why | no |
+| `BuildRecord` | Struct with what was built from what; reads and writes `record.txt` | no |
+| `BuildPlan` | Functions that decide what to compile and link, and why, and that record what is done | no |
 | `BuildRunner` | Runs the plan with several `AsyncProcess`; reports progress | no |
 | `CompilerManager` | Starts builds, connects them to console, log and status bar | yes |
 
-`BuildPlan` gets files, stamps and settings as input and returns a list of steps, so
-the rules above can be tested without a compiler. `BuildTask` stays for standalone
+`planBuild` gets the project and the record, looks at the files, and returns a list of steps with
+the commands to run. So the rules above can be tested without a compiler. `BuildTask` stays for standalone
 files and also uses `FbcOutput`.
 
 Points to watch:
@@ -532,8 +580,8 @@ Each phase leaves FBIde usable. Details, acceptance criteria and state are in
 
 ### Tests
 
-Unit tests for each class without UI. In addition a CTest group `fbc` that builds small
-projects with a real compiler, and is skipped when none is configured.
+Unit tests for each class without UI. In addition `BuildPlanFbcTests` builds small projects with
+a real compiler. It is skipped unless the environment variable `FBIDE_TEST_FBC` has the path of one.
 
 ## Recommended additions
 

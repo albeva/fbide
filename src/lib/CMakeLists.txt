@@ -23,6 +23,8 @@ target_sources(fbide_lib
     command/CommandEntry.cpp
     command/CommandManager.cpp
     compiler/AsyncProcess.cpp
+    compiler/BuildPlan.cpp
+    compiler/BuildRecord.cpp
     compiler/BuildTask.cpp
     compiler/CompileCommand.cpp
     compiler/FbcDefines.cpp

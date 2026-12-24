@@ -306,6 +306,10 @@ public:
     /// The file that a build for `target` makes. Absolute; its folder may not exist yet.
     [[nodiscard]] auto getOutputPath(const BuildTarget& target) const -> std::filesystem::path;
 
+    /// The folder for the objects and the record of builds with the chosen compiler
+    /// configuration and profile. May not exist yet.
+    [[nodiscard]] auto getBuildFolder() const -> std::filesystem::path;
+
     /// The folder to run the program in: the chosen one, else that of the program.
     [[nodiscard]] auto getRunDirectory(const BuildTarget& target) const -> std::filesystem::path;
 

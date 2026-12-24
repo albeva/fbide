@@ -13,7 +13,7 @@ its state and adds what the next one needs to know under [Notes](#notes).
 | [1C](#1c-build-and-run-a-project) | Build and run a project | done |
 | [2A](#2a-layers-profile-and-intellisense) | Layers, profile, IntelliSense | done |
 | [2B](#2b-settings-dialog) | Settings dialog | done |
-| [3A](#3a-build-plan) | Build plan and dependency store | open |
+| [3A](#3a-build-plan) | Build plan and record | done |
 | [3B](#3b-build-runner) | Build runner, progress, new commands | open |
 | [4](#4-commands-and-resources) | Commands and resources | open |
 | [5A](#5a-build-dependencies) | Build dependencies | open |
@@ -133,7 +133,7 @@ and the dialog looks like the existing Settings dialog in light and dark.
 
 ### 3A Build plan
 
-`DependencyStore` and `BuildPlan` with all rules under *Incremental and parallel build*. No
+`BuildRecord` and `BuildPlan` with all rules under *Incremental and parallel build*. No
 processes, no UI.
 
 *Accepted when* each rule has a test, including: touched but equal file, changed `.bi` two
@@ -258,9 +258,8 @@ src/multi.bas
 - `files` are absolute and normalised, each once, without `source` and without files that
   were not found. `other` has the remaining lines in order, to be read with `parseFbcLine`.
 - A message about an included file is printed between the lines of the tree.
-- `parseFbcIncludes` is for a call with one source. Nothing calls it yet.
-- Output of `#print` that starts with ` |  ` can't be told from a tree line. So `files` can
-  name something that doesn't exist: 3B should record only files that are there.
+- `parseFbcIncludes` is for a call with one source. Its files go to
+  `finishCompile`.
 - `BuildTask::showErrors` resolves against `m_buildDir`, so that has to be the folder `fbc`
   runs in (1C: the project root). It jumps to the first error that has a line and a file.
 
@@ -292,14 +291,14 @@ For 3B:
 
 - `CompilerManager::prepareProject` has all that has to happen before `fbc` starts. The check
   for a second file named like the main file is needed for one call only.
-- The length of the command line is not checked. Windows allows 32767 characters.
 
 - `AsyncProcess` has the output of a process only at its end, stdout before stderr. Each
   running process looks at its pipes every 10 ms, on the UI thread.
 - The tree looks at the files once after several were saved: not at once, but as soon as the
   event loop runs again (`ProjectTreeView::onFileSaved`).
 
-For 5A: `-dll` also makes the import library `lib<name>.dll.a` next to the `.dll`.
+For 5A: `-dll` also makes the import library `lib<name>.dll.a` next to the `.dll`. It is
+`LinkStep::importLibrary`.
 
 ### From 2A: layers, profile and IntelliSense
 
@@ -323,15 +322,6 @@ For all packages:
   Include and library folders must not have quotes around them.
 - Only the dialog checks that `BuildLayer::name` can be a file name (`isValidOutputName`). A
   `.fbp` edited by hand can have anything there.
-
-For 3A:
-
-- `getBuildLayer` and `makeArguments` give all arguments that compiling and linking share.
-  Everything in them can be passed to both.
-- The folder `<configuration>-<profile>` doesn't tell targets apart. The compiler and its
-  template can change below the same slug, so compare the command line too.
-- `<$profile>` isn't in the output folder by default, so Debug and Release overwrite each
-  other's program. The record of the output has to notice that.
 
 For 3B:
 
@@ -375,3 +365,64 @@ stored and has the hint of *All*. `goTo` shows a tab, for `validate`.
 
 For 5A: a page is a `Panel` that gets the project and `m_settings`, added in
 `ProjectSettingsDialog::create`, with its `validate` and `apply` called in `applyChanges`.
+
+### From 3A: build plan and record
+
+All in `src/lib/compiler/`, without processes and UI.
+
+| What | Where |
+|---|---|
+| What to compile and link, with commands and reasons | `planBuild` returns `BuildPlan` (`BuildPlan.hpp`) |
+| Write down a finished step | `finishCompile`, `finishLink` |
+| What the last build made | `BuildRecord::load`, `save` (`BuildRecord.hpp`) |
+| Folder for it, and the lock | `Project::getBuildFolder`, `lockBuildFolder` |
+| Text of a reason | `BuildReason::key` in the locale section `[project/build/reasons]`, with `{file}` |
+| Arguments that both ways to build share | `makeOutputArguments`, `makePathArgument` (`BuildTask.hpp`) |
+| Tests with a real compiler | `BuildPlanFbcTests`, with its path in `FBIDE_TEST_FBC` |
+
+For 3B, a build in this order:
+
+1. Save files, run the checks of `CompilerManager::prepareProject`, and create the output folder.
+   With one module, or `oneCall`, build with `CompileJob::forProject` and stop here.
+2. `lockBuildFolder(project.getBuildFolder())`, kept until the end of the build. Null: another
+   FBIde builds this project now.
+3. `BuildRecord::load(getBuildFolder() / "record.txt", root)`. Load it for each build, don't keep it.
+4. `planBuild`. When `unreadable` has a name, say so and stop. No `link` means *Up to date*;
+   then `compile` is empty too.
+5. Start the steps of `compile`, in any order, in the folder `directory`. When one ends with exit
+   code 0: `parseFbcIncludes`, then `finishCompile` with all its files, also those that aren't
+   there. False means that no object was made: treat it as an error. After an error call nothing.
+6. When all have succeeded, run `link->command`, then `finishLink`, also with false as an error.
+7. `record.save`, however the build ended: done, failed or stopped. Without it the next build is
+   correct, but does the work again.
+
+- `planBuild` and the two `finish` functions change the record, so call them on the UI thread and use
+  the same plan and record for the whole build. `planBuild` also writes to the build folder.
+- The project may be closed or changed while the steps run: they need only the plan and the record.
+- A `finishCompile` takes 4 ms with 140 included files, more for the first one.
+- *Clean* deletes the folder `getBuildFolder` with the lock held, and the output with
+  `importLibrary`. The next `planBuild` creates the folder.
+- After a build in one call the record of an earlier build in steps still fits its objects, but not
+  the output. So going back links again.
+- The linker names objects, such as `main-d4Rb9nW.o`. `CompileStep::object` has the path for the
+  source of each step, but only of those that are compiled now. The id is that of the node.
+- With about 500 modules linking fails on Windows with "error 91: Executable not found". The user needs
+  another explanation than that.
+- Compile File needs a step of its own: without the record, and with the object in another place.
+- `BuildTask` has the folder and the inputs of a build in `m_inputs`, for Run. The new runner needs
+  the same.
+
+For 4:
+
+- Call `finishLink` after the command *after*, as that may change the output, for example by
+  packing it. Else the next build links again.
+- Objects of resource files go to `linkArguments` in `planBuild`. A `.rc` in the flags is passed to
+  the link only, where `fbc` compiles it each time.
+
+For 5A:
+
+- A file among the arguments of the link, such as `../engine/lib/libengine.a`, is watched by itself:
+  add it where `linkArguments` is made, before `findLibraries`. Then a changed library links again.
+- Build a dependency before calling `planBuild` for the project that uses it.
+- Each project has its own build folder, lock and record. The folder has the name of the profile
+  that is chosen in that project, see `getBuildLayer` above.

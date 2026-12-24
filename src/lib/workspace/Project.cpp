@@ -838,6 +838,11 @@ auto Project::getOutputPath(const BuildTarget& target) const -> fs::path {
     return (m_root->path / toFsPath(layer.output) / file).lexically_normal();
 }
 
+auto Project::getBuildFolder() const -> fs::path {
+    const auto name = getCompilerConfig(nullptr).slug + "-" + kBuildProfileNames.at(std::to_underlying(m_options.profile));
+    return getStateFolder() / "build" / toFsPath(name);
+}
+
 auto Project::getRunDirectory(const BuildTarget& target) const -> fs::path {
     const auto layer = getBuildLayer(target);
     return (m_root->path / toFsPath(layer.runDir.empty() ? layer.output : layer.runDir)).lexically_normal();

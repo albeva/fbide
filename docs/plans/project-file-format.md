@@ -15,7 +15,8 @@ project-root/
 │   ├── .gitignore             # contains "*"
 │   └── snake/                 # state folder of snake.fbp
 │       ├── session.ini        # auto: per-user UI state
-│       └── options.ini        # choices of the user for this computer
+│       ├── options.ini        # choices of the user for this computer
+│       └── build/             # objects and records of builds, see project-build.md
 ├── src/
 ├── docs/
 └── inc/
