@@ -28,14 +28,36 @@
 #include "utils/ConsoleOutput.hpp"
 #include "utils/PathConversions.hpp"
 #include "workspace/WorkspaceManager.hpp"
+#ifdef __WXMSW__
+#include <windows.h>
+#else
+#include <csignal>
+#endif
 using namespace fbide;
 
 namespace {
 
 constexpr auto kHelpText = R"(Usage: fbide [options] [files...]
        fbide format [format-options] <file>
+       fbide build|run|clean [options] [--target <name>] <project.fbp>
 
 Commands:
+  build <project>     Build the project like in the window, with the settings of
+                      FBIde and the project. The exit code is 0 when it worked.
+  run <project>       Build the project if needed, and run its program in this
+                      console, with the parameters set in the window. The exit
+                      code is that of the program.
+  clean <project>     Delete what earlier builds of the project have made.
+                      Options for these three, with --config, --ide, --log-path:
+                        --target <name>   use this target, not the one that is
+                                          chosen in the window
+                        --verbose         show each call of the compiler too
+                      On Windows only batch files wait for FBIde to end. To
+                      wait at a prompt too, for the exit code or a program
+                      that reads the keyboard:
+                        start /b /wait fbide run <project>
+                      In PowerShell:
+                        fbide run <project> | Out-Host
   format <file>       Format <file> and write the result to stdout. With none of
                       the options below, the settings saved from the Format
                       dialog are used. Format options:
@@ -83,6 +105,30 @@ Options:
   --version           Print fbide and wxWidgets version and exit.
   --help              Show this help and exit.
 )";
+
+/// Stop what the `ProjectCommand` does.
+void interruptCommand() {
+    static_cast<App*>(wxTheApp)->interruptProjectCommand();
+}
+
+/// Have Ctrl+C call `interruptCommand` from the event loop.
+void handleInterrupt() {
+#ifdef __WXMSW__
+    struct Handler final {
+        // Windows calls this in a thread of its own.
+        static auto WINAPI onEvent(const DWORD event) -> BOOL {
+            if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) {
+                return FALSE;
+            }
+            wxTheApp->CallAfter([] { interruptCommand(); });
+            return TRUE;
+        }
+    };
+    SetConsoleCtrlHandler(Handler::onEvent, TRUE);
+#else
+    wxTheApp->SetSignalHandler(SIGINT, [](int) { interruptCommand(); });
+#endif
+}
 
 void writeLine(const wxString& text) { ConsoleOutput::writeLine(text); }
 void writeErrLine(const wxString& text) { ConsoleOutput::writeError(text); }
@@ -276,6 +322,12 @@ auto App::OnInit() -> bool {
                 .run(cli.formatInput));
     }
 
+    // `build`, `run` and `clean`: no window either, but they need the event loop.
+    if (cli.project.has_value()) {
+        startProjectCommand(*cli.project);
+        return true;
+    }
+
     // Single instance: if another FBIde is running, forward files and exit
     if (!m_newWindow) {
         m_instanceHandler = std::make_unique<InstanceHandler>(*m_context);
@@ -371,6 +423,19 @@ auto App::OnInit() -> bool {
     return true;
 }
 
+void App::startProjectCommand(const ProjectCommand::Options& options) {
+    ConsoleOutput::attach();
+    m_projectCommand = std::make_unique<ProjectCommand>(*m_context, options, [this](const int exitCode) {
+        m_context->getCompilerManager().shutDown();
+        ConsoleOutput::restorePrompt();
+        GetMainLoop()->ScheduleExit(exitCode);
+    });
+    CallAfter([this] {
+        handleInterrupt();
+        m_projectCommand->start();
+    });
+}
+
 auto App::parseCli() const -> CliOptions {
     CliOptions opts;
     auto args = argv.GetArguments();
@@ -438,9 +503,29 @@ auto App::parseCli() const -> CliOptions {
         return opts;
     }
 
-    for (std::size_t index = 1; index < args.GetCount(); index++) {
+    // `build|run|clean [options] <project>` takes most of the general options too, so the loop below reads
+    // all of them. Must be the first argument as well.
+    std::size_t first = 1;
+    if (args.GetCount() >= 2) {
+        if (const auto action = ProjectCommand::parseAction(args[1])) {
+            opts.project = ProjectCommand::Options { .action = *action, .file = {} };
+            first = 2;
+        }
+    }
+
+    for (std::size_t index = first; index < args.GetCount(); index++) {
         const auto& arg = args[index];
 
+        if (opts.project.has_value() && arg == "--target") {
+            index += 1;
+            if (index >= args.GetCount() || args[index].empty()) {
+                writeErrLine("fbide: --target requires a name");
+                opts.parseFailed = true;
+                return opts;
+            }
+            opts.project->target = args[index];
+            continue;
+        }
         if (arg == "--help") {
             opts.helpRequested = true;
             return opts;
@@ -536,6 +621,15 @@ auto App::parseCli() const -> CliOptions {
         wxFileName fileName(arg);
         fileName.Normalize(wxPATH_NORM_ENV_VARS | wxPATH_NORM_DOTS | wxPATH_NORM_TILDE | wxPATH_NORM_ABSOLUTE);
         opts.files.Add(fileName.GetAbsolutePath());
+    }
+    if (opts.project.has_value()) {
+        if (opts.files.size() != 1) {
+            writeErrLine(wxString::Format("fbide: %s requires one project file", args[1]));
+            opts.parseFailed = true;
+            return opts;
+        }
+        opts.project->file = opts.files[0];
+        opts.project->isVerbose = opts.verbose;
     }
     return opts;
 }

@@ -11,6 +11,7 @@
 #include "ui/CompilerLog.hpp"
 
 namespace fbide {
+class BuildView;
 class Context;
 class Document;
 class Project;
@@ -63,6 +64,9 @@ public:
     /// `mayJump` is false, or the user did something in the editor since `start`.
     void addMessages(std::vector<FbcMessage> messages, bool mayJump = true);
 
+    /// Show an error that isn't from the compiler, also in the log.
+    void addProblem(const wxString& text);
+
     /// A call of the compiler that has ended.
     struct Step final {
         wxString title;
@@ -96,6 +100,8 @@ private:
         auto operator==(const Place&) const -> bool = default;
     };
     [[nodiscard]] auto currentPlace() const -> Place;
+
+    [[nodiscard]] auto view() const -> BuildView&;
 
     /// The path of a file in a message as the user sees it, relative if possible.
     [[nodiscard]] auto shownPath(const std::filesystem::path& file) const -> wxString;

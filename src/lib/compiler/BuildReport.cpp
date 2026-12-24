@@ -6,6 +6,7 @@
 //
 #include "BuildReport.hpp"
 #include <cmake/config.hpp>
+#include "BuildView.hpp"
 #include "CompilerManager.hpp"
 #include "FbcDefines.hpp"
 #include "ResourceScript.hpp"
@@ -14,8 +15,6 @@
 #include "document/DocumentManager.hpp"
 #include "document/DocumentPath.hpp"
 #include "editor/Editor.hpp"
-#include "ui/OutputConsole.hpp"
-#include "ui/UIManager.hpp"
 #include "utils/PathConversions.hpp"
 #include "workspace/Project.hpp"
 using namespace fbide;
@@ -89,6 +88,10 @@ BuildReport::BuildReport(Context& ctx, const ProjectBase& project, const Documen
     }
 }
 
+auto BuildReport::view() const -> BuildView& {
+    return m_ctx->getCompilerManager().getView();
+}
+
 auto BuildReport::shownPath(const std::filesystem::path& file) const -> wxString {
     if (file.empty() || (m_isStandalone && !underPath(file, m_folder))) {
         return toWxString(file);
@@ -100,10 +103,9 @@ void BuildReport::start(const wxString& file, const char* title) {
     if (std::exchange(m_started, true)) {
         return;
     }
-    auto& ui = m_ctx->getUIManager();
-    ui.getOutputConsole().clear();
-    ui.getCompilerLog().clear();
-    ui.getCompilerLog().add(m_ctx->tr(title) + ": " + (file.empty() ? m_title : file), CompilerLog::Style::Title);
+    view().clearMessages();
+    view().clearLog();
+    view().log(m_ctx->tr(title) + ": " + (file.empty() ? m_title : file), CompilerLog::Style::Title);
     m_start = std::chrono::steady_clock::now();
     m_place = currentPlace();
 }
@@ -112,7 +114,7 @@ void BuildReport::setProject(const Project& project, const std::size_t index, co
     m_project = project.getName();
     m_index = index;
     m_count = count;
-    m_ctx->getUIManager().getCompilerLog().add(describeProject(project), CompilerLog::Style::Title);
+    view().log(describeProject(project), CompilerLog::Style::Title);
     logDetail(toWxString(project.getProjectFile()));
     if (index != 0) {
         setShare(0);
@@ -123,27 +125,28 @@ void BuildReport::addMessages(std::vector<FbcMessage> messages, const bool mayJu
     if (messages.empty()) {
         return;
     }
-    // show console first, then populate it, otherwise glitches happen
-    auto& ui = m_ctx->getUIManager();
-    ui.showConsole();
-
     std::optional<FbcMessage> target;
-    {
-        auto& console = ui.getOutputConsole();
-        const auto thaw = FreezeLock(&console);
-        for (auto& message : messages) {
-            m_errors += message.severity == FbcSeverity::Error ? 1 : 0;
-            m_warnings += message.severity == FbcSeverity::Warning ? 1 : 0;
-            console.addItem(message, shownPath(message.file));
-            if (!target && message.severity == FbcSeverity::Error && message.line != -1) {
-                target = std::move(message);
-            }
+    std::vector<BuildView::Message> shown;
+    shown.reserve(messages.size());
+    for (auto& message : messages) {
+        m_errors += message.severity == FbcSeverity::Error ? 1 : 0;
+        m_warnings += message.severity == FbcSeverity::Warning ? 1 : 0;
+        if (!target && message.severity == FbcSeverity::Error && message.line != -1) {
+            target = message;
         }
+        auto file = shownPath(message.file);
+        shown.push_back({ .message = std::move(message), .file = std::move(file) });
     }
+    view().addMessages(shown);
     // Last, as opening the file can show a dialog, and other compilers may end meanwhile.
-    if (target && mayJump && !std::exchange(m_jumped, true) && currentPlace() == m_place) {
+    if (target && mayJump && view().isInteractive() && !std::exchange(m_jumped, true) && currentPlace() == m_place) {
         m_ctx->getCompilerManager().goToError(target->line, toWxString(target->file));
     }
+}
+
+void BuildReport::addProblem(const wxString& text) {
+    view().log(text, CompilerLog::Style::Error);
+    addMessages({ { .severity = FbcSeverity::Error, .text = text } });
 }
 
 void BuildReport::logStep(const Step& step) const {
@@ -151,14 +154,13 @@ void BuildReport::logStep(const Step& step) const {
     if (!step.reason.empty()) {
         line += " - " + step.reason;
     }
-    auto& log = m_ctx->getUIManager().getCompilerLog();
-    log.add(line, step.success ? CompilerLog::Style::Normal : CompilerLog::Style::Error);
-    log.add(step.command, CompilerLog::Style::Detail);
-    log.addOutput(step.output, step.directory);
+    view().log(line, step.success ? CompilerLog::Style::Normal : CompilerLog::Style::Error);
+    view().log(step.command, CompilerLog::Style::Detail);
+    view().logOutput(step.output, step.directory);
 }
 
 void BuildReport::logDetail(const wxString& text) const {
-    m_ctx->getUIManager().getCompilerLog().add(text, CompilerLog::Style::Detail);
+    view().log(text, CompilerLog::Style::Detail);
 }
 
 void BuildReport::logEnd(
@@ -167,22 +169,22 @@ void BuildReport::logEnd(
     if (!output.empty()) {
         auto generated = m_ctx->tr("panels.log.generatedExecutable");
         generated.Replace("{path}", toWxString(output));
-        m_ctx->getUIManager().getCompilerLog().add(generated);
+        view().log(generated, CompilerLog::Style::Normal);
     }
     auto versions = "FBIde " + wxString(cmake::project.version);
     if (const auto* system = m_ctx->getCompilerManager().findSystem(config); system != nullptr && !system->version.empty()) {
         versions += ", " + system->version;
     }
     logDetail(versions + ", " + wxGetOsDescription());
-    m_ctx->getUIManager().getCompilerLog().add(text, style);
+    view().log(text, style);
 }
 
 void BuildReport::showProgress(const wxString& text) const {
-    m_ctx->getUIManager().getMainFrame()->SetStatusText(m_project.empty() ? text : m_project + ": " + text);
+    view().setStatus(m_project.empty() ? text : m_project + ": " + text);
 }
 
 void BuildReport::setShare(const double share) const {
-    m_ctx->getUIManager().getStatusBar().setProgress((static_cast<double>(m_index) + share) / static_cast<double>(m_count));
+    view().setProgress((static_cast<double>(m_index) + share) / static_cast<double>(m_count));
 }
 
 auto BuildReport::summary(const wxString& title, const bool withFiles) const -> wxString {

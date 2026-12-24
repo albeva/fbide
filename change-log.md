@@ -8,6 +8,7 @@
 - Added projects that use other projects. They are built first, and the toolbar lets you choose which one to build.
 - Added commands that run before and after a build, and resource scripts (`.rc`) on Windows.
 - Added "Rebuild", "Clean" and "Compile file" for projects to the Run menu.
+- Added `fbide build`, `fbide run` and `fbide clean` for a project file on the command line. They use the settings of FBIde and the project, and write to the console.
 - Added messages of gcc and the assembler to the list of errors.
 - Changed the compiler log from a window to a tab next to the messages, with one line for each step, colours and a summary.
 - Changed the names of "Compile" and "Compile & run" to "Build" and "Build & Run".

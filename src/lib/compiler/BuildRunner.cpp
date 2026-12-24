@@ -5,10 +5,10 @@
 // https://github.com/albeva/fbide
 //
 #include "BuildRunner.hpp"
+#include "BuildView.hpp"
+#include "CompilerManager.hpp"
 #include "ResourceScript.hpp"
 #include "app/Context.hpp"
-#include "ui/CompilerLog.hpp"
-#include "ui/UIManager.hpp"
 #include "utils/BackgroundWorker.hpp"
 #include "utils/PathConversions.hpp"
 using namespace fbide;
@@ -43,7 +43,7 @@ BuildRunner::~BuildRunner() {
 void BuildRunner::start() {
     m_running = true;
     m_job.report.start();
-    m_ctx.getUIManager().setCompilerState(UIState::Compiling);
+    m_ctx.getCompilerManager().getView().setState(UIState::Compiling);
     m_job.report.showProgress(m_ctx.tr("status.compiling"));
     m_worker.run(
         [this] {
@@ -198,10 +198,10 @@ void BuildRunner::onLinked(const Outcome& outcome) {
     // characters. It then says that the linker was not found.
     const bool notFound = std::ranges::any_of(outcome.result.output, [](const wxString& line) { return line.Contains("error 91:"); });
     if (constexpr std::size_t kLong = 25000; !outcome.success && link.command.length() > kLong && (notFound || !outcome.result.launched)) {
-        m_job.report.addMessages({
-            { .severity = FbcSeverity::Error, .text = m_ctx.tr("project.build.tooManyFiles") },
-            { .text = m_ctx.tr("project.build.tooManyFilesHint") },
-        });
+        const auto hint = m_ctx.tr("project.build.tooManyFilesHint");
+        m_job.report.addProblem(m_ctx.tr("project.build.tooManyFiles"));
+        m_job.report.addMessages({ { .text = hint } });
+        m_ctx.getCompilerManager().getView().log(hint, CompilerLog::Style::Normal);
         return;
     }
 #endif
@@ -244,14 +244,13 @@ void BuildRunner::onCommandDone(const wxString& failure) {
 }
 
 void BuildRunner::showMessages(const Outcome& outcome, const fs::path& file) {
-    auto messages = outcome.messages;
-    if (!outcome.success && (messages.empty() || outcome.result)) { // no error, but no file either
+    m_job.report.addMessages(outcome.messages);
+    if (!outcome.success && (outcome.messages.empty() || outcome.result)) { // no error, but no file either
         auto text = m_ctx.tr(outcome.result.launched ? "project.build.noResult" : "project.build.notStarted");
         text.Replace("{file}", nameOf(file));
         text.Replace("{code}", std::to_string(outcome.result.exitCode));
-        messages.push_back({ .severity = FbcSeverity::Error, .text = text });
+        m_job.report.addProblem(text);
     }
-    m_job.report.addMessages(std::move(messages));
 }
 
 void BuildRunner::finish() {
@@ -275,6 +274,7 @@ void BuildRunner::save() const {
 void BuildRunner::onFinished() {
     using Style = CompilerLog::Style;
     auto& report = m_job.report;
+    auto& view = m_ctx.getCompilerManager().getView();
     const bool success = !m_failed && !m_halted;
     if (success && !m_job.isLast) {
         if (countSteps() == 0) {
@@ -297,12 +297,12 @@ void BuildRunner::onFinished() {
         status = report.summary(m_ctx.tr("project.build.done"), true);
     }
     if (success && report.isUpToDate()) {
-        m_ctx.getUIManager().getCompilerLog().add(status, style); // no need to say with what nothing was done
+        view.log(status, style); // no need to say with what nothing was done
     } else {
         report.logEnd(status, style, m_job.config, success && m_plan.link ? m_plan.link->output : fs::path {});
     }
-    m_ctx.getUIManager().setCompilerState(UIState::None);
-    m_ctx.getUIManager().getMainFrame()->SetStatusText(status);
+    view.setState(UIState::None);
+    view.setStatus(status);
     m_onEnd(success);
 }
 

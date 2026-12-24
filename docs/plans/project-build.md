@@ -973,6 +973,29 @@ Each phase leaves FBIde usable. Details, acceptance criteria and state are in
 5. **Dependencies.** Projects that use other projects: first building them, then showing
    and editing them in the tree.
 
+### Command line
+
+`fbide build snake.fbp`, `fbide run snake.fbp` and `fbide clean snake.fbp` are for scripts and CI, next to the
+`format` command. They do the same as Build, Build & Run and Clean in the window, with the same code:
+
+- They take the settings of FBIde, and the target, compiler configuration and run parameters that the user chose in
+  the window. `--target Release` uses another target without storing it.
+- They build the `.fbp` that is given, also when another project was chosen in the window to be built.
+- The console shows what the log does, without the details unless `--verbose` is given. What the window shows in a
+  message box goes to stderr.
+- Nothing asks. Without a main file, compiler or make, the command fails with a message.
+- The exit code is 0 or 1, and for `run` that of the program. The program shares the console with FBIde, so the
+  `<$terminal>` of the run command is empty.
+- Ctrl+C ends the compilers. A program that runs gets it itself.
+
+On Windows `fbide.exe` is a program with windows, so a prompt doesn't wait for it. The output comes after the prompt,
+and at the end FBIde sends Enter to the console to get a new one, as `format` and `--help` do. As a build takes longer
+than those, it doesn't when the user has typed something meanwhile, which Enter could run, or when the shell waits, as
+in a batch file. `run` shares the keyboard with the prompt. When that matters, or the exit code,
+`start /b /wait fbide ...` waits, or `fbide ... | Out-Host` in PowerShell.
+When there is no console at all, as the parent is another program with windows, the program of the user gets one of its
+own. On Linux the commands need a display, as `format` does, since GTK starts first.
+
 ### Tests
 
 Unit tests for each class without UI. In addition `BuildPlanFbcTests` builds small projects with
@@ -980,7 +1003,8 @@ a real compiler. It is skipped unless the environment variable `FBIDE_TEST_FBC` 
 `ProjectBuildTests`, `ProjectCommandTests` and `ProjectDependencyTests` in `tests/ui` run whole builds with a
 program that plays `fbc`. `ProjectDependencyFbcTests` builds projects that use each other with a real compiler,
 and runs them. `ProjectMethodTests` and `ProjectMethodFbcTests` are the same for the other ways to build, with a
-program that plays make and with the real one. `ProjectUsedTests` works with the used projects in the tree.
+program that plays make and with the real one. `ProjectUsedTests` works with the used projects in the tree. `ProjectCommandLineTests` runs
+the commands for the console without a main frame.
 
 ## Recommended additions
 
@@ -991,8 +1015,6 @@ settings of libraries, IntelliSense that follows the project.
 
 For later, each on its own:
 
-- `fbide build snake.fbp` on the command line, for scripts and CI. Next to the existing
-  `format` command.
 - Export of the build commands as a script, for people without FBIde.
 - Flags for a single file.
 - Errors marked in the tree and in the editor margin.

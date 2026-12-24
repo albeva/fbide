@@ -86,6 +86,8 @@ thread" and you should preserve that invariant when adding new code.
 3. Configure logging (debug: floating `wxLogWindow`; release: file).
 4. Construct `Context(fbidePath, cli.idePath, cli.configPath)`.
 5. `--cfg=<spec>` — print value, exit. No window, no IPC, no splash.
+   The same for `format <file>`. For `build`, `run` and `clean` a
+   `ProjectCommand` starts, which needs the event loop, see @ref compiler.
 6. `InstanceHandler` check unless `--new-window` — forward files and
    exit if another FBIde is already running. (`InstanceHandler`
    itself is conditional state on `App`, not on `Context`.)

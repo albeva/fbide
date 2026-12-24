@@ -17,6 +17,7 @@ class BuildReport;
 struct BuildRequest;
 class BuildRunner;
 class BuildTask;
+class BuildView;
 class CompilerConfigCatalog;
 struct CompileJob;
 struct ResolvedCompilerConfig;
@@ -50,6 +51,9 @@ class FbcAsyncDetect;
  * in-flight build explicitly (`UIManager::onClose` → `shutDown`);
  * `~BuildTask` then severs the async callback so a late `OnTerminate`
  * can't touch the freed task.
+ *
+ * **Output:** all that a build or run shows goes to a `BuildView`, which is the window unless a command like
+ * `fbide build` sets another one. That one can't ask the user anything, so what would do so fails there.
  *
  * See @ref compiler.
  */
@@ -87,6 +91,17 @@ public:
 
     /// Compile active document as temp file, run, then clean up.
     void quickRun();
+
+    /// Where builds and runs show what they do.
+    [[nodiscard]] auto getView() const -> BuildView& { return *m_view; }
+    /// Use `view` instead of the window. Only before the first build.
+    void setView(std::unique_ptr<BuildView> view);
+
+    /// Whether something is built or run, or about to be.
+    [[nodiscard]] auto isBusy() const -> bool;
+
+    /// Whether the last build or clean of a project got to its end.
+    [[nodiscard]] auto hasSucceeded() const -> bool { return m_succeeded; }
 
     /// Kill active compile or run task
     void killProcess();
@@ -384,10 +399,12 @@ private:
 
     Context& m_ctx;                                   ///< Application context.
     std::unique_ptr<CompilerConfigCatalog> m_catalog; ///< Resolved view of `[compiler]` + `[compiler/*]`.
+    std::unique_ptr<BuildView> m_view;                ///< Never null.
     std::unique_ptr<ProjectBuild> m_build;            ///< While a project is built. The next two use its report.
     std::unique_ptr<BuildTask> m_task;                ///< In-flight task (`nullptr` when idle).
     std::unique_ptr<BuildRunner> m_runner;            ///< Compiles for `m_task` when a project is built in steps.
     std::optional<ProjectBase::Id> m_waitingToBuild;  ///< Project of `waitForSystem`, while it waits.
+    bool m_succeeded = false;                         ///< See `hasSucceeded`.
     std::shared_ptr<SourceQuery> m_sourceQuery;       ///< The last one, which may have its answer.
 #ifdef __WXMSW__
     std::unique_ptr<FbcAsyncDetect> m_detect;         ///< In-flight first-run async fbc detection (detached on teardown).

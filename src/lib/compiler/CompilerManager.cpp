@@ -22,6 +22,7 @@
 #include "FbcOutput.hpp"
 #include "MakeCommand.hpp"
 #include "SourceQuery.hpp"
+#include "WindowBuildView.hpp"
 #include "app/Context.hpp"
 #include "config/ConfigManager.hpp"
 #include "document/Document.hpp"
@@ -30,7 +31,6 @@
 #include "document/DocumentPath.hpp"
 #include "editor/Editor.hpp"
 #include "settings/SettingsDialog.hpp"
-#include "ui/CompilerLog.hpp"
 #include "ui/UIManager.hpp"
 #include "utils/BackgroundWorker.hpp"
 #include "utils/PathConversions.hpp"
@@ -63,6 +63,7 @@ struct CompilerManager::ProjectBuild final {
 CompilerManager::CompilerManager(Context& ctx)
 : m_ctx(ctx)
 , m_catalog(std::make_unique<CompilerConfigCatalog>(ctx.getConfigManager()))
+, m_view(std::make_unique<WindowBuildView>(ctx))
 , m_worker(std::make_unique<BackgroundWorker>()) {
     m_catalog->reload();
 }
@@ -86,6 +87,14 @@ CompilerManager::~CompilerManager() {
 // Public API
 // ---------------------------------------------------------------------------
 
+void CompilerManager::setView(std::unique_ptr<BuildView> view) {
+    m_view = std::move(view);
+}
+
+auto CompilerManager::isBusy() const -> bool {
+    return m_waitingToBuild || m_build != nullptr || (m_task && m_task->isRunning()) || (m_runner && m_runner->isRunning());
+}
+
 void CompilerManager::compile() {
     build(ProjectBase::Capability::Compile);
 }
@@ -103,6 +112,7 @@ void CompilerManager::build(const ProjectBase::Capability action, const bool isA
     if (project == nullptr) {
         return;
     }
+    m_succeeded = false;
     if (!project->isEphemeral()) {
         buildProject(static_cast<Project&>(*project), action, isAsked);
         return;
@@ -219,7 +229,7 @@ auto CompilerManager::canGoOn() -> bool {
         const auto status = build.report.summary(m_ctx.tr("project.build.stopped"));
         const auto message = m_ctx.tr("project.build.settingsChanged");
         build.report.addMessages({ { .severity = FbcSeverity::Error, .text = message } });
-        m_ctx.getUIManager().getCompilerLog().add(message);
+        m_view->log(message, CompilerLog::Style::Normal);
         endBuild(status, CompilerLog::Style::Warning);
         return false;
     }
@@ -250,15 +260,17 @@ void CompilerManager::buildNext() {
 
 void CompilerManager::endBuild(const wxString& status, const CompilerLog::Style style) {
     if (!status.empty()) {
-        m_ctx.getUIManager().getCompilerLog().add(status, style);
+        m_view->log(status, style);
     }
+    m_succeeded = style == CompilerLog::Style::Success;
     m_build.reset();
-    m_ctx.getUIManager().setCompilerState(UIState::None);
-    m_ctx.getUIManager().getMainFrame()->SetStatusText(status);
+    m_view->setState(UIState::None);
+    m_view->setStatus(status);
 }
 
 void CompilerManager::onProjectBuilt(const bool success) {
     if (!success || ++m_build->current == m_build->parts.size()) {
+        m_succeeded = success;
         m_build.reset();
         return;
     }
@@ -332,7 +344,7 @@ void CompilerManager::continueBuild() {
 }
 
 void CompilerManager::prepareOutput(const Project& project, const FbcSystem& system, std::function<void()> then) {
-    m_ctx.getUIManager().setCompilerState(UIState::Compiling);
+    m_view->setState(UIState::Compiling);
     m_build->report.showProgress(m_ctx.tr("status.compiling"));
     const auto folder = project.getOutputPath(system).parent_path();
     m_worker->run(
@@ -398,7 +410,7 @@ void CompilerManager::onMade() {
     problem.Replace("{file}", toWxString(output));
     if (!isLast) {
         if (!isThere && project.getOutputType() != BuildSettings::OutputType::Executable) { // the next project needs it
-            build.report.addMessages({ { .severity = FbcSeverity::Error, .text = problem } });
+            build.report.addProblem(problem);
             endBuild(build.report.summary(m_ctx.tr("project.build.failed")), CompilerLog::Style::Error);
             return;
         }
@@ -407,8 +419,8 @@ void CompilerManager::onMade() {
     }
     const auto status = build.report.summary(m_ctx.tr("project.build.done"));
     build.report.logEnd(status, CompilerLog::Style::Success, cfg, isThere ? output : std::filesystem::path {});
-    m_ctx.getUIManager().setCompilerState(UIState::None);
-    m_ctx.getUIManager().getMainFrame()->SetStatusText(status);
+    m_view->setState(UIState::None);
+    m_view->setStatus(status);
     const bool isRun = build.run;
     onProjectBuilt(true); // `build` and `project` may be gone after this
     auto* built = m_task->getProject();
@@ -487,6 +499,7 @@ void CompilerManager::clean(const bool isAsked) {
     if (active == nullptr) {
         return;
     }
+    m_succeeded = false;
     auto& project = static_cast<Project&>(*active);
     if (!waitForSystem(project, [this] { clean(); })) { // the name of the output depends on it
         return;
@@ -542,9 +555,8 @@ void CompilerManager::startClean(Project& project, const FbcSystem& system, cons
         cleanWithMake(project, BuildCommands::forProject(project, system, m_ctx.getConfigManager(), make));
         return;
     }
-    auto& ui = m_ctx.getUIManager();
-    ui.setCompilerState(UIState::Compiling);
-    ui.getMainFrame()->SetStatusText(m_ctx.tr("project.build.cleaning"));
+    m_view->setState(UIState::Compiling);
+    m_view->setStatus(m_ctx.tr("project.build.cleaning"));
     const auto files = BuiltFiles::of(project, system);
     m_worker->run(
         [files] { return cleanBuild(files); },
@@ -556,10 +568,12 @@ void CompilerManager::startClean(Project& project, const FbcSystem& system, cons
             } else if (!m_build->parts.empty()) {
                 buildNext();
             } else {
-                endBuild({});
-                m_ctx.getUIManager().getMainFrame()->SetStatusText(
-                    result.kept.empty() ? m_ctx.tr("project.build.cleaned") : wxString::Format(m_ctx.tr("project.build.cleanedExcept"), name(result.kept))
-                );
+                const auto status = result.kept.empty() ? m_ctx.tr("project.build.cleaned") : wxString::Format(m_ctx.tr("project.build.cleanedExcept"), name(result.kept));
+                endBuild({}, CompilerLog::Style::Success);
+                m_view->setStatus(status);
+                if (!m_view->isInteractive()) { // else the log goes on showing the last build
+                    m_view->log(status, CompilerLog::Style::Success);
+                }
             }
         }
     );
@@ -614,7 +628,7 @@ void CompilerManager::run() {
     if (auto* opened = doc == nullptr ? static_cast<Project*>(project) : nullptr;
         opened != nullptr && opened->getBuildSettings().method == BuildSettings::Method::Makefile && opened->hasRunRule()) {
         if (ensureRunnable(opened->getCompilerConfig(nullptr))) {
-            m_ctx.getUIManager().getCompilerLog().clear();
+            m_view->clearLog();
             runWithMake(*opened); // a rule that needs the program builds it
         }
         return;
@@ -640,7 +654,7 @@ void CompilerManager::run() {
     }
 
     const auto directory = doc != nullptr ? artefact.parent_path() : static_cast<const Project*>(project)->getRunDirectory(getSystem(cfg));
-    m_ctx.getUIManager().getCompilerLog().clear();
+    m_view->clearLog();
     m_task = std::make_unique<BuildTask>(m_ctx, *project, doc);
     m_task->run(toWxString(artefact), toWxString(directory), false);
 }
@@ -901,6 +915,10 @@ void CompilerManager::linkBundledHelpFile() const {
 }
 
 void CompilerManager::promptConfigure(const wxString& titleKey, const wxString& messageKey, const wxString& target) const {
+    if (!m_view->isInteractive()) {
+        m_view->showProblem(m_ctx.tr(titleKey), {}); // the message asks
+        return;
+    }
     wxRichMessageDialog dlg(
         m_ctx.getUIManager().getMainFrame(),
         m_ctx.tr(messageKey),
@@ -976,7 +994,7 @@ void CompilerManager::goToError(const int line, const wxString& fileName) const 
 // ---------------------------------------------------------------------------
 
 auto CompilerManager::getActiveProject(const ProjectBase::Capability action) const -> ProjectBase* {
-    if (m_waitingToBuild || m_build != nullptr || (m_task && m_task->isRunning()) || (m_runner && m_runner->isRunning())) {
+    if (isBusy()) {
         return nullptr;
     }
     auto* project = m_ctx.getWorkspaceManager().getActiveProject();
@@ -999,8 +1017,8 @@ auto CompilerManager::waitForSystem(const Project& project, std::function<void()
     });
     if (asked) {
         m_waitingToBuild = project.getId();
-        m_ctx.getUIManager().setCompilerState(UIState::Compiling);
-        m_ctx.getUIManager().getMainFrame()->SetStatusText(m_ctx.tr("status.compiling"));
+        m_view->setState(UIState::Compiling);
+        m_view->setStatus(m_ctx.tr("status.compiling"));
     }
     return !asked;
 }
@@ -1020,8 +1038,8 @@ void CompilerManager::waitForSourceOptions(const Project& project, std::vector<c
         return active != nullptr ? active->getId() : ProjectBase::Id {};
     };
     m_waitingToBuild = project.getId();
-    m_ctx.getUIManager().setCompilerState(UIState::Compiling);
-    m_ctx.getUIManager().getMainFrame()->SetStatusText(m_ctx.tr("status.compiling"));
+    m_view->setState(UIState::Compiling);
+    m_view->setStatus(m_ctx.tr("status.compiling"));
     askSourceOptions(project, std::move(projects), [this, id = project.getId(), then = std::move(then), activeId, before = activeId()] {
         if (m_waitingToBuild != id) {
             return; // stopped
@@ -1099,8 +1117,8 @@ auto CompilerManager::endWaiting() -> bool {
         return false;
     }
     m_waitingToBuild.reset();
-    m_ctx.getUIManager().setCompilerState(UIState::None);
-    m_ctx.getUIManager().getMainFrame()->SetStatusText(wxEmptyString);
+    m_view->setState(UIState::None);
+    m_view->setStatus({});
     return true;
 }
 
@@ -1200,6 +1218,10 @@ auto CompilerManager::defaultProcessCount() -> unsigned {
 }
 
 auto CompilerManager::askMainFile(Project& project, const std::vector<const Project::Node*>& modules) const -> bool {
+    if (!m_view->isInteractive()) {
+        showBuildProblem(project, m_ctx.tr("project.build.noMainFile"));
+        return false;
+    }
     wxArrayString names;
     for (const auto* module : modules) {
         names.Add(toWxString(module->path.lexically_relative(project.getRoot()->path)));
@@ -1224,7 +1246,7 @@ auto CompilerManager::isOpen(const Project& project, const ProjectBase::Id id) c
 }
 
 void CompilerManager::showBuildProblem(const wxString& message) const {
-    wxMessageBox(message, m_ctx.tr("project.build.title"), wxICON_EXCLAMATION | wxOK, m_ctx.getUIManager().getMainFrame());
+    m_view->showProblem(message, m_ctx.tr("project.build.title"));
 }
 
 void CompilerManager::showBuildProblem(const Project& project, const wxString& message) const {

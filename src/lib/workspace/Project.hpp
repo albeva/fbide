@@ -92,6 +92,8 @@ public:
     /// Change the options, and write them to `options.ini` when they differ. This
     /// is no change to the project, so the listener isn't called.
     void setOptions(ProjectOptions options);
+    /// Build `target` instead of the one that the user chose, without storing that.
+    void useTarget(BuildTarget::Id target);
 
     /// Call `listener` after each change to the project itself: its name, or the
     /// files and folders in the tree. Replaces the previous listener.

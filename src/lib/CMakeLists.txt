@@ -37,9 +37,12 @@ target_sources(fbide_lib
     compiler/FbcOutput.cpp
     compiler/CompilerConfigCatalog.cpp
     compiler/CompilerManager.cpp
+    compiler/ConsoleBuildView.cpp
     compiler/FbcAutoDetect.cpp
+    compiler/ProjectCommand.cpp
     compiler/ResourceScript.cpp
     compiler/RunCommand.cpp
+    compiler/WindowBuildView.cpp
     config/ConfigManager.cpp
     config/ConfigStrategy.cpp
     config/FileHistory.cpp
@@ -165,6 +168,7 @@ target_sources(fbide_lib
     compiler/BuildReport.hpp
     compiler/BuildRunner.hpp
     compiler/BuildTask.hpp
+    compiler/BuildView.hpp
     compiler/CommandRunner.hpp
     compiler/CompileCommand.hpp
     compiler/FbcDefines.hpp
@@ -173,10 +177,13 @@ target_sources(fbide_lib
     compiler/FbcOutput.hpp
     compiler/CompilerConfigCatalog.hpp
     compiler/CompilerManager.hpp
+    compiler/ConsoleBuildView.hpp
     compiler/FbcAutoDetect.hpp
+    compiler/ProjectCommand.hpp
     compiler/ResourceScript.hpp
     compiler/QuoteUtils.hpp
     compiler/RunCommand.hpp
+    compiler/WindowBuildView.hpp
     config/ConfigManager.hpp
     config/ConfigStrategy.hpp
     config/FileHistory.hpp

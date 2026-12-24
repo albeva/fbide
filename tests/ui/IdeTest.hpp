@@ -47,6 +47,12 @@ private:
 class IdeTest : public testing::Test {
 protected:
     void SetUp() override {
+        createContext();
+        m_ctx->getUIManager().createMainFrame();
+    }
+
+    /// All that a command without a window has.
+    void createContext() {
         m_dir = std::filesystem::temp_directory_path() / ("fbide-ui-tests-" + std::to_string(wxGetProcessId()));
         std::filesystem::remove_all(m_dir);
         std::filesystem::create_directories(m_dir);
@@ -61,7 +67,6 @@ protected:
         config["window"]["width"] = 800;
         config["window"]["height"] = 600;
         lexer::setFbKeywords(m_ctx->getConfigManager().keywords().at("groups"));
-        m_ctx->getUIManager().createMainFrame();
     }
 
     void TearDown() override {

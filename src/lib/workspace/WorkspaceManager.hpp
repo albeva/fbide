@@ -99,6 +99,9 @@ public:
     /// The currently open persistent project, or nullptr when none is open.
     [[nodiscard]] auto getProject() const -> Project* { return m_project.get(); }
 
+    /// Use `project` without a window, for a command: nothing is shown, and its session is left alone.
+    void setProject(std::unique_ptr<Project> project) { m_project = std::move(project); }
+
     /// The project that is built and run: the open one, or the one of those it uses that the user
     /// chose instead. Null when none is open.
     [[nodiscard]] auto getProjectToBuild() const -> Project*;

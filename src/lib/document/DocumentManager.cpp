@@ -1121,7 +1121,7 @@ auto DocumentManager::prepareToQuit() -> bool {
 }
 
 auto DocumentManager::getActive() const -> Document* {
-    return m_notebook->activeDocument();
+    return m_notebook != nullptr ? m_notebook->activeDocument() : nullptr;
 }
 
 auto DocumentManager::getCount() const -> size_t {

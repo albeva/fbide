@@ -228,14 +228,19 @@ auto compile(std::vector<std::string> arguments) -> int {
     return arguments.front() == "--version" ? 0 : 1;
 }
 
-// Plays the part of a program: writes the folder it runs in and its arguments to `file`.
+// Plays the part of a program: writes the folder it runs in and its arguments to `file`. An argument
+// like "exit=3" has the exit code.
 auto recordRun(const std::string& file, const std::vector<std::string>& arguments) -> int {
     std::ofstream out(file);
     out << std::filesystem::current_path().generic_string() << "\n";
+    int result = 0;
     for (const auto& argument : arguments) {
         out << argument << "\n";
+        if (argument.starts_with("exit=")) {
+            result = std::atoi(argument.c_str() + 5);
+        }
     }
-    return 0;
+    return result;
 }
 
 auto main(int argc, char** argv) -> int {

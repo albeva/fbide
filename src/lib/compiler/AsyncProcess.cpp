@@ -116,6 +116,17 @@ auto AsyncProcess::execShell(
     return self;
 }
 
+auto AsyncProcess::execInConsole(
+    const wxString& command, const wxString& workingDir, wxEnvVariableHashMap variables, Callback&& callback
+) -> AsyncProcess* {
+    auto* self = new AsyncProcess(std::move(callback));
+    // Not in a group of its own: that would keep Ctrl+C from it, and on Unix the terminal too.
+    if (!self->exec(command, wxExecuteEnv { .cwd = workingDir, .env = std::move(variables) }, false, wxEXEC_ASYNC)) {
+        return nullptr;
+    }
+    return self;
+}
+
 AsyncProcess::AsyncProcess(Callback&& callback)
 : wxProcess(nullptr)
 , m_callback(std::move(callback))
@@ -131,7 +142,8 @@ AsyncProcess::AsyncProcess(Callback&& callback)
 auto AsyncProcess::exec(
     const wxString& command,
     const wxExecuteEnv& env,
-    const bool redirect
+    const bool redirect,
+    const int flags
 ) -> bool {
     if (redirect) {
         Redirect();
@@ -140,7 +152,7 @@ auto AsyncProcess::exec(
 #endif
     }
 
-    const long pid = wxExecute(command, wxEXEC_ASYNC | wxEXEC_MAKE_GROUP_LEADER, this, &env);
+    const long pid = wxExecute(command, flags, this, &env);
 
     if (pid == 0) {
         m_callback(ProcessResult {});

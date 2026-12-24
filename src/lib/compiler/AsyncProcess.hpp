@@ -75,6 +75,16 @@ public:
         Callback&& callback
     ) -> AsyncProcess*;
 
+    /// Launch a program of the user in the console that FBIde was started from. They share it, so the
+    /// program can read from it, and gets Ctrl+C too.
+    /// @param variables The environment. Empty = inherit.
+    static auto execInConsole(
+        const wxString& command,
+        const wxString& workingDir,
+        wxEnvVariableHashMap variables,
+        Callback&& callback
+    ) -> AsyncProcess*;
+
     /// End the process and all processes that it has started, without waiting for that.
     void kill();
 
@@ -93,12 +103,14 @@ private:
     /// @param command    The command line to execute.
     /// @param env        Working directory and environment. What is empty is inherited.
     /// @param redirect   If true, capture stdout/stderr into ProcessResult::output.
+    /// @param flags      For wxExecute.
     /// @return true if launched; false if launch failed (in which case the
     ///         callback has fired and the object has deleted itself).
     auto exec(
         const wxString& command,
         const wxExecuteEnv& env,
-        bool redirect
+        bool redirect,
+        int flags = wxEXEC_ASYNC | wxEXEC_MAKE_GROUP_LEADER
     ) -> bool;
 
     /// wxProcess hook — invoked when the child process exits. Calls `m_callback`

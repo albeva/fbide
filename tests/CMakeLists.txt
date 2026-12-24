@@ -99,6 +99,7 @@ add_executable(ui-tests
     ui/EditorKeywordMatchTests.cpp
     ui/EditorTests.cpp
     ui/EditorPerfTests.cpp
+    ui/ProjectCommandLineTests.cpp
     ui/ProjectSettingsTests.cpp
     ui/ProjectTreeTests.cpp
     ui/ProjectWizardTests.cpp

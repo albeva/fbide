@@ -15,9 +15,11 @@ output. It is asynchronous end-to-end — the UI never blocks on
 | `BuildTask`         | One-shot, owned by `CompilerManager::m_task`. | Per-operation state: source, log, exit handling. |
 | `CompileCommand`    | Stack-local helper.   | Substitutes `<$fbc>`, `<$file>` etc. into the config template.     |
 | `RunCommand`        | Stack-local helper.   | Substitutes `<$exe>`, `<$param>` for the run step.                 |
+| `BuildView`         | Stable, owned by `CompilerManager`. | Where all of them show what they do: the window, or the console. |
+| `ProjectCommand`    | Owned by `App`, for a command. | `fbide build`, `run` and `clean`, see [Command line](#command-line). |
 | `AsyncProcess`      | Self-deleting (wxProcess). | wraps `wxExecute`; redirects stdout/stderr; one-shot callback. |
 
-`CompilerManager` is the only piece kept long-term. Everything else is
+Of these, only `CompilerManager` and its `BuildView` are kept long-term. Everything else is
 owned by the in-flight task.
 
 ## Single in-flight invariant
@@ -139,6 +141,16 @@ title, `logStep` adds a call of the compiler, and `logEnd` the file that
 was made, the versions of FBIde, fbc and the system, and the summary.
 `CommandRunner` adds the output of a command as it comes, and
 `BuildTask::run` the program that runs, with its exit code.
+
+## Command line {#command-line}
+
+`fbide build|run|clean <project>` runs the same code without a main frame. `App` creates a `ProjectCommand`,
+which gives `CompilerManager` a `ConsoleBuildView` in place of the `WindowBuildView`, loads the project, and starts the
+build from the event loop. When nothing runs any more, it ends FBIde with the exit code.
+
+So nothing here may use the main frame, the log or the status bar directly: go through
+`CompilerManager::getView`. What asks the user something has to check `BuildView::isInteractive` first, and
+fail with a message when that is false.
 
 ## Background thread
 

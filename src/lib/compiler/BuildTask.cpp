@@ -6,15 +6,13 @@
 //
 #include "BuildTask.hpp"
 #include "BuildPlan.hpp"
+#include "BuildView.hpp"
 #include "CompilerManager.hpp"
 #include "RunCommand.hpp"
 #include "app/Context.hpp"
-#include "config/ConfigManager.hpp"
 #include "document/Document.hpp"
 #include "document/DocumentManager.hpp"
 #include "document/DocumentPath.hpp"
-#include "ui/CompilerLog.hpp"
-#include "ui/UIManager.hpp"
 #include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
 
@@ -246,10 +244,12 @@ void BuildTask::finishBuild() {
     // build (e.g. #cmdline "-dll") produces no exe at the expected path. Alert
     // instead of trying to run a file that was never created.
     if (!wxFileExists(m_compiledFile)) {
-        m_ctx.getUIManager().getCompilerLog().add(m_ctx.tr("messages.noExecutable"), CompilerLog::Style::Error);
+        view().log(m_ctx.tr("messages.noExecutable"), CompilerLog::Style::Error);
         clearStatus();
         cleanupTempFiles();
-        wxMessageBox(m_ctx.tr("messages.noExecutable"), m_ctx.tr("common.message"), wxICON_EXCLAMATION);
+        if (view().isInteractive()) { // else the log is all there is
+            view().showProblem(m_ctx.tr("messages.noExecutable"), m_ctx.tr("common.message"));
+        }
         return;
     }
 
@@ -273,28 +273,28 @@ void BuildTask::run(const wxString& executablePath, const wxString& directory, c
 
     if (!wxDirExists(directory)) {
         clearStatus();
-        wxMessageBox(wxString::Format(m_ctx.tr("messages.noRunDirectory"), directory), m_ctx.tr("common.message"), wxICON_EXCLAMATION);
+        view().showProblem(wxString::Format(m_ctx.tr("messages.noRunDirectory"), directory), m_ctx.tr("common.message"));
         return;
     }
 
     const auto cmdStr = buildRunCommand(executablePath);
-    auto& log = m_ctx.getUIManager().getCompilerLog();
-    log.add(m_ctx.tr("commands.run.name") + ": " + wxFileName(executablePath).GetFullName(), CompilerLog::Style::Title);
-    log.add(cmdStr, CompilerLog::Style::Detail);
+    view().log(m_ctx.tr("commands.run.name") + ": " + wxFileName(executablePath).GetFullName(), CompilerLog::Style::Title);
+    view().log(cmdStr, CompilerLog::Style::Detail);
     m_started = std::chrono::steady_clock::now();
 
     m_running = true;
-    m_ctx.getUIManager().setCompilerState(UIState::Running);
+    view().setState(UIState::Running);
     auto runningStatus = m_ctx.tr("status.running");
     runningStatus.Replace("{file}", wxFileName(executablePath).GetFullName());
-    m_ctx.getUIManager().getMainFrame()->SetStatusText(runningStatus);
-    const auto onEnd = [this](const ProcessResult& result) {
+    view().setStatus(runningStatus);
+    auto onEnd = [this](const ProcessResult& result) {
         m_process = nullptr;
-        m_ctx.getUIManager().setCompilerState(UIState::None);
+        view().setState(UIState::None);
         m_running = false;
         onRunFinished(result);
     };
-    m_process = AsyncProcess::exec(cmdStr, directory, false, onEnd, m_runEnvironment);
+    m_process = view().isInteractive() ? AsyncProcess::exec(cmdStr, directory, false, std::move(onEnd), m_runEnvironment)
+                                       : AsyncProcess::execInConsole(cmdStr, directory, m_runEnvironment, std::move(onEnd));
 }
 
 // ---------------------------------------------------------------------------
@@ -316,7 +316,7 @@ void BuildTask::startCompiler(const CompileJob& job) {
 
     m_running = true;
     m_compiling = true;
-    m_ctx.getUIManager().setCompilerState(UIState::Compiling);
+    view().setState(UIState::Compiling);
     m_report->showProgress(m_ctx.tr("status.compiling"));
 
     // The log has the version of the compiler. It is known already, or soon.
@@ -329,7 +329,7 @@ void BuildTask::startCompiler(const CompileJob& job) {
 
 void BuildTask::onCompileFinished(const ProcessResult& result) {
     const auto directory = toFsPath(m_job.directory);
-    m_ctx.getUIManager().getCompilerLog().addOutput(result.output, directory);
+    view().logOutput(result.output, directory);
     m_report->addMessages(readMessages(result.output, directory), getProject() != nullptr);
 
     if (m_stopped && (!result || !m_job.commands.after.empty())) {
@@ -365,7 +365,7 @@ void BuildTask::onCompileFinished(const ProcessResult& result) {
 }
 
 void BuildTask::endBuild() {
-    m_ctx.getUIManager().setCompilerState(UIState::None);
+    view().setState(UIState::None);
     m_running = false;
     m_compiling = false;
 }
@@ -385,7 +385,7 @@ void BuildTask::onBuilt() {
         auto text = m_ctx.tr("project.build.noResult");
         text.Replace("{file}", m_job.output);
         text.Replace("{code}", "0");
-        m_report->addMessages({ { .severity = FbcSeverity::Error, .text = text } });
+        m_report->addProblem(text);
         onFailed(m_report->summary(m_ctx.tr("project.build.failed")));
         return;
     }
@@ -414,33 +414,22 @@ void BuildTask::onRunFinished(const ProcessResult& result) {
     // The program has exited — clear the "Running..." status.
     clearStatus();
 
-    auto& log = m_ctx.getUIManager().getCompilerLog();
     if (!result.launched) {
-        log.add(m_ctx.tr("panels.log.executionFailed"), CompilerLog::Style::Error);
+        view().log(m_ctx.tr("panels.log.executionFailed"), CompilerLog::Style::Error);
     } else {
         auto exitLine = m_ctx.tr("panels.log.exitCodeLine");
         exitLine.Replace("{code}", wxString::Format("%d", result.exitCode));
-        log.add(exitLine + " (" + describeTime(m_started) + ")");
+        view().log(exitLine + " (" + describeTime(m_started) + ")", CompilerLog::Style::Normal);
     }
 
     if (!result.launched) {
         auto execError = m_ctx.tr("messages.execError");
         execError.Replace("{file}", wxFileName(m_compiledFile).GetFullName());
-        wxMessageBox(execError, m_ctx.tr("common.error"), wxICON_ERROR);
-    } else if (m_ctx.getConfigManager().config().get_or("commands.showExitCode", false)) {
-        wxString msg;
-        msg << result.exitCode;
-        wxMessageBox(msg, m_ctx.tr("messages.exitCode"));
+        view().showProblem(execError, m_ctx.tr("common.error"));
     }
 
     cleanupTempFiles();
-
-    auto* frame = m_ctx.getUIManager().getMainFrame();
-    frame->Raise();
-    frame->SetFocus();
-
-    // ProjectBase should probably have "active" document set, which could be focused,
-    // but we shouldn't try to manually guess here.
+    view().onProgramEnd(result);
 }
 
 // ---------------------------------------------------------------------------
@@ -452,7 +441,8 @@ auto BuildTask::buildRunCommand(const wxString& executablePath) const -> wxStrin
     // template + terminal; the parameters are what the user wants now.
     const auto* project = getProject();
     const auto parameters = project != nullptr ? project->getParameters() : wxString {};
-    return RunCommand::makeDefault(executablePath).build(m_config, m_runArguments.value_or(parameters));
+    const auto terminal = view().isInteractive() ? m_config.terminal : wxString {}; // else it runs in the one of FBIde
+    return RunCommand::makeDefault(executablePath).build(m_config.runCommand, terminal, m_runArguments.value_or(parameters));
 }
 
 void BuildTask::cleanupTempFiles() {
@@ -500,9 +490,13 @@ void BuildTask::kill() {
 
 void BuildTask::showOutcome(const wxString& outcome, const CompilerLog::Style style, const std::filesystem::path& output) const {
     m_report->logEnd(outcome, style, m_config, output);
-    m_ctx.getUIManager().getMainFrame()->SetStatusText(m_document == nullptr ? outcome : wxString {});
+    view().setStatus(m_document == nullptr ? outcome : wxString {});
 }
 
 void BuildTask::clearStatus() const {
-    m_ctx.getUIManager().getMainFrame()->SetStatusText(wxEmptyString);
+    view().setStatus({});
+}
+
+auto BuildTask::view() const -> BuildView& {
+    return m_ctx.getCompilerManager().getView();
 }

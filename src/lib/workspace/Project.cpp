@@ -267,6 +267,11 @@ void Project::setOptions(ProjectOptions options) {
     }
 }
 
+void Project::useTarget(const BuildTarget::Id target) {
+    m_options.target = target;
+    loadDependencies(); // they may have others for it
+}
+
 auto Project::makeDocument(const fs::path& path) const -> std::unique_ptr<Document> {
     return std::make_unique<Document>(m_config, m_config.documentTypeForPath(path), nullptr);
 }

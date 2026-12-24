@@ -1887,6 +1887,17 @@ TEST_F(ProjectBuildFileTest, OptionsAreStoredNextToTheSession) {
     EXPECT_EQ(read(), text);
 }
 
+TEST_F(ProjectBuildFileTest, UseTargetStoresNothing) {
+    const auto project = load(demo() + "[targets]\na4Tn8Rw=Debug\nq7Lm2Xc=Release\n");
+    ASSERT_TRUE(project.has_value());
+    const auto text = read();
+    EXPECT_EQ((*project)->getTarget().name, "Debug");
+    (*project)->useTarget((*project)->getBuildSettings().findTargetId("Release"));
+    EXPECT_EQ((*project)->getTarget().name, "Release");
+    EXPECT_FALSE(fs::exists(rootDir() / ".fbide"));
+    EXPECT_EQ(read(), text);
+}
+
 TEST_F(ProjectBuildFileTest, FormatOfTheOptions) {
     const auto project = load(demo());
     ASSERT_TRUE(project.has_value());

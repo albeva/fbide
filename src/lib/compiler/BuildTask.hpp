@@ -14,6 +14,7 @@
 #include "workspace/Project.hpp"
 
 namespace fbide {
+class BuildView;
 class Context;
 class Document;
 
@@ -178,6 +179,8 @@ private:
 
     /// Clear the status bar text (compile / run finished).
     void clearStatus() const;
+
+    [[nodiscard]] auto view() const -> BuildView&;
 
     Context& m_ctx;                                     ///< Application context.
     ProjectBase* m_project;                             ///< ProjectBase this task is bound to (validated via WorkspaceManager).

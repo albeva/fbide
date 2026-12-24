@@ -7,9 +7,9 @@
 #include "CommandRunner.hpp"
 #include "AsyncProcess.hpp"
 #include "BuildReport.hpp"
+#include "BuildView.hpp"
+#include "CompilerManager.hpp"
 #include "app/Context.hpp"
-#include "ui/CompilerLog.hpp"
-#include "ui/UIManager.hpp"
 #include "utils/PathConversions.hpp"
 using namespace fbide;
 
@@ -42,16 +42,19 @@ CommandRunner::~CommandRunner() {
     }
 }
 
+auto CommandRunner::view() const -> BuildView& {
+    return m_ctx.getCompilerManager().getView();
+}
+
 void CommandRunner::start(const BuildCommands& commands) {
     const std::array texts { &commands.before, &commands.build, &commands.after, &commands.clean };
     m_command = *texts.at(std::to_underlying(m_when));
     m_directory = commands.directory;
     m_started = std::chrono::steady_clock::now();
-    auto& ui = m_ctx.getUIManager();
-    ui.setCompilerState(UIState::Compiling);
+    view().setState(UIState::Compiling);
     auto status = m_ctx.tr(wxString("project.build.") + kTexts.at(std::to_underlying(m_when)).running);
     status.Replace("{command}", m_command);
-    ui.getCompilerLog().add(status);
+    view().log(status, CompilerLog::Style::Normal);
     m_report.showProgress(status);
 
     const wxLogNull quiet; // the report says it when this fails
@@ -83,7 +86,6 @@ void CommandRunner::followMake(const wxString& line) {
 }
 
 void CommandRunner::onOutput(const wxArrayString& lines) {
-    auto& log = m_ctx.getUIManager().getCompilerLog();
     wxArrayString logged;
     for (const auto& line : lines) {
         if (line.empty()) {
@@ -93,7 +95,7 @@ void CommandRunner::onOutput(const wxArrayString& lines) {
             const auto before = count != 0 ? m_folders.back() : m_directory;
             followMake(line);
             if (m_folders.size() != count) {
-                log.addOutput(logged, before);
+                view().logOutput(logged, before);
                 logged.clear();
             }
         }
@@ -117,7 +119,7 @@ void CommandRunner::onOutput(const wxArrayString& lines) {
             m_leftOut++;
         }
     }
-    log.addOutput(logged, m_folders.empty() ? m_directory : m_folders.back());
+    view().logOutput(logged, m_folders.empty() ? m_directory : m_folders.back());
 }
 
 namespace {
@@ -144,17 +146,16 @@ void CommandRunner::showFailure(const wxString& failure) {
 
 void CommandRunner::onEnd(const ProcessResult& result) {
     m_process = nullptr;
-    auto& log = m_ctx.getUIManager().getCompilerLog();
     if (m_leftOut != 0) {
         auto text = m_ctx.tr("panels.log.linesLeftOut");
         text.Replace("{count}", std::to_string(m_leftOut));
-        log.add(text, CompilerLog::Style::Detail);
+        view().log(text, CompilerLog::Style::Detail);
     }
     wxArrayString last;
     for (const auto& line : m_last) {
         last.Add(line);
     }
-    log.addOutput(last, m_directory);
+    view().logOutput(last, m_directory);
 
     wxString failure;
     if (m_stopped) {
@@ -162,7 +163,7 @@ void CommandRunner::onEnd(const ProcessResult& result) {
     } else {
         auto text = m_ctx.tr(result.launched ? "panels.log.exitCodeLine" : "panels.log.executionFailed");
         text.Replace("{code}", std::to_string(result.exitCode));
-        log.add(text + " (" + describeTime(m_started) + ")", result ? CompilerLog::Style::Normal : CompilerLog::Style::Error);
+        view().log(text + " (" + describeTime(m_started) + ")", result ? CompilerLog::Style::Normal : CompilerLog::Style::Error);
         if (!result) {
             const auto& texts = kTexts.at(std::to_underlying(m_when));
             failure = m_ctx.tr(wxString("project.build.") + (result.launched ? texts.failed : texts.notStarted));

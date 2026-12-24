@@ -13,6 +13,7 @@
 namespace fbide {
 class AsyncProcess;
 class BuildReport;
+class BuildView;
 class Context;
 struct ProcessResult;
 
@@ -65,6 +66,7 @@ private:
     };
     /// Follow make to another folder, if `line` says that it goes to one or comes back.
     void followMake(const wxString& line);
+    [[nodiscard]] auto view() const -> BuildView&;
     [[nodiscard]] auto isMake() const -> bool { return m_when == When::Build || m_when == When::Clean; }
 
     Context& m_ctx;
