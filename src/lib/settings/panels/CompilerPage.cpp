@@ -95,8 +95,6 @@ void CompilerPage::create() {
     m_processes = getContext().getConfigManager().config().get_or(CompilerManager::kProcessesKey, 0);
 
     buildConfigurationsGroup();
-    const auto count = wxString::Format(tr("processes"), CompilerManager::defaultProcessCount());
-    spinCtrl(m_processes, count, 0, 256)->SetName("processes");
     SetSizerAndFit(currentSizer());
 
     refreshList();
@@ -205,9 +203,13 @@ void CompilerPage::autoDetect() {
 // ---------------------------------------------------------------------------
 
 void CompilerPage::buildConfigurationsGroup() {
-    hbox(tr("configurations"), { .proportion = 1, .margin = false }, [&] {
-        buildLeftPane();
-        buildRightPane();
+    vbox(tr("configurations"), { .proportion = 1, .margin = false }, [&] {
+        hbox({ .proportion = 1, .margin = false }, [&] {
+            buildLeftPane();
+            buildRightPane();
+        });
+        const auto count = wxString::Format(tr("processes"), CompilerManager::defaultProcessCount());
+        spinCtrl(m_processes, count, 0, 256)->SetName("processes");
     });
 }
 

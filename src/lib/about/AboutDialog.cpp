@@ -12,6 +12,7 @@
 #include "markdown/MarkdownView.hpp"
 #include "ui/controls/SmartBoxSizer.hpp"
 #include "workspace/WorkspaceManager.hpp"
+
 using namespace fbide;
 
 wxBEGIN_EVENT_TABLE(AboutDialog, Layout)
@@ -78,29 +79,6 @@ void AboutDialog::create() {
         md->setMarkdown(loadAbout());
         add(md, { .proportion = 1 });
     });
-
-    // Licence links — click to open the file in the editor and close
-    // the dialog. The URL field of wxHyperlinkCtrl is unused (we
-    // bind the click ourselves), but it must be non-empty or wx
-    // refuses to construct the control on some platforms; we pass
-    // the file name as a harmless placeholder.
-    hbox({}, [&] {
-        const auto addLink = [&](const wxString& label, const wxString& file) {
-            const auto link = make_unowned<wxHyperlinkCtrl>(
-                currentParent(), wxID_ANY, label, file
-            );
-            link->Bind(wxEVT_HYPERLINK, [this, file](wxHyperlinkEvent&) {
-                const auto path = m_ctx.getConfigManager().absolute(toFsPath(file));
-                m_ctx.getWorkspaceManager().openFile(path);
-                EndModal(wxID_OK);
-            });
-            add(link);
-        };
-        addLink("License", "LICENSE");
-        addLink("Third-party licenses", "THIRD_PARTY_LICENSES.txt");
-    });
-
-    add(CreateStdDialogButtonSizer(wxOK));
 
     // One fit suffices: MarkdownView reports its content height for the pinned
     // width via DoGetBestSize, so the dialog sizes to fit with no scroll bar.

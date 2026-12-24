@@ -153,6 +153,7 @@ void GeneralPage::create() {
             checkBox(m_showRightMargin, tr("dialogs.settings.general.rightMargin"));
             spinCtrl(m_edgeColumn, tr("dialogs.settings.general.rightMarginWidth"), 1, 200, {});
             spinCtrl(m_tabSize, tr("dialogs.settings.general.tabSize"), 1, 16, {});
+            checkBox(m_askToSaveProject, tr("dialogs.settings.general.askToSaveProject")); // here it makes the dialog no larger
         });
     });
 
@@ -225,7 +226,6 @@ void GeneralPage::create() {
             checkBox(m_splashScreen, tr("dialogs.settings.general.splashScreen"));
             checkBox(m_checkUpdatesOnLoad, tr("dialogs.settings.general.checkUpdatesOnLoad"));
             checkBox(m_configurationInStatusBar, tr("dialogs.settings.general.configurationInStatusBar"));
-            checkBox(m_askToSaveProject, tr("dialogs.settings.general.askToSaveProject"));
         });
     });
 
