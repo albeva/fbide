@@ -74,6 +74,7 @@ void UIManager::onClose(wxCloseEvent& event) {
     // outlives its BuildTask: leaked + detached, and a late OnTerminate during
     // the shutdown event-drain would dereference the freed task.
     m_ctx.getCompilerManager().shutDown();
+    m_statusBar.endProgress(); // its timer would go on without the window
 
     // Release the filesystem watcher now, while the event loop is still alive.
     // It is owned via Context (destroyed only after the loop ends), and a

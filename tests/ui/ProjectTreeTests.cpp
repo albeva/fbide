@@ -2612,6 +2612,17 @@ TEST_F(ProjectCommandTests, FbideEndsDuringACommandAfter) {
     ASSERT_TRUE(waitFor("w1.txt"));
 }
 
+// The progress bar moves on a timer, which must not go on after the window is gone.
+TEST_F(ProjectCommandTests, FbideEndsWhileTheProgressBarIsShown) {
+    setCommands({}, waiting("w1.txt"));
+    compiler().compile();
+    ASSERT_TRUE(waitFor("w1.txt"));
+    pump(400);
+    m_ctx->getUIManager().getMainFrame()->Close();
+    pump(400);
+    m_ctx.reset(); // else `TearDown` closes the window again
+}
+
 TEST_F(ProjectCommandTests, SettingsChangeDuringTheCommandBefore) {
     useTargets();
     setCommands(waiting("w1.txt"), {});
