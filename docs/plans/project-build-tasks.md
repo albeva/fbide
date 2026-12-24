@@ -1,0 +1,204 @@
+# Project Build — Work Packages
+
+Design: [project-build.md](./project-build.md). File layout:
+[project-file-format.md](./project-file-format.md).
+
+Packages run one after another, as they touch the same files. Whoever finishes one updates
+its state and adds what the next one needs to know under [Notes](#notes).
+
+| Package | Content | State |
+|---|---|---|
+| [1A](#1a-settings-storage-and-modules) | Settings, storage, modules | open |
+| [1B](#1b-compiler-output) | Compiler output parser | open |
+| [1C](#1c-build-and-run-a-project) | Build and run a project | open |
+| [2A](#2a-layers-profile-and-intellisense) | Layers, profile, IntelliSense | open |
+| [2B](#2b-settings-dialog) | Settings dialog | open |
+| [3A](#3a-build-plan) | Build plan and dependency store | open |
+| [3B](#3b-build-runner) | Build runner, progress, new commands | open |
+| [4](#4-commands-and-resources) | Commands and resources | open |
+| [5A](#5a-build-dependencies) | Build dependencies | open |
+| [5B](#5b-dependencies-in-the-tree) | Dependencies in the tree | open |
+
+## Rules
+
+**Scope**
+
+- Do the package, nothing from a later one. No refactoring that it doesn't need.
+- KISS before SOLID. No interface with one implementation, no factory, no option that
+  nobody asked for, no "manager" for two functions. Prefer changing an existing class to
+  adding one. If a plain struct and a function do it, use them.
+- If the design is wrong or unclear in a point that matters, stop and report instead of
+  building something else. For small gaps choose the simplest behaviour and note it.
+
+**Code**
+
+- C++23, but it must also compile with GCC 13 and `-Werror`: no `std::ranges::contains` or
+  `starts_with`, no `std::print`.
+- `std::unique_ptr` for what we own, `Unowned` / `make_unowned` for what wxWidgets owns. No
+  raw `new` or `delete`.
+- Platform-neutral. The strings that users see go into `resources/ide/locales/en.ini` only;
+  other languages fall back to it.
+- Match the style, naming and comment density of the code around. Comments say why, not
+  what.
+- Paths as `std::filesystem::path`, converted with `utils/PathConversions.hpp`. Compare them
+  with the existing helpers, as file names ignore case on some systems.
+- No synchronous `wxExecute`. See *Points to watch* in the design.
+
+**Tests**
+
+- Each rule in the design that the package implements has a unit test. Tests that need a
+  window go into `tests/ui`.
+- All existing tests pass. New files are added to `CMakeLists.txt` by hand.
+
+**Docs**
+
+- Update this file, and the design or the format specification when behaviour differs from
+  what they say. Short sentences, facts, no history: these documents are read by people and
+  AI agents who don't know what was discussed.
+
+**Git:** don't commit, stash, reset or switch branches.
+
+## Phase 1: build a project
+
+### 1A Settings, storage and modules
+
+No UI and no compiling, only data and rules.
+
+- `BuildSettings`: all values of the *Build settings* table in the design, for the three
+  kinds of layers. Read and written by `ProjectFile`, including `[dependencies]` and
+  `build=no` for files and folders. Unset values aren't written.
+- `Project` holds the settings, reports changes like any other change to the project, and
+  forgets the main file when that is removed.
+- `ProjectOptions`: `options.ini` with the slug of the compiler configuration, the profile
+  and the run parameters. Written only when changed.
+- New projects store their session in `.fbide/<name>/session.ini`, and `.fbide/.gitignore`
+  with `*` is created when the folder is.
+- Which files are modules, and which one is the main file, as the design says. The scan for
+  `#include` uses the lexer that exists, reads files that aren't open from disk, and
+  remembers results while a file doesn't change.
+- `project-file-format.md` describes all of it.
+
+*Accepted when* a file with every key survives load and save unchanged, an old file without
+`[build]` too, and the rules for modules are tested with included, excluded, missing and
+upper-case files.
+
+### 1B Compiler output
+
+- `FbcOutput`: turns a line into file, line, severity, number and text, and the output of
+  `-showincludes` into a list of files. Paths are resolved against a given directory.
+- `BuildTask` uses it instead of its own parser. Only errors are jumped to.
+- The output list shows whether a line is an error or a warning.
+
+*Accepted when* tests cover the messages listed under Notes, and single files build as
+before.
+
+### 1C Build and run a project
+
+- Compile, Compile and Run, Run work for the open project with *build in one call*, also
+  when no file is open. A standalone file that is active still builds by itself.
+- Save all changed files of the project first, with one question.
+- Output name, folder and type are used. The toolbar's configuration dropdown works for a
+  project and is stored in `options.ini`.
+- Tree: main file in bold, **Set as Main File**, **Exclude from Build**, files that aren't
+  compiled in grey.
+- Clear messages for: no main file, no modules, a second file named like the main file, a
+  name that `fbc` can't open.
+
+*Accepted when* a project with several modules in folders, one of them included by another,
+builds and runs with a real compiler, and a click on an error opens the right file.
+
+## Phase 2: settings
+
+### 2A Layers, profile and IntelliSense
+
+- Function that combines the layers for a platform and a profile, replaces the tags, and
+  makes the arguments for `fbc`. Flags that FBIde sets itself are refused with a reason.
+- The platform comes from `fbc -print target`, asked asynchronously and remembered per
+  compiler and flags.
+- Profile dropdown in the toolbar.
+- `#include` lookup and `#ifdef` branches follow the project.
+
+*Accepted when* the same project gives the right command line for Debug and Release on two
+platforms in unit tests, and builds with a define, an include folder and a library.
+
+### 2B Settings dialog
+
+As drawn in the design: *General* and *Build* with the tabs Compiler, Folders, Linker and
+Output. *Commands* and *Dependencies* come with their phases.
+
+*Accepted when* every setting can be edited, Cancel changes nothing, unknown flags survive,
+and the dialog looks like the existing Settings dialog in light and dark.
+
+## Phase 3: build engine
+
+### 3A Build plan
+
+`DependencyStore` and `BuildPlan` with all rules under *Incremental and parallel build*. No
+processes, no UI.
+
+*Accepted when* each rule has a test, including: touched but equal file, changed `.bi` two
+levels down, deleted include, changed flags, changed compiler, missing object, interrupted
+build.
+
+### 3B Build runner
+
+- `BuildRunner` runs the plan with several processes. Progress, messages per module and log
+  as described under *Feedback*. Stop ends everything.
+- Rebuild, Clean and Compile File in menu, shortcuts and layout.
+- Setting for the number of processes, next to the other compiler settings of FBIde.
+
+*Accepted when* a change to a `.bi` compiles exactly the modules that include it, a second
+build starts no compiler, all errors of several broken modules are shown, and Stop during a
+large build leaves a state from which the next build is correct.
+
+## Phase 4: commands and resources
+
+### 4 Commands and resources
+
+Commands before and after the build with their variables, their output as it comes, the
+safety question, and the *Commands* tab. `.rc` files.
+
+*Accepted when* a command that writes the same file again causes no compile, a failing one
+stops the build, a changed one asks again, and nothing runs after the answer No.
+
+## Phase 5: dependencies
+
+### 5A Build dependencies
+
+`[dependencies]`, build order with loops reported, public folders and defines, linking,
+copying of dynamic libraries, *Dependencies* page in the settings.
+
+*Accepted when* an executable that uses a static library, which uses another one, builds
+from clean and rebuilds only what changed; the same with a dynamic library.
+
+### 5B Dependencies in the tree
+
+Projects that the open one depends on are shown below it and can be edited there.
+
+*Accepted when* files of both projects can be open, saved and built, each with the settings
+of its own project, and the session restores them.
+
+## Notes
+
+### Messages of fbc 1.10.1
+
+```
+src\err.bas(2) error 42: Variable not declared, foo in 'a = foo(1)'
+src\warn.bas(3) warning 4(2): Suspicious pointer assignment
+C:\d (x86)\e.bas(1) error 42: Variable not declared, x in 'x = nope(1)'
+src\util.bas() error 26: File access error, newdir/util.c
+C:\fb\bin\win64\ld.exe: obj/undef.o:fake:(.text+0x9): undefined reference to `NOPE'
+```
+
+All on standard output, linker messages on standard error. `-showincludes` prints the
+source without indent, and then one line per file: ` |  ` for each level, in parentheses when
+it was skipped by `#include once`, and followed by ` (not found in include dirs)` when it is
+missing:
+
+```
+src/multi.bas
+ |  inc\util.bi
+ |   |  inc\deep.bi
+ |  (inc\util.bi)
+ |  nope.bi (not found in include dirs)
+```

@@ -1,5 +1,8 @@
 # Project Refactor — Implementation Plan
 
+> **Done, kept for history.** The code has moved on since, e.g. all standalone files now
+> share one `EphemeralProject`. Current work: [project-build.md](./project-build.md).
+
 ## Goal
 
 Introduce a `Project` abstraction as the foundation for future multi-file

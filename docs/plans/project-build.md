@@ -1,0 +1,472 @@
+# Project Build — Design and Plan
+
+Status: **accepted**, in progress. This document says *what* and *why*.
+[project-build-tasks.md](./project-build-tasks.md) has the work packages, their state,
+and what was learned on the way. The layout of the `.fbp` is specified in
+[project-file-format.md](./project-file-format.md).
+
+## Goal
+
+Build, run and manage a multi-file FreeBASIC project from FBIde: compile what
+changed, in parallel, with settings that travel with the project, and with
+projects that use the output of other projects.
+
+Today a file in a project can't be compiled at all: `Project::getCapabilities()`
+returns 0, and `CompilerManager` handles exactly one source.
+
+## Terms
+
+| Term | Meaning |
+|---|---|
+| **Module** | A `.bas` that is compiled to its own object file. |
+| **Main file** | The module where the program starts. |
+| **Compiler configuration** | An entry from FBIde's settings: which `fbc`, and its command template. Belongs to the machine. |
+| **Profile** | Debug or Release. Belongs to the project. |
+| **Platform** | The system the program is built *for*, as `fbc` reports it. Not the one FBIde runs on. |
+
+## What fbc does
+
+Tested with fbc 1.10.1 on Windows, 64-bit unless noted. Linux, macOS and DOS are
+**not tested**.
+
+| Finding | Consequence |
+|---|---|
+| `fbc -c main.bas` makes an object without an entry point; linking then fails with "undefined reference to `WinMain`". `-c -m main` fixes it. | The main file must be known before compiling. |
+| The main module is matched by file name without folder. In one call, `main.bas` and `a/main.bas` both become main, with or without `-m`, and linking fails. Compiled one by one it works. | Pass `-m` for the main file only. In one call, refuse a second file with that name and say why. |
+| Code outside of procedures in the other modules runs **before** the main file. | A stray `.bas` in the build changes what the program does, without an error. |
+| `-showincludes` lists the files that were really included, during a normal compile and at hardly any cost (145 ms against 137 ms). Includes behind an inactive `#ifdef` are not listed. Available since fbc 1.02. | The compiler gives us the dependencies. No own preprocessor needed. |
+| Paths in messages and in that list are relative to the working directory or absolute, both in one run. | Resolve them against the directory `fbc` was started in. |
+| A failed compile leaves the old object file in place. | Delete the object before compiling. |
+| One call with several files stops at the first file with errors. | One process per module shows the errors of all files. |
+| `.c` and `.asm` files are made next to the `-o` file. The folder must exist. | Parallel compiles don't collide when objects mirror the source tree. |
+| With `-c`, `__FB_OUT_OBJ__` is set instead of `__FB_OUT_EXE__` / `__FB_OUT_DLL__` / `__FB_OUT_LIB__`. | Code that checks these builds differently. See [Build in one call](#build-in-one-call). |
+| `-g` is needed at link time too, or the debug information is stripped. `-mt` is remembered in the object. | Pass the same flags to compile and link. `fbc` accepts them all. |
+| Libraries named by `#inclib` or `-l` are stored in a static library and linked for whoever uses it. | Users of a library project don't repeat its libraries. |
+| 32-bit and 64-bit objects or libraries don't link together. | One compiler configuration for a project and everything it depends on. |
+| `@file` reads arguments from a file, also with spaces in them. | No limit on the number of objects in a link. |
+| A name outside the system code page (`日本.bas`) is "not found". | Say so, instead of showing the compiler's message. |
+
+Time for 16 modules that each include `windows.bi`, on a machine with 32 threads:
+
+| Build | Time |
+|---|---|
+| All in one call | 1.7 s |
+| One process each, 8 at a time | 0.4 s |
+| One module changed: compile it and link | 0.2 s |
+
+## Features
+
+### Main file
+
+- Context menu of a `.bas` in the tree: **Set as Main File**. Shown in bold.
+- The same choice in Project Settings, as a list of the project's `.bas` files.
+- Not set: use the only `.bas`, or `main.bas` in the project root. Otherwise ask
+  when the user builds, and store the answer.
+- Deleting or removing the main file clears it. Renaming and moving keep it, as it
+  is stored by id.
+- A static library has no main file.
+
+### Which files are compiled
+
+Every `.bas` in the project, except
+
+- those that another file of the project `#include`s, found by scanning the text for
+  `#include`, also in inactive branches;
+- files and folders that the user excluded: **Exclude from Build** in the context
+  menu. A folder covers everything in it.
+
+The tree shows files that are not compiled in grey, so it is visible what goes into
+the program. `.rc` files are compiled too when building for Windows.
+
+### Build settings
+
+| Setting | Key in the `.fbp` | fbc | Layers |
+|---|---|---|---|
+| Main file | `main` | `-m` | no |
+| Output type: executable, static library, dynamic library | `type` | `-lib`, `-dll` | no |
+| Build in one call | `oneCall` | – | no |
+| Output name and folder | `name`, `output` | `-x` | yes |
+| Window type: console or GUI (Windows) | `subsystem` | `-s` | yes |
+| Defines | `defines` | `-d` | yes |
+| Include folders | `includes` | `-i` | yes |
+| Libraries | `libraries` | `-l` | yes |
+| Library folders | `libraryPaths` | `-p` | yes |
+| Compiler flags | `flags` | as written | yes |
+| Options for linker, assembler, C compiler | `linkerFlags`, `assemblerFlags`, `cFlags` | `-Wl`, `-Wa`, `-Wc` | yes |
+| Commands before and after the build | `before`, `after` | – | yes |
+| Folder to run in; default is the folder of the program, as today | `runDir` | – | yes |
+| Public include folders and defines, for libraries | `publicIncludes`, `publicDefines` | – | yes |
+
+**Layers.** Settings are combined in this order: *all* → *platform* → *profile*.
+Lists are joined; for a single value the last one wins. There is no "Windows and
+Debug" layer: three layers stay understandable, and paths can use tags instead,
+such as `lib/<$target>`.
+
+**Profiles** are Debug (`-g -exx`) and Release (`-O 2`), with editable flags.
+
+**Platforms** are `windows`, `linux`, `macos`, `dos` and `freebsd`. The name comes from
+`fbc -print target`, run with the flags of the compiler configuration, so that
+cross-compiling with `-target` picks the right layer. It prints `win64` and `win32` on
+Windows; what the others print still has to be checked.
+
+**Paths** are relative to the project root, use `/`, and `fbc` runs in the project
+root. `<$target>`, `<$profile>` and `<$name>` are replaced.
+
+**Refused flags**, because FBIde sets them or because they break the build: `-c`,
+`-o`, `-x`, `-m`, `-a`, `-b`, `-lib`, `-dll`, `-dylib`, `-r`, `-rr`, `-pp`, `-print`,
+`-prefix`, `-target`, `@file`. `-target` belongs in the compiler configuration.
+
+### Compiler configuration
+
+The user picks it in the toolbar, as for single files, or in Project Settings. It is
+stored per user, never in the `.fbp`, because names like `cfg-2` mean something else
+on another machine.
+
+Its command template is used as it is: `<$file>` is replaced by the arguments that
+FBIde makes, so flags and wrappers in the template keep working.
+
+### Incremental and parallel build
+
+A build has four steps: run the *before* command, plan, compile, link.
+
+A module is compiled when any of these is true:
+
+- there is no record of a successful compile, or its object is missing or changed;
+- the command line differs from last time;
+- the compiler differs (path, size or time of `fbc`);
+- the source, or a file it included last time, has other content or is gone.
+
+Content is compared by time and size first, and by hash when those differ. So a
+`git checkout`, or a script that writes the same `version.bi` again, doesn't cause a
+rebuild. Files in the compiler's own `inc` folder are not tracked one by one.
+
+The program is linked when a module was compiled, the list of objects or the command
+line changed, or a library that the project builds or finds in its library folders
+changed.
+
+- As many compiles at once as the processor has threads. Adjustable in FBIde's
+  settings, as it depends on the machine.
+- An error in one module doesn't stop the others. Linking is skipped.
+- A record is written only after success, so an interrupted build is never taken as
+  complete.
+
+### Build in one call
+
+A project with one module is built with a single `fbc` call. It is quicker, and
+`__FB_OUT_EXE__` and its siblings have the values that the author expects.
+
+*Build in one call* in the project settings does the same for several modules, for
+code that depends on those macros. It always compiles everything, and stops at the
+first file with errors.
+
+### Feedback
+
+- **Status bar:** `Compiling 3 of 12: src/util.bas`, then
+  `Build failed: 2 errors, 1 warning (1.4 s)`.
+- **Output list:** errors and warnings with an icon, grouped by module, shown as soon
+  as that module is done. A failed link names the source file, not the object file.
+- **Compiler log:** every command with its output and time.
+- **Jump to the first error**, not to a warning as today.
+- **Nothing to do** is reported as `Up to date`.
+
+The current message parser must be replaced first. Judging by the code, it doesn't
+link messages with relative paths on Windows, or for a file in a folder with
+parentheses such as `d (x86)`, because it takes what is between the first `(` and `)` as
+the line number.
+
+### Commands
+
+| Command | In a project |
+|---|---|
+| Compile, Compile and Run, Run | The project, whichever of its files is active, or when no file is open |
+| Rebuild *(new)* | Clean, then build |
+| Clean *(new)* | Delete objects, records and output of the current configuration and profile |
+| Compile File *(new)* | Check only the active module. No link |
+| Stop | Ends all running compilers and scripts |
+| Quick Run | Not available: it runs a copy of one file, which isn't the program |
+
+A standalone file that is active still builds by itself, as today.
+
+Unsaved files of the project are saved before the build, after one question for all
+of them. A setting turns the question off.
+
+### Projects that use other projects
+
+One `.fbp` makes one output. A project lists the projects it needs:
+
+- **Add Dependency** picks a `.fbp`. It may be anywhere, also outside the project root.
+- Dependencies are built first, recursively. Independent ones are built in parallel. A
+  loop is an error that names the projects in it.
+- All use the compiler configuration and the profile of the project being built.
+
+| Output of the dependency | What the user of it gets |
+|---|---|
+| Static library | Linked |
+| Dynamic library | Linked, and the library is copied next to the program |
+| Executable | Only built first, e.g. a tool that generates code |
+
+A library has two more settings, *Public include folders* and *Public defines*. They
+apply to the projects that use it, so these don't repeat them.
+
+### Commands before and after the build
+
+One shell command each: `cmd /C` on Windows, `sh -c` elsewhere. Anything longer goes
+into a script file. Platforms can have different ones through layers.
+
+- They run in the project root and get `FBIDE_PROJECT_DIR`, `FBIDE_OUTPUT`,
+  `FBIDE_TARGET`, `FBIDE_PROFILE` and `FBIDE_FBC`.
+- *Before* runs on every build, before planning, so it can generate sources.
+- *After* runs only when a new output was made.
+- A result other than 0 fails the build. Output goes to the log.
+
+**Safety.** A cloned project would run its author's commands on the first build. So
+FBIde shows the commands and asks once per project, and again when they change. The
+answer is stored in the user's FBIde settings, not in `.fbide/`, which could come with
+the clone.
+
+This doesn't make it safe to build a project from a stranger: `#cmdline "-prefix evil"`
+in a source file makes `fbc` look for `gcc.exe` in the project's own folder (tested).
+The question should say that building runs code from the project.
+
+### IntelliSense
+
+`#include` lookup and `#ifdef` branches follow the project's include folders, defines,
+platform and profile. Relative folders start at the project root for project files, not
+at the folder of the source file as for standalone ones.
+
+## Project Settings dialog
+
+Looks like FBIde's own Settings dialog: a notebook, bold group titles with a line below,
+labels in front of fields, OK and Cancel. Dense, no wizard, no hidden pages. Code::Blocks
+is the reference for how options are arranged, not for how they look.
+
+Built from `Panel` and `Layout` (`src/lib/ui/controls/`), like
+`src/lib/settings/panels/`. The dialog edits a copy of the settings and assigns it on OK.
+
+```
+[ General ][ Build ][ Dependencies ]
+
+General
+  Project ────────────────────────────────────────────
+    Name:                   [ snake game             ]
+    Main file:              [ src/main.bas          v]
+    Output type:            [ Executable            v]
+    [ ] Build in one call
+  This computer ──────────────────────────────────────
+    Compiler configuration: [ FBC 64bit (default)   v]
+    Profile:                [ Debug                 v]
+    Run parameters:         [                        ]
+
+Build
+  +-----------+ [ Compiler ][ Folders ][ Linker ][ Output ][ Commands ]
+  | All       | +---------------------------------------------------+
+  | Windows   | | [x] Add debug information [-g]                    |
+  | Linux     | | [ ] Check errors at run time [-e]                 |
+  | macOS     | | [ ] ... and support RESUME [-ex]                  |
+  | DOS       | | [x] ... and check array bounds, pointers [-exx]   |
+  | FreeBSD   | | [ ] Thread-safe runtime [-mt]                     |
+  | Debug     | | [ ] Optimize [-O 1]                               |
+  | Release   | | ...                                               |
+  +-----------+ +---------------------------------------------------+
+                  Other options: [                                ]
+                  Defines, one per line:
+                  [                                               ]
+```
+
+**General** has what applies to the project as a whole. *This computer* is stored in
+`options.ini`, the rest in the `.fbp`.
+
+**Build** has what can differ. The list on the left picks the layer, as the list of
+configurations does on FBIde's Compiler page. The tabs show the values of that layer only.
+An empty field in a platform or profile means "as in *All*", and shows that value as a grey
+hint.
+
+| Tab | Content |
+|---|---|
+| Compiler | List of checkboxes for common flags; other options; defines |
+| Folders | Include folders; library folders |
+| Linker | Libraries; window type; options for linker, assembler and C compiler |
+| Output | Name; folder; folder to run in; for libraries the public folders and defines |
+| Commands | Before the build; after the build |
+
+**Flags as checkboxes.** One checklist, each line with a description and the flag in
+brackets. Lines that exclude each other (`-O 1` / `-O 2`, `-gen gas` / `-gen gcc`, `-e` /
+`-ex` / `-exx`, `-w all` / `-w pedantic`) untick one another. The list is one table in the
+code: flag, text, group. Checkboxes and *Other options* are two views of the one `flags`
+value: known flags are ticked, the rest is in the text field. So the `.fbp` stays readable,
+and a flag that FBIde doesn't know is never lost.
+
+**Lists** (defines, folders, libraries) are plain text fields with one item per line. That
+is quick to edit, sort and paste. Folders have an *Add…* button that picks a folder and
+appends it relative to the project root.
+
+**Profile in the toolbar.** A second dropdown next to the compiler configuration, enabled
+when a project is active.
+
+## Storage
+
+### In the `.fbp`, shared
+
+```ini
+[build]
+main=d4Rb9nW
+type=executable
+name=snake
+output=bin/<$profile>
+includes=inc "third party/inc"
+defines=APP_VERSION=12 "TITLE=My app"
+flags=-mt
+[build/debug]
+flags=-g -exx
+[build/release]
+flags=-O 2
+[build/windows]
+subsystem=gui
+libraries=gdi32 user32
+libraryPaths=lib/<$target>
+after=scripts\\pack.cmd
+[build/linux]
+libraries=X11
+after=sh scripts/pack.sh
+[dependencies]
+h3Vn5Qs=../engine/engine.fbp
+[options/f2Yh7Qm]
+build=no
+```
+
+- Lists are written as on the command line: separated by spaces, with quotes around
+  items that contain one. `CompileCommand::tokenizeTemplate` already reads this.
+- wxFileConfig doubles backslashes in values. That only affects commands, as paths use
+  `/`.
+- Only values that differ from the default are written.
+- An FBIde that doesn't know a key drops it on the next save. So **`[build]` and
+  `[dependencies]` have to be settled before the branch is merged**, and from then on
+  FBIde reads and writes all of these keys, also those that nothing uses yet. `format`
+  can stay 1, as no released version has project files. Keys added after that need a
+  higher `format`.
+
+### In `.fbide/`, per user
+
+```
+.fbide/
+├── .gitignore                    # contains "*"
+└── snake/
+    ├── session.ini               # tabs, carets, tree
+    ├── options.ini               # compiler configuration, profile, run parameters
+    └── build/
+        └── default-debug/        # <compiler configuration>-<profile>
+            ├── dependencies.ini
+            └── obj/src/main.bas.o
+```
+
+- **`options.ini` rather than the session file:** the session is rewritten all the time
+  and can be deleted without loss. These are choices the user made.
+- **`dependencies.ini` per configuration and profile**, not one per project: a file may
+  include different things on Windows and Linux, or in Debug. *Clean* deletes the
+  folder.
+- New projects get `session=.fbide/snake/session.ini`. The folder of the session file is
+  the project's folder for all of this.
+- Our own `.gitignore` keeps objects out of git without touching the user's.
+
+`dependencies.ini` numbers the included files, as many modules include the same ones:
+
+```ini
+format=1
+compiler=<stamp of fbc>
+[files]
+1=<stamp> inc/util.bi
+2=<stamp> inc/deep.bi
+[modules/d4Rb9nW]
+command=<hash>
+source=<stamp>
+object=<stamp>
+includes=1 2
+[output]
+command=<hash>
+file=<stamp>
+```
+
+## Code structure
+
+KISS before SOLID: plain structs and free functions where they do, a class only when it
+owns state or a process, no interface with a single implementation, and nothing built for a
+later phase, except that the file format reads and writes all keys from the start.
+
+| Unit | Does | wx UI |
+|---|---|---|
+| `BuildSettings` | Struct with the values of `[build]`; a function combines the layers | no |
+| `ProjectOptions` | Struct with the values of `options.ini`; load and save | no |
+| `FbcOutput` | Functions that turn compiler output into messages and included files | no |
+| `DependencyStore` | Reads and writes `dependencies.ini` | no |
+| `BuildPlan` | Function that decides what to compile and link, and why | no |
+| `BuildRunner` | Runs the plan with several `AsyncProcess`; reports progress | no |
+| `CompilerManager` | Starts builds, connects them to console, log and status bar | yes |
+
+`BuildPlan` gets files, stamps and settings as input and returns a list of steps, so
+the rules above can be tested without a compiler. `BuildTask` stays for standalone
+files and also uses `FbcOutput`.
+
+Points to watch:
+
+- **No synchronous `wxExecute` in a build.** It runs a nested event loop, which already
+  needs a workaround in `BuildTask::startCompiler` and was behind the startup crash in
+  issue 127. Ask `fbc` for its version and target asynchronously, and cache that.
+- `AsyncProcess` reads output only when the process ends. Fine for modules. Scripts
+  need it while they run.
+- `ProjectBase` asks for artefact and configuration per document. A `Project` answers
+  the same for all of its documents.
+- `WorkspaceManager` holds exactly one project, and several places rely on it.
+
+## Phases
+
+Each phase leaves FBIde usable. Details, acceptance criteria and state are in
+[project-build-tasks.md](./project-build-tasks.md).
+
+1. **Build a project.** Main file, choice of modules, output, compiler configuration. The
+   whole project in one `fbc` call.
+2. **Settings.** All build settings with layers and profiles, the dialog, IntelliSense.
+   Projects are useful from here on, so this is the point to merge to `develop`.
+3. **Build engine.** Only what changed, in parallel, with progress. Rebuild, Clean, Compile
+   File.
+4. **Commands and resources.** Before and after the build, with the safety question. `.rc`
+   files.
+5. **Dependencies.** Projects that use other projects: first building them, then showing
+   and editing them in the tree.
+
+### Tests
+
+Unit tests for each class without UI. In addition a CTest group `fbc` that builds small
+projects with a real compiler, and is skipped when none is configured.
+
+## Recommended additions
+
+Not in the original request, included above: Debug and Release profiles, include and
+library folders, output type and name, window type, build in one call, Rebuild, Clean,
+Compile File, files excluded from the build, `.rc` files, folder to run in, public
+settings of libraries, the safety question, IntelliSense that follows the project.
+
+For later, each on its own:
+
+- `fbide build snake.fbp` on the command line, for scripts and CI. Next to the existing
+  `format` command.
+- Export of the build commands as a script, for people without FBIde.
+- Flags for a single file.
+- Errors marked in the tree and in the editor margin.
+- Project templates: console, GUI, library.
+- Minimum compiler version in the `.fbp`.
+
+Left out: a scripting language, custom layers, and a debugger.
+
+## Decisions
+
+Accepted by the maintainer on 2026-12-23.
+
+1. **All `.bas` files are compiled**, except `#include`d and excluded ones. Only the main
+   file and files that the user marks would be safer for a folder full of small programs,
+   but tedious for real projects.
+2. **One output per `.fbp`**, with dependencies between projects, rather than several
+   outputs in one `.fbp`.
+3. **Flags of the compiler configuration apply to projects too**, as users expect from the
+   toolbar. The price is that a project may build differently on another machine.
+4. **`__FB_OUT_OBJ__` is acceptable** in projects with several modules, with *build in one
+   call* as the way out.

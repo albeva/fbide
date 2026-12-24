@@ -1,5 +1,8 @@
 # Project Refactor — TODO Breakdown
 
+> **Done, kept for history.** The code has moved on since, e.g. all standalone files now
+> share one `EphemeralProject`. Current work: [project-build.md](./project-build.md).
+
 Derived from [`project-refactor.md`](./project-refactor.md). Seven phases. Each
 lands as its own commit; existing tests and behaviour must pass at every phase
 boundary.
