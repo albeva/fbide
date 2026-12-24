@@ -74,6 +74,7 @@ enum class TokenKind : std::uint8_t {
     Shr,
     Step,
     Sub,
+    Swap,
     Then,
     To,
     True,

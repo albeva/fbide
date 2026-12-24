@@ -132,3 +132,15 @@ Tests use a temporary folder of their own and delete only that.
 - [x] 18.4 Add `Now`, `FileDateTime` and `Format`. Verify the scenarios of *Date and time as a number* and *Format* with `ScriptFormatTests`, and by comparing with FreeBASIC for many masks and numbers.
 - [x] 18.5 Compare the tests that both accept with FreeBASIC 1.10.1, and add a sample script.
 - [x] 18.6 Describe all of it in `docs/scripting.md` and `doxygen/scripting.md`. Verify that all examples in the guide compile with both.
+
+## 19. More functions, dictionaries and calls from the host (design D22 to D26)
+
+- [x] 19.1 Add the mathematical functions, `Rnd`, `LSet`, `RSet`, the forms with `Any`, `Swap` and `Mid(...) =`. Verify the scenarios of *Any of several characters*, *Mathematical functions*, *Swap* and *Replacing a part of a text* with `ScriptLibraryTests` and `ScriptRunTests`, and by comparing with FreeBASIC 1.10.1.
+- [x] 19.2 Add the functions for dates. Verify the scenarios of *Calculating with dates* and *Dates are the same on every system* with `ScriptDateTests`, and by comparing with FreeBASIC for many dates and intervals.
+- [x] 19.3 Add dictionaries. Verify the scenarios of *Dictionaries* and *Missing entries of a dictionary* with `ScriptDictionaryTests`, also in records, as parameters, with error handlers and in saved scripts.
+- [x] 19.4 Add functions of the host for any type, and those for arrays and dictionaries. Verify the scenarios of *Functions for any type*, *Functions for arrays*, *Sorting* and *Functions for dictionaries* with `ScriptCollectionTests`, and that adding to a large array takes as long as to a small one.
+- [x] 19.5 Add records and enumerations of the host. Verify the scenarios of *Types of the host* with `ScriptHostTypeTests`, and that a saved script is refused when a field of the host changes.
+- [x] 19.6 Add scripts that stay loaded, and procedures that the host calls. Verify the scenarios of *A script can stay loaded* and *Procedures that the host calls* with `ScriptInstanceTests`.
+- [x] 19.7 Add limits for time and memory. Verify the scenarios of *Limits for time and memory* with `ScriptLimitTests`, and that scripts without limits are as fast as before.
+- [x] 19.8 Add `Zip` and `Unzip` to the script command. Verify the scenarios of *Archives* with `ScriptArchiveTests`, and by opening the archives with another program.
+- [x] 19.9 Describe all of it in `docs/scripting.md` and `doxygen/scripting.md`, and add samples. Verify that examples without additions compile with FreeBASIC and print the same.

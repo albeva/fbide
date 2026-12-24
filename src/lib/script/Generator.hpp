@@ -72,6 +72,7 @@ private:
     void generate(const FileStatement& statement);
     void generate(const ReDimStatement& statement);
     void generate(const EraseStatement& statement);
+    void generate(const SwapStatement& statement);
     void generate(const EndStatement& statement);
     // The checker or `generate()` has done everything for these.
     void generate(const ConstStatement& /* statement */) {}

@@ -11,6 +11,8 @@
 #include "script/Environment.hpp"
 #include "script/Operators.hpp"
 #include "script/Token.hpp"
+#include "script/library/CoreParts.hpp"
+#include "script/library/Dates.hpp"
 #include "script/library/Format.hpp"
 #include "script/library/Library.hpp"
 #include "script/library/Numbers.hpp"
@@ -22,7 +24,7 @@ namespace {
 template<typename T>
 using OrError = std::expected<T, std::string>;
 
-/// Longest text that `Space` and `String` make.
+/// Longest text that `Space`, `String` and `Replace` make.
 constexpr std::int64_t kMaxText = std::int64_t { 256 } * 1024 * 1024;
 
 auto lengthOf(const std::string& text) -> std::int64_t {
@@ -71,6 +73,50 @@ auto trimRight(std::string text, const std::string& what) -> std::string {
     return text;
 }
 
+// The forms with `Any`, for each character of a set.
+
+auto findAny(const std::int64_t start, const std::string& text, const std::string& set) -> std::int64_t {
+    if (start < 1 || start > lengthOf(text)) {
+        return 0;
+    }
+    const auto position = text.find_first_of(set, static_cast<std::size_t>(start - 1));
+    return position == std::string::npos ? 0 : static_cast<std::int64_t>(position) + 1;
+}
+
+auto findLastAny(const std::string& text, const std::string& set, const std::int64_t start) -> std::int64_t {
+    if (start < -1 || start == 0 || start > lengthOf(text)) {
+        return 0;
+    }
+    const auto position = text.find_last_of(set, start == -1 ? std::string::npos : static_cast<std::size_t>(start - 1));
+    return position == std::string::npos ? 0 : static_cast<std::int64_t>(position) + 1;
+}
+
+auto trimLeftAny(const std::string& text, const std::string& set) -> std::string {
+    return text.substr(std::min(text.find_first_not_of(set), text.size()));
+}
+
+auto trimRightAny(const std::string& text, const std::string& set) -> std::string {
+    return text.substr(0, text.find_last_not_of(set) + 1);
+}
+
+/// `Mid(text, start, count) = value`. The length stays the same.
+void replaceMiddle(std::string& text, const std::int64_t start, const std::int64_t count, const std::string& value) {
+    if (start < 1 || start > lengthOf(text)) {
+        return;
+    }
+    const auto place = static_cast<std::size_t>(start - 1);
+    const auto most = std::min(value.size(), text.size() - place);
+    const auto size = count < 0 ? most : std::min(most, static_cast<std::size_t>(count));
+    text.replace(place, size, value, 0, size);
+}
+
+/// Fill `target` with a text at its left or right side. The length stays the same.
+void align(std::string& target, const std::string& text, const bool isRight) {
+    const auto size = target.size();
+    auto shown = text.substr(0, size);
+    target = isRight ? std::string(size - shown.size(), ' ') + shown : shown + std::string(size - shown.size(), ' ');
+}
+
 auto toUpper(std::string text) -> std::string {
     for (auto& ch : text) {
         if (ch >= 'a' && ch <= 'z') {
@@ -80,11 +126,20 @@ auto toUpper(std::string text) -> std::string {
     return text;
 }
 
-auto repeat(const std::int64_t count, const std::string& text) -> OrError<std::string> {
+auto tooLong(const std::int64_t length) -> std::unexpected<std::string> {
+    return std::unexpected("A text with the length " + std::to_string(length) + " is too large");
+}
+
+auto repeat(const Call& call, const std::int64_t count, const std::string& text) -> OrError<std::string> {
     if (count > kMaxText) {
-        return std::unexpected("A text with the length " + std::to_string(count) + " is too large");
+        return tooLong(count);
     }
-    return text.empty() || count < 1 ? std::string {} : std::string(static_cast<std::size_t>(count), text.front());
+    if (text.empty() || count < 1) {
+        return {};
+    }
+    const auto length = static_cast<std::size_t>(count);
+    call.reserve(length);
+    return std::string(length, text.front());
 }
 
 auto characters(const std::initializer_list<std::int64_t> codes) -> OrError<std::string> {
@@ -98,13 +153,18 @@ auto characters(const std::initializer_list<std::int64_t> codes) -> OrError<std:
     return text;
 }
 
-auto replaceAll(const std::string& text, const std::string& what, const std::string& with) -> std::string {
+auto replaceAll(const Call& call, const std::string& text, const std::string& what, const std::string& with) -> OrError<std::string> {
     if (what.empty()) {
         return text;
     }
     std::string result;
     std::size_t start = 0;
     for (auto position = text.find(what); position != std::string::npos; position = text.find(what, start)) {
+        const auto length = result.size() + position - start + with.size();
+        call.reserve(length);
+        if (std::cmp_greater(length, kMaxText)) {
+            return tooLong(static_cast<std::int64_t>(length));
+        }
         result.append(text, start, position - start).append(with);
         start = position + what.size();
     }
@@ -249,6 +309,12 @@ void addText(Environment& env) {
     env.function("InStr", { "text", "find" }, [](const std::string& text, const std::string& what) { return find(1, text, what); });
     env.function("InStr", { "start", "text", "find" }, &find);
     env.function("InStrRev", { "text", "find", { "start", -1 } }, &findLast);
+    env.function("InStr", { "text", "Any find" }, [](const std::string& text, const std::string& set) { return findAny(1, text, set); });
+    env.function("InStr", { "start", "text", "Any find" }, &findAny);
+    env.function("InStrRev", { "text", "Any find", { "start", -1 } }, &findLastAny);
+    env.statement("Mid =", { "text", "start", "count", "value" }, &replaceMiddle);
+    env.function("LSet", { "target", "text" }, [](std::string& target, const std::string& text) { align(target, text, false); });
+    env.function("RSet", { "target", "text" }, [](std::string& target, const std::string& text) { align(target, text, true); });
 
     env.function("LCase", { "text" }, [](const std::string& text) { return toLower(text); });
     env.function("UCase", { "text" }, [](const std::string& text) { return toUpper(text); });
@@ -256,10 +322,14 @@ void addText(Environment& env) {
     env.function("RTrim", { "text", { "remove", " " } }, [](const std::string& text, const std::string& what) { return trimRight(text, what); });
     env.function("Trim", { "text", { "remove", " " } }, [](const std::string& text, const std::string& what) { return trimRight(trimLeft(text, what), what); });
 
-    env.function("Space", { "count" }, [](const std::int64_t count) { return repeat(count, " "); });
+    env.function("LTrim", { "text", "Any remove" }, &trimLeftAny);
+    env.function("RTrim", { "text", "Any remove" }, &trimRightAny);
+    env.function("Trim", { "text", "Any remove" }, [](const std::string& text, const std::string& set) { return trimRightAny(trimLeftAny(text, set), set); });
+
+    env.function("Space", { "count" }, [](const Call& call, const std::int64_t count) { return repeat(call, count, " "); });
     env.function("String", { "count", "text" }, &repeat);
-    env.function("String", { "count", "code" }, [](const std::int64_t count, const std::int64_t code) {
-        return characters({ code }).and_then([&](const std::string& text) { return repeat(count, text); });
+    env.function("String", { "count", "code" }, [](const Call& call, const std::int64_t count, const std::int64_t code) {
+        return characters({ code }).and_then([&](const std::string& text) { return repeat(call, count, text); });
     });
     env.function("Chr", { "code" }, [](const std::int64_t one) { return characters({ one }); });
     env.function("Chr", { "code1", "code2" }, [](const std::int64_t one, const std::int64_t two) { return characters({ one, two }); });
@@ -308,18 +378,6 @@ void addConversion(Environment& env) {
     addDigits("Bin", 1);
 }
 
-void addMaths(Environment& env) {
-    env.function("Abs", { "number" }, [](const std::int64_t number) { return number < 0 ? apply(UnaryOperator::Negate, number).as<std::int64_t>() : number; });
-    env.function("Abs", { "number" }, [](const double number) { return std::abs(number); });
-    env.function("Sgn", { "number" }, [](const std::int64_t number) { return static_cast<std::int64_t>(number > 0) - static_cast<std::int64_t>(number < 0); });
-    env.function("Sgn", { "number" }, [](const double number) { return static_cast<double>(number > 0) - static_cast<double>(number < 0); });
-    env.function("Int", { "number" }, [](const std::int64_t number) { return number; });
-    env.function("Int", { "number" }, [](const double number) { return std::floor(number); });
-    env.function("Fix", { "number" }, [](const std::int64_t number) { return number; });
-    env.function("Fix", { "number" }, [](const double number) { return std::trunc(number); });
-    env.function("Sqr", { "number" }, [](const double number) { return std::sqrt(number); });
-}
-
 void addSystem(Environment& env) {
     env.function("Timer", {}, [] { return std::chrono::duration<double> { std::chrono::steady_clock::now().time_since_epoch() }.count(); });
     env.function("Date", {}, [] { return formatNow("%m-%d-%Y"); });
@@ -345,7 +403,9 @@ void fbide::script::addCoreLibrary(Environment& environment) {
     addText(environment);
     addConversion(environment);
     addMaths(environment);
+    addDates(environment);
+    addCollections(environment);
     addSystem(environment);
     addErrors(environment);
-    environment.setErrAfter({ "Format" });
+    environment.setErrAfter({ "Format", "DateValue", "TimeValue", "DateAdd", "DateDiff", "DatePart", "MonthName", "WeekdayName" });
 }

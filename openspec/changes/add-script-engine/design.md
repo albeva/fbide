@@ -20,7 +20,7 @@ See proposal.md for the motivation. What shapes the approach:
 **Non-Goals:**
 - Speed as such. Scripts spend their time on files. No optimizer beyond calculating constants, and no machine code.
 - A sandbox. A script with the file library can do what the user can do. Whether to run a script is the host's decision.
-- Addons for FBIde: scripts that stay loaded, handle events, or are distributed compiled. The bytecode is meant to allow this later, see D7.
+- Addons for FBIde: what FBIde provides to them, when it calls them, and how they are distributed. The engine has what they need, see D23 and D24.
 
 ## Decisions
 
@@ -320,6 +320,60 @@ FreeBASIC crashes when a procedure without a handler has an error and its caller
 - FreeBASIC returns an empty text for a mask that it can't read. Here it is an error, as a script would otherwise write files with empty names.
 - `ddddd`, `ttttt`, `/`, `:`, names of days and months, and the point don't depend on the settings of the system: they are `mm/dd/yyyy`, `hh:mm:ss` and English. A script makes the same file on every computer.
 - `FileDateTime` gives the time that the file manager shows. FreeBASIC on Windows is an hour off for files from the other half of the year, as it uses the offset of today.
+
+### D22: Dictionaries and functions for collections
+
+FreeBASIC has no dictionary, so this is the one place where scripts have syntax of their own. `Dim ages(String) As Integer` says that the index is a `String` where an array says what its bounds are. fbc refuses this line, so nothing changes its meaning. Everything else is what arrays already have: `ages("Ann")` for an entry, `ages()` as an argument, `Erase`.
+
+- `Type::container` tells whether a type is one value, an array or a dictionary. A `Dictionary` is a `std::map` from text to `Value`, shared until it changes like an array.
+- A reference gets a third kind of step, to an entry. Its key is in a list of its own, so that steps to elements and fields stay small.
+- Reading a missing entry is an error, as an index outside of the bounds is, and doesn't create anything. Writing goes through `Machine::change`, which creates it. For `count(word) += 1`, `PeekReference` does that too. An argument by reference needs an entry that is there, as an element of an array has to be. The alternative, zero for a missing entry, hides wrong keys.
+- The order of keys is that of their bytes, so results are the same everywhere. The order in which they were added would need a second structure, and a script can keep an array for that.
+- `ArrayKeys` fills an array, as `Split` and `Glob` do. A loop over a dictionary is then a loop over an array, without new syntax.
+- Integers as index aren't offered. `Str(n)` does it.
+
+Functions for collections have to accept arrays of every type, also records of the script. The type `Any`, which exists only in signatures of the host, stands for one type in each call. The checker takes it from the first array or dictionary among the arguments, or from the first value when there is none, and then checks the call as if the signature had this type. In C++ these are parameters of the types `Array&`, `Dictionary&` and `const Value&`.
+
+`ArrayAdd` in a loop has to be cheap, so it has to work on the array itself. `callHost` puts an empty value in place of the only argument by reference while the function runs, which makes the argument the only owner. Other functions, with `std::vector<T>&`, still work on a copy.
+
+Names start with `Array`, as FreeBASIC's own functions for files start with `File`. `Sort`, `Add` or `Keys` alone would hide behind variables and procedures with these names. `ArrayLen` is from FreeBASIC, where it is in the namespace `FB`.
+
+*Alternatives:* A type `Dictionary` with functions needs no syntax, but values of any type, which contradicts static types, or one type for each type of value. `Dim ages As Dictionary Of Integer` looks like another language. `ages!Ann` and `ages["Ann"]` mean something else in FreeBASIC.
+
+### D23: Types of the host
+
+- A host describes a C++ type by specializing `HostRecord` with a name and a list of fields, once for the program. The description never changes, so types can be compared by their address as before, and `Environment` needs no table to convert values.
+- An environment knows the records that its functions and variables use without being told. `Environment::record` adds others.
+- Records are copied in both directions, as arrays are. A script that changes a record of the host changes its copy, and gives it back with a function. References into the host would need rules for how long they live.
+- An enumeration is a type name for `Integer` and constants in a namespace, as in D20. The members always need the name of the enumeration, so a host can add some without taking names from scripts.
+- A saved script refers to types of the host by name. Their fields count for the fingerprint.
+
+### D24: Scripts that stay loaded
+
+- `Script::start` gives an `Instance`, which owns a `Machine`. `Script::run` is the same with one call and `finish` at the end, so there is one way through the code.
+- The frame of the main program stays when it ends, as shared variables are its slots. `Finish` ends the main program or a call, and `End` ends the script.
+- A call from the host puts a frame below that of the procedure. It has the arguments by reference as its slots, and `Finish` as its only instruction. So the machine needs no special case for the end of such a call.
+- `Environment::procedure` declares what a host calls, and gives a `ScriptProcedure`, which is a function for C++. Its types come from the C++ signature, as with functions of the host, and the checker compares them with the script. So a call can't have wrong types, and an author sees a mistake in the signature while writing the script, and not when the event happens.
+- After an error in a call, all frames of the call are gone and the variables stay as they are. The next call works.
+- An error handler of the main program ends with it. FreeBASIC has no such case.
+- A function of the host that calls the script that is calling it gets an exception, which stops the script. The machine is in the middle of an instruction then.
+
+### D25: Limits for time and memory
+
+- The time is checked where cancelling is: at each jump back and each call, and after each function of the host. The clock is only read at every 64th of the first two, and never without a limit. `Call::isCancelled` also reads it, so waiting for a program or for `Sleep` ends in time.
+- A counting allocator would find every byte, but texts are `std::string` in all functions of the host. So the machine adds up what its instructions are about to allocate. When this could exceed the limit, it walks through all values and counts what they really use. Each walk pays for at least an eighth of the limit in new memory, so walks are rare. That is also how much a script can exceed the limit.
+- A function of the host is only counted when it is done. `Space`, `String`, `Replace` and `ReadText` can make a large value from a small one, so they ask before, with `Call::reserve`.
+- Both limits are final errors, which no handler gets. A handler that goes on would exceed them again.
+
+### D26: More of FreeBASIC's functions
+
+- Chosen for tasks around a program: maths, dates, and what is missing for text. Left out are functions for pointers, threads, the console, graphics and single bits, `FileAttr`, `FileFlush`, `FileSetEof`, `SetDate` and `SetTime`.
+- `Any` before an argument isn't a value. The parser notes it at the argument, and a parameter of a function either needs it or refuses it. A host asks for it with the name of the parameter, `"Any remove"`.
+- `Mid(...) = value` is a statement of the library like `Open`. The checker makes a call of an assignment when `Mid` is the function and not a variable of the script.
+- `Rnd` is FreeBASIC's Mersenne Twister. It fills its state in its own way, so `std::mt19937` with the same seed gives other numbers.
+- FreeBASIC reads the order of day and month in `DateValue` from the system, and doesn't know `yyyy-mm-dd` there. Scripts use one order everywhere. A year with two digits is refused, as FreeBASIC takes 26 for 1926.
+- FreeBASIC gives 0 or an empty text and sets `Err` when a date function can't do its work. Here these are errors, as with `Format`.
+- `Zip` uses wxWidgets, so it is in `ArchiveLibrary` next to `ScriptCommand`, and not in the library of the engine.
 
 ## Risks / Trade-offs
 

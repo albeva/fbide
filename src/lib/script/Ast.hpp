@@ -120,7 +120,8 @@ struct Expression {
     Node node;
     Type type = {};
     int depth = 1;             ///< Levels of expressions in it. Limited, as they are walked recursively.
-    bool isWholeArray = false; ///< An array written as `name()`. Set by the checker.
+    bool isWholeArray = false; ///< An array or dictionary written as `name()`. Set by the checker.
+    bool isAny = false;        ///< An argument after `Any`, as in `Trim(text, Any " ")`.
 
     template<typename T>
     [[nodiscard]] auto as() -> T* { return std::get_if<T>(&node); }
@@ -144,7 +145,8 @@ struct TypeName {
 
 /// Bounds of an array as written. Both are empty for `()`.
 struct Bounds {
-    ExpressionPtr lower {}; ///< Missing means 0.
+    Container container = Container::Array; ///< `Dictionary` for `(String)`
+    ExpressionPtr lower {};                 ///< Missing means 0.
     ExpressionPtr upper {};
     bool fromList = false; ///< `(...)`
 };
@@ -201,7 +203,8 @@ struct EnumStatement {
     std::vector<Member> members {};
 };
 
-/// `target = value`, or `target op= value`.
+/// `target = value`, or `target op= value`. For `Mid(...) = value`, the checker
+/// makes a call with all of it in `target`.
 struct AssignStatement {
     ExpressionPtr target {};
     std::optional<BinaryOperator> op {};
@@ -340,8 +343,14 @@ struct ReDimStatement {
     std::vector<Item> items {};
 };
 
+/// Empties arrays and dictionaries, or removes entries from these.
 struct EraseStatement {
     std::vector<ExpressionPtr> arrays {};
+};
+
+struct SwapStatement {
+    ExpressionPtr left {};
+    ExpressionPtr right {};
 };
 
 struct EndStatement {
@@ -371,7 +380,7 @@ struct Statement {
     using Node = std::variant<
         DimStatement, ConstStatement, TypeStatement, EnumStatement, AssignStatement, CallStatement, IfStatement, SelectStatement,
         ForStatement, LoopStatement, JumpStatement, LabelStatement, GotoStatement, OnErrorStatement, ReturnStatement, PrintStatement,
-        FileStatement, ReDimStatement, EraseStatement, EndStatement, ProcedureStatement, NamespaceStatement, UsingStatement
+        FileStatement, ReDimStatement, EraseStatement, SwapStatement, EndStatement, ProcedureStatement, NamespaceStatement, UsingStatement
     >;
 
     Position position;
@@ -386,7 +395,7 @@ struct ParameterDeclaration {
     Position position;
     std::string name;
     TypeName typeName {};
-    bool isArray = false;
+    Container container = Container::None;
     std::optional<bool> isByRef {}; ///< Missing: depends on the type.
     ExpressionPtr defaultValue {};
 };
@@ -402,6 +411,7 @@ struct Procedure {
     std::unordered_set<std::string> targets {}; ///< Where `Goto` and `On Error` jump to, in lower case.
     // Set by the checker.
     Signature signature;
+    std::string entryPoint {};  ///< Its name for the host, in lower case, when the host calls it.
     std::vector<Type> slots {}; ///< Variables: first the parameters, then for a function the result, then the others.
 };
 

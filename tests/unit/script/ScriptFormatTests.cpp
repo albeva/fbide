@@ -6,6 +6,7 @@
 //
 #include <fstream>
 #include "ScriptFolderTest.hpp"
+#include "script/library/Dates.hpp"
 #include "script/library/Format.hpp"
 
 using namespace fbide::script;
@@ -227,19 +228,19 @@ TEST(ScriptFormatTests, Serials) {
 // In scripts
 // ---------------------------------------------------------------------------
 
-class ScriptDateTests : public ScriptFolderTest {};
+class ScriptDateFormatTests : public ScriptFolderTest {};
 
-TEST_F(ScriptDateTests, Format) {
+TEST_F(ScriptDateFormatTests, Format) {
     EXPECT_EQ(run("Print Format(1234567.891, \"#,##0.00\"); \"|\"; Format(5, \"000\"); \"|\"; Format(0.256, \"0.0%\"); \"|\"; Format(2)"), "1,234,567.89|005|25.6%|2\n");
     EXPECT_EQ(run("Print Format(5, \"0 bytes\")"), "error 1: Can't use the mask '0 bytes': after 'e' a '+' or '-' is missing. Write text in quotes\n");
 }
 
-TEST_F(ScriptDateTests, Now) {
+TEST_F(ScriptDateFormatTests, Now) {
     // The clock can go on between the calls.
     EXPECT_EQ(run("Dim before As String\nDim after As String\nDim shown As String\nDo\nbefore = Date & \" \" & Time\nshown = Format(Now, \"mm-dd-yyyy hh:nn:ss\")\nafter = Date & \" \" & Time\nLoop Until before = after\nPrint shown = before"), "-1\n");
 }
 
-TEST_F(ScriptDateTests, FileDateTime) {
+TEST_F(ScriptDateFormatTests, FileDateTime) {
     write("old.txt", "a");
     write("new.txt", "b");
     const auto now = std::filesystem::file_time_type::clock::now();

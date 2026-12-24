@@ -7,12 +7,13 @@
 #pragma once
 #include "pch.hpp"
 #include "script/Bytecode.hpp"
-#include "script/Script.hpp"
+#include "script/Instance.hpp"
 
 namespace fbide::script {
 
-/// Executes bytecode. Holds all state of one run. Calls of a script don't use
-/// the stack of the thread, so it can run on any thread.
+/// Executes bytecode, first the main program, then calls from the host. Holds
+/// all state in between. Calls of a script don't use the stack of the thread, so
+/// it can run on any thread.
 class Machine final {
 public:
     NO_COPY_AND_MOVE(Machine)
@@ -20,10 +21,19 @@ public:
     /// Both have to outlive this.
     Machine(const Bytecode& bytecode, const RunOptions& options);
 
+    /// Execute the main program.
     [[nodiscard]] auto run() -> RunResult;
+    /// Execute a procedure after the main program has ended. Changes those of
+    /// `arguments` that are by reference. `result` is for a function.
+    [[nodiscard]] auto call(const EntryPoint& entryPoint, std::span<Value> arguments, Value& result) -> RunResult;
+    /// Finish what the library has open. Nothing can be executed after that.
+    [[nodiscard]] auto finish() -> RunResult;
+    /// Whether nothing can be executed any more: after `finish`, `End`, or an
+    /// error in the main program.
+    [[nodiscard]] auto isOver() const -> bool { return m_isOver; }
 
 private:
-    /// Thrown by `fail`, and caught by `run`.
+    /// Thrown by `fail`, and caught by `attempt`.
     struct Failure {
         ErrorCode code;
         std::string message;
@@ -33,9 +43,14 @@ private:
     struct Cancelled {};
 
     /// Step from a value to a part of it.
+    enum class StepKind : std::uint8_t {
+        Field,
+        Element,
+        Entry,
+    };
     struct Step {
-        bool isField;
-        std::int64_t index;
+        StepKind kind;
+        std::int64_t index; ///< For an entry, the place of its key in `m_keys`.
     };
     /// A variable or a part of it. Not a pointer to the part, because that would
     /// be invalid after `ReDim`: the steps are followed again at each use.
@@ -43,6 +58,7 @@ private:
         std::size_t slot; ///< In the stack of values.
         std::size_t firstStep;
         std::size_t stepCount;
+        std::size_t firstKey; ///< Its keys and those of all later references start there.
     };
     /// A procedure that is running.
     struct Frame {
@@ -70,18 +86,66 @@ private:
     [[nodiscard]] static auto orFail(std::expected<T, ErrorCode>&& result) -> T;
     /// Do something, and give the failure that ended it.
     template<typename Action>
-    [[nodiscard]] static auto failureOf(const Action& action) -> std::optional<Failure>;
+    [[nodiscard]] auto failureOf(const Action& action) const -> std::optional<Failure>;
+    /// Do something that executes code, with the error handlers of the script.
+    /// `Action` gives an exit code when the script has ended.
+    template<typename Action>
+    [[nodiscard]] auto attempt(const Action& action) -> RunResult;
     /// Let the script continue in its error handler, if it has one.
     [[nodiscard]] auto handle(Failure& failure) -> bool;
     [[nodiscard]] auto failed(Failure failure) const -> RunResult;
-    void checkCancelled() const;
+    /// The main program or a call from the host starts now.
+    void startClock();
 
-    /// Execute until the script ends. Gives the exit code.
-    [[nodiscard]] auto execute() -> int;
+    // Limits
+    /// Stop when the host cancelled the script, or its time is over. Doesn't
+    /// look at the clock each time unless `isExact` is set.
+    void checkCancelled(bool isExact = false);
+    /// Note that values will use more memory, and stop when it is too much.
+    void reserve(const std::size_t bytes) {
+        if (m_memoryLimit != 0 && (m_grown += bytes) > m_allowed) {
+            checkMemory(bytes);
+        }
+    }
+    /// The same for making a text in `value` longer.
+    void reserveText(const Value& value, std::size_t added);
+    /// The same for changing a value that others share.
+    void reserveCopy(const Value& value) {
+        if (m_memoryLimit != 0 && value.isShared()) {
+            reserve(shallowMemoryOf(value));
+        }
+    }
+    /// The same for changing the bounds of an array.
+    void reserveArray(const Array& array, std::int64_t lower, std::int64_t upper);
+    /// Note that values already use more memory, and stop when it is too much.
+    void noteGrowth(const std::size_t bytes) {
+        if ((m_grown += bytes) > m_allowed) {
+            checkMemory(0);
+        }
+    }
+    /// Count the memory of all values, and stop when `bytes` more are too much.
+    void checkMemory(std::size_t bytes);
+    [[nodiscard]] auto tooMuchMemory() const -> Failure;
+    /// What `growthSince` compares.
+    struct Content {
+        const void* place;
+        std::size_t bytes;
+    };
+    [[nodiscard]] static auto contentsOf(std::span<const Value> values) -> std::vector<Content>;
+    /// Bytes that values have more than before a function of the host.
+    [[nodiscard]] static auto growthSince(const std::vector<Content>& before, std::span<const Value> values) -> std::size_t;
+
+    /// Execute until the main program or the call from the host ends. Gives an
+    /// exit code when the script ends with `End`.
+    [[nodiscard]] auto execute() -> std::optional<int>;
     void enter(const CompiledProcedure& procedure);
     void leave();
     /// Whether the stacks have only variables, as between two statements.
     [[nodiscard]] auto isStatementEnd() const -> bool;
+    /// Call a function with one argument by reference. The variable is empty
+    /// during the call, so the argument has its content alone, and the function
+    /// can change it without a copy.
+    [[nodiscard]] auto invokeOnVariable(const HostFunction& function, std::span<Value> arguments) -> HostResult;
     void callHost(const HostFunction& function, bool ignoresResult);
     void jump(std::size_t target);
     void setHandler(std::optional<Handler> handler, bool isLocal);
@@ -129,13 +193,21 @@ private:
     void addStep(Step step);
     /// The value that a reference stands for now, to look at.
     [[nodiscard]] auto look(const Reference& reference) const -> const Value&;
-    /// The same to change it.
+    /// The same to change it. Creates missing entries of dictionaries.
     [[nodiscard]] auto change(const Reference& reference) -> Value&;
+    /// Entry of a dictionary, which has to be there.
+    [[nodiscard]] static auto entryOf(const Dictionary& dictionary, const std::string& key) -> const Value&;
+    /// Entry of a dictionary. Makes it when it is missing.
+    [[nodiscard]] auto changeEntry(Dictionary& dictionary, const std::string& key) -> Value&;
     /// Remove the last reference, and look at its value.
     [[nodiscard]] auto takeSource() -> const Value&;
     /// Remove the last reference, and change its value.
     [[nodiscard]] auto takeTarget() -> Value&;
     void removeReferences(std::size_t count);
+    /// Remove the last reference, and an entry of the dictionary that it stands for.
+    void eraseEntry(const Value& key);
+    /// Exchange the values of the last two references, and remove them.
+    void swapReferences();
     [[nodiscard]] auto stepsOf(const Reference& reference) const -> std::span<const Step> { return std::span { m_steps }.subspan(reference.firstStep, reference.stepCount); }
     /// Place of an element in the items of an array.
     [[nodiscard]] static auto placeOf(const Array& array, std::int64_t index) -> std::size_t;
@@ -145,11 +217,19 @@ private:
     void stepCounter(std::size_t limit);
 
     const Bytecode& m_bytecode;
+    std::chrono::milliseconds m_timeLimit;
+    std::size_t m_memoryLimit;
+    std::size_t m_grown = 0;   ///< Bytes for new values since the last count.
+    std::size_t m_allowed = 0; ///< When to count again.
+    unsigned m_checks = 0;     ///< Since the last look at the clock.
+    bool m_isOver = false;
     Call m_call;
     std::vector<Value> m_values;
     std::vector<Reference> m_references;
     std::vector<Step> m_steps; ///< Of the references, in their order.
+    std::vector<Value> m_keys; ///< Of the steps to entries, in their order.
     std::vector<Frame> m_frames;
+    std::size_t m_hostFrames = 0; ///< Those below a procedure that the host called.
     std::optional<Handler> m_handler;
     std::vector<SavedHandler> m_savedHandlers; ///< At most one for each frame, in their order.
 };

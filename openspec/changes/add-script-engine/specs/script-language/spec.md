@@ -22,7 +22,7 @@ A construct that is valid both in a script and in FreeBASIC (64-bit, `-lang fb`)
 - **THEN** it prints `-1 0true`, because comparing two `Boolean` values gives a `Boolean`
 
 ### Requirement: The syntax is that of FreeBASIC
-A script SHALL use only syntax that FreeBASIC (64-bit, `-lang fb`) has. A few rules are relaxed: a procedure can be called before its definition without `Declare`, a name can be a word that only some FreeBASIC statements reserve, such as `Output`, and names in a namespace, types and constants can be used before their declaration. What the host provides are ordinary functions, constants and variables.
+A script SHALL use only syntax that FreeBASIC (64-bit, `-lang fb`) has, with one addition: dictionaries, which are written like arrays. A few rules are relaxed: a procedure can be called before its definition without `Declare`, a name can be a word that only some FreeBASIC statements reserve, such as `Output`, and names in a namespace, types and constants can be used before their declaration. What the host provides are ordinary functions, constants and variables.
 
 #### Scenario: Syntax of other dialects
 - **WHEN** a script contains `For Each file In files`
@@ -277,6 +277,54 @@ An array SHALL NOT be a value: it can't be assigned as a whole, except as part o
 #### Scenario: Array as an argument
 - **WHEN** a script calls `Sort names` where `Sort` has the parameter `list() As String` and `names` is an array
 - **THEN** it is refused, and the message suggests `names()`
+
+### Requirement: Dictionaries
+A variable, parameter or field SHALL be able to have texts as its index, declared with `String` in place of the bounds, as in `Dim ages(String) As Integer`. Such a dictionary has one value for each text, of any type that an array can have. It is written like an array: `ages("Ann")` is an entry, `ages()` the whole dictionary as an argument. Texts are different when a byte differs, also in the case of letters. Copies of a record have their own dictionaries.
+
+#### Scenario: Entries
+- **WHEN** a script runs `Dim ages(String) As Integer : ages("Ann") = 30 : ages("Bob") = 41 : ages("Ann") += 1 : Print ages("Ann"); ages("Bob"); ArrayLen(ages())`
+- **THEN** it prints ` 31 41 2`
+
+#### Scenario: Wrong index
+- **WHEN** a script contains `ages(1) = 5`
+- **THEN** it is refused, because the index has to be a `String`
+
+#### Scenario: Dictionary in a record
+- **WHEN** a script changes `b.options("x")` after `Dim b As Config = a`, where `options` is a dictionary in `Config`
+- **THEN** `a.options("x")` keeps its value
+
+### Requirement: Missing entries of a dictionary
+Assigning to an entry that doesn't exist SHALL create it, also with `+=` and other operators, and by assigning to a part of it. It starts with the value that a variable of its type starts with. Reading an entry that doesn't exist is an error, like an index outside of the bounds of an array. `Erase ages("Ann")` removes an entry, and `Erase ages` all of them.
+
+#### Scenario: Counting
+- **WHEN** a script runs `Dim count(String) As Integer : count("a") += 1 : count("b") += 1 : count("a") += 1 : Print count("a"); count("b")`
+- **THEN** it prints ` 2 1`
+
+#### Scenario: Reading what isn't there
+- **WHEN** a script runs `Print ages("Eve")` and there is no such entry
+- **THEN** it stops with an error that names `Eve`
+
+#### Scenario: Removing
+- **WHEN** a script runs `Erase ages("Ann") : Print KeyExists(ages(), "Ann")`
+- **THEN** it prints `false`, whether there was an entry or not
+
+### Requirement: Swap
+`Swap a, b` SHALL exchange the values of two variables, elements, entries or fields of the same type, also records.
+
+#### Scenario: Elements
+- **WHEN** a script runs `Dim a(1) As String = {"x", "y"} : Swap a(0), a(1) : Print a(0); a(1)`
+- **THEN** it prints `yx`
+
+#### Scenario: Value
+- **WHEN** a script contains `Swap a, 5`
+- **THEN** it is refused, because `5` isn't a variable
+
+### Requirement: Replacing a part of a text
+`Mid(text, start, count) = value` SHALL replace characters of a variable without changing its length, as in FreeBASIC. `count` can be left out.
+
+#### Scenario: Within the text
+- **WHEN** a script runs `Dim s As String = "abcdef" : Mid(s, 2, 3) = "12" : Mid(s, 6) = "XYZ" : Print s`
+- **THEN** it prints `a12deX`
 
 ### Requirement: Procedures
 The language SHALL support `Sub` and `Function` with typed parameters, default values, `Return`, `Function =`, `Exit Sub`, `Exit Function` and recursion. A procedure can be called before its definition, and parentheses around the arguments of a call statement are optional. A function that ends without setting its result returns zero, `False`, an empty string, or a record of these.

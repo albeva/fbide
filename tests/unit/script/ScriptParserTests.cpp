@@ -431,7 +431,7 @@ Print 1)");
     const auto& foo = *parsed.program.procedures[0];
     ASSERT_EQ(foo.parameters.size(), 3U);
     EXPECT_FALSE(foo.parameters[0].isByRef);
-    EXPECT_TRUE(foo.parameters[1].isArray);
+    EXPECT_TRUE(foo.parameters[1].container == Container::Array);
     EXPECT_EQ(foo.parameters[1].isByRef, true);
     EXPECT_EQ(show(foo.parameters[2].defaultValue), "\"x\"");
     const auto& bar = *parsed.program.procedures[1];

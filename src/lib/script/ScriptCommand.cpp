@@ -5,6 +5,7 @@
 // https://github.com/albeva/fbide
 //
 #include "ScriptCommand.hpp"
+#include "ArchiveLibrary.hpp"
 #include "app/Context.hpp"
 #include "config/ConfigManager.hpp"
 #include "document/DocumentIO.hpp"
@@ -47,6 +48,7 @@ auto ScriptCommand::makeEnvironment() const -> std::shared_ptr<const script::Env
     script::addCoreLibrary(*environment);
     script::addFileLibrary(*environment);
     script::addProcessLibrary(*environment);
+    addArchiveLibrary(*environment);
 
     std::vector arguments { m_options.file.utf8_string() };
     for (const auto& argument : m_options.arguments) {

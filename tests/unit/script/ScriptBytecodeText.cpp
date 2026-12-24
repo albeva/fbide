@@ -43,12 +43,14 @@ auto describeOpcode(const Opcode opcode) -> Description {
         return { .name = "ReferParameter", .hasA = true };
     case Opcode::ReferElement:
         return { .name = "ReferElement" };
+    case Opcode::ReferEntry:
+        return { .name = "ReferEntry" };
     case Opcode::ReferField:
         return { .name = "ReferField", .hasA = true };
     case Opcode::CheckReference:
         return { .name = "CheckReference" };
     case Opcode::PeekReference:
-        return { .name = "PeekReference" };
+        return { .name = "PeekReference", .hasA = true };
     case Opcode::LoadReference:
         return { .name = "LoadReference" };
     case Opcode::StoreReference:
@@ -59,6 +61,10 @@ auto describeOpcode(const Opcode opcode) -> Description {
         return { .name = "ReDimReference", .hasA = true };
     case Opcode::EraseReference:
         return { .name = "EraseReference" };
+    case Opcode::EraseEntry:
+        return { .name = "EraseEntry" };
+    case Opcode::SwapReferences:
+        return { .name = "SwapReferences" };
     case Opcode::BoundOfReference:
         return { .name = "BoundOfReference", .hasA = true };
     case Opcode::MakeArray:
@@ -87,6 +93,8 @@ auto describeOpcode(const Opcode opcode) -> Description {
         return { .name = "Return" };
     case Opcode::End:
         return { .name = "End" };
+    case Opcode::Finish:
+        return { .name = "Finish" };
     case Opcode::SetHandler:
         return { .name = "SetHandler", .hasA = true, .hasB = true };
     case Opcode::ClearHandler:

@@ -1,0 +1,45 @@
+' Dictionaries and functions for collections, which FreeBASIC doesn't have
+Type Item
+    name As String
+    size As Integer
+    tags(Any) As String
+    options(String) As Double
+End Type
+Dim ages(String) As Integer
+ages("Ann") = 30 : ages("Bob") = 41 : ages("Ann") += 1
+Print ages("Ann"); ages("Bob"); ArrayLen(ages())
+Dim keys() As String
+Print ArrayKeys(ages(), keys()); " "; Join(keys(), ",")
+Erase ages("Ann") : Erase ages("Zoe")
+Print KeyExists(ages(), "Ann"); " "; KeyExists(ages(), "Bob")
+Dim items(String) As Item
+items("x").name = "first"
+items("x").options("a") = 1.5
+ReDim (items("x").tags)(2)
+items("x").tags(1) &= "tag"
+Dim copy As Item = items("x")
+copy.options("a") *= 2
+Print items("x").options("a"); copy.options("a"); " "; items("x").tags(1); UBound(items("x").tags)
+Sub Count(words() As String, result(String) As Integer)
+    For i As Integer = 0 To UBound(words)
+        result(words(i)) += 1
+    Next
+End Sub
+Dim words() As String, n(String) As Integer
+Split("a b a c b a", " ", words())
+Count words(), n()
+For i As Integer = 0 To ArrayKeys(n(), keys()) - 1
+    Print keys(i); n(keys(i));
+Next
+Print
+Swap n("a"), n("c") : Print n("a"); n("c")
+Dim list() As Integer
+For i As Integer = 5 To 1 Step -1 : ArrayAdd(list(), i * i) : Next
+ArraySort(list()) : ArrayInsert(list(), 0, -1) : ArrayRemove(list(), 1) : ArrayReverse(list())
+For i As Integer = 0 To UBound(list) : Print list(i); : Next
+Print : Print ArrayFind(list(), 9); ArrayFind(list(), 8); " "; Contains(list(), 25); " "; Contains("abc", "b")
+Dim recs() As Item, sizes() As Integer
+For i As Integer = 0 To 3 : Dim r As Item : r.name = "r" & i : r.size = (i * 7) Mod 5 : ArrayAdd(recs(), r) : ArrayAdd(sizes(), r.size) : Next
+ArraySort(sizes(), recs())
+For i As Integer = 0 To 3 : Print recs(i).name; recs(i).size; " "; : Next
+Print : Print Min(3, 2.5); Max(1, 2)

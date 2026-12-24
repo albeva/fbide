@@ -41,16 +41,19 @@ enum class Opcode : std::uint8_t {
     ReferShared,    ///< a: slot
     ReferParameter, ///< a: parameter, counting only those by reference
     ReferElement,   ///< The last reference becomes one to its element. index -> ()
+    ReferEntry,     ///< The same for an entry of a dictionary. key -> ()
     ReferField,     ///< a: field. The last reference becomes one to its field.
-    CheckReference, ///< Error when the last reference has an index outside the bounds.
+    CheckReference, ///< Error when the last reference has an index outside the bounds, or a key that isn't there.
 
     // Using the last reference. All but the first remove it.
-    PeekReference,    ///< () -> value
+    PeekReference,    ///< a: 1 to create a missing entry of a dictionary. () -> value
     LoadReference,    ///< () -> value
     StoreReference,   ///< value -> ()
     AppendReference,  ///< text -> ()
     ReDimReference,   ///< a: 1 to keep the values. lower, upper -> ()
     EraseReference,   ///< () -> ()
+    EraseEntry,       ///< key -> ()
+    SwapReferences,   ///< Removes the last two. () -> ()
     BoundOfReference, ///< a: 1 for the upper. () -> Integer
 
     // Arrays with their first values
@@ -70,7 +73,8 @@ enum class Opcode : std::uint8_t {
     ForStep,     ///< b: as above. counter -> Boolean, whether there is another round, next counter
     Call,        ///< a: procedure. Takes values and references of the arguments. arguments -> result of a function
     Return,
-    End,          ///< Integer -> ()
+    End,          ///< Ends the script. Integer -> ()
+    Finish,       ///< Ends the main program, or a call from the host.
     SetHandler,   ///< a: where errors go, b: 1 for `Local`
     ClearHandler, ///< b: 1 for `Local`
 
@@ -105,9 +109,17 @@ struct CompiledProcedure {
     bool isFunction = false;
 };
 
+/// A procedure of the script that the host can call.
+struct EntryPoint {
+    std::string name; ///< In lower case, as `Environment::findProcedure` knows it.
+    std::size_t procedure = 0;
+    std::vector<bool> isByRef {}; ///< For each parameter.
+};
+
 /// A whole script. Doesn't need the tree any more.
 struct Bytecode {
     std::vector<CompiledProcedure> procedures; ///< The main program is the first.
+    std::vector<EntryPoint> entryPoints;
     std::vector<Value> constants;
     std::vector<Type> types;
     std::vector<const HostFunction*> functions; ///< Belong to the environment.

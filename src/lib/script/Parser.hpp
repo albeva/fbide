@@ -124,6 +124,7 @@ private:
     [[nodiscard]] auto expectLabel() -> std::string;
     [[nodiscard]] auto parseReDim() -> ReDimStatement;
     [[nodiscard]] auto parseErase() -> EraseStatement;
+    [[nodiscard]] auto parseSwap() -> SwapStatement;
     [[nodiscard]] auto parseAssignmentOrCall() -> Statement::Node;
     [[nodiscard]] auto parseProcedure() -> ProcedureStatement;
     [[nodiscard]] auto parseParameters() -> std::vector<ParameterDeclaration>;
@@ -163,9 +164,11 @@ private:
     /// The type after `As`, if there is one.
     [[nodiscard]] auto parseOptionalType() -> std::optional<TypeName>;
     [[nodiscard]] auto parseTypeAfterAs() -> TypeName;
-    /// `(3)`, `(1 To 3)`, `()`, `(Any)` or `(...)`, if there is one.
+    /// `(3)`, `(1 To 3)`, `()`, `(Any)`, `(...)` or `(String)`, if there is one.
     [[nodiscard]] auto parseBounds() -> std::optional<Bounds>;
     [[nodiscard]] auto parseList() -> std::vector<ExpressionPtr>;
+    /// Arguments of a call, each of which can have `Any` in front.
+    [[nodiscard]] auto parseArguments() -> std::vector<ExpressionPtr>;
 
     // Expressions
     [[nodiscard]] auto parseExpression(int level = 0) -> ExpressionPtr;

@@ -18,7 +18,7 @@ The library SHALL consist of a core part (text, conversion, maths, time, system)
 - **THEN** the script is refused, because `Shell` is an unknown name
 
 ### Requirement: Functions known from FreeBASIC
-The core part SHALL provide `Len`, `Left`, `Right`, `Mid`, `InStr`, `InStrRev`, `LCase`, `UCase`, `Trim`, `LTrim`, `RTrim`, `Space`, `String`, `Chr`, `Asc`, `Str`, `Val`, `ValInt`, `ValLng`, `Hex`, `Oct`, `Bin`, `CInt`, `CDbl`, `CBool`, `Abs`, `Sgn`, `Int`, `Fix`, `Sqr`, `Timer`, `Date` and `Time`, with FreeBASIC's behaviour. Positions in text count bytes from 1. `Asc` returns an ordinary `Integer`, as there are no unsigned types.
+The core part SHALL provide `Len`, `Left`, `Right`, `Mid`, `InStr`, `InStrRev`, `LCase`, `UCase`, `Trim`, `LTrim`, `RTrim`, `Space`, `String`, `Chr`, `Asc`, `LSet`, `RSet`, `Str`, `Val`, `ValInt`, `ValLng`, `Hex`, `Oct`, `Bin`, `CInt`, `CDbl`, `CBool`, `Timer`, `Date` and `Time`, with FreeBASIC's behaviour. Positions in text count bytes from 1. `Asc` returns an ordinary `Integer`, as there are no unsigned types.
 
 #### Scenario: Parts of a text
 - **WHEN** a script runs `Print Mid("hello", 2, 3); "|"; Mid("hello", 9); "|"; Left("ab", 5)`
@@ -32,6 +32,49 @@ The core part SHALL provide `Len`, `Left`, `Right`, `Mid`, `InStr`, `InStrRev`, 
 - **WHEN** a script runs `Print Val("12abc"); Val("abc"); Val("&HFF")`
 - **THEN** it prints ` 12 0 255`
 
+### Requirement: Any of several characters
+`InStr`, `InStrRev`, `Trim`, `LTrim` and `RTrim` SHALL have the form with `Any` before the last text, as in FreeBASIC. It looks for each character of this text, and not for the whole.
+
+#### Scenario: Characters to remove
+- **WHEN** a script runs `Print "[" & Trim(!"\r\n x \t\n", Any !" \t\r\n") & "]"`
+- **THEN** it prints `[x]`
+
+### Requirement: Mathematical functions
+The core part SHALL provide `Abs`, `Sgn`, `Int`, `Fix`, `Frac`, `Sqr`, `Sin`, `Cos`, `Tan`, `Asin`, `Acos`, `Atn`, `Atan2`, `Exp`, `Log`, `Rnd` and `Randomize` as in FreeBASIC, and `Min` and `Max` of two numbers. `Rnd` gives the numbers of FreeBASIC's default generator, also after `Randomize` with a number. Each run has its own.
+
+#### Scenario: Same numbers as FreeBASIC
+- **WHEN** a script runs `Randomize 5 : Print Rnd()`
+- **THEN** it prints ` 0.7433072300627828`, on every platform
+
+### Requirement: Functions for arrays
+The core part SHALL provide functions for arrays of any type, also of records: `ArrayLen`, `ArrayAdd`, `ArrayInsert`, `ArrayRemove`, `ArrayCopy` and `ArrayReverse`. `ArrayFind` looks for a simple value, and gives one less than the lower bound when there is none. Lower bounds stay as they are. The types of arrays and values are checked before the script runs.
+
+#### Scenario: Adding to an array
+- **WHEN** a script runs `Dim a() As Integer : For i As Integer = 1 To 100000 : ArrayAdd(a(), i) : Next`
+- **THEN** each call takes about the same time, however many elements there are
+
+#### Scenario: Wrong type
+- **WHEN** a script adds a `String` to an array of `Integer` with `ArrayAdd`
+- **THEN** it is refused before it runs
+
+### Requirement: Sorting
+`ArraySort` SHALL sort an array of numbers or texts in ascending order, texts by their bytes. With a second array, it brings the elements of this one into the same order. Equal elements keep their order.
+
+#### Scenario: Texts
+- **WHEN** a script runs `Dim a(...) As String = {"pear", "apple", "fig"} : ArraySort(a()) : Print a(0); " "; a(1); " "; a(2)`
+- **THEN** it prints `apple fig pear`
+
+#### Scenario: Records by one of their fields
+- **WHEN** a script puts the sizes of its records into an array `sizes`, and runs `ArraySort(sizes(), files())`
+- **THEN** `files()` is in ascending order of the sizes
+
+### Requirement: Functions for dictionaries
+The core part SHALL provide `KeyExists`, `ArrayLen`, `ArrayCopy` and `ArrayKeys` for dictionaries with any type of value. `ArrayKeys` fills an array with the keys in the order of their bytes, and gives their number.
+
+#### Scenario: Going through a dictionary
+- **WHEN** a script fills `names()` with `ArrayKeys(ages(), names())` after setting `ages("Bob")` and `ages("Ann")`
+- **THEN** the result is 2, and `names()` has `Ann` and `Bob` in this order
+
 ### Requirement: Date and time as a number
 The core part SHALL provide `Now` and `Format`, and the file part `FileDateTime`, with FreeBASIC's date serials: a `Double` that counts days from 1899-12-30, with the time as a fraction, in local time. `FileDateTime(path)` is the time of the last change of a file, or 0 when there is none.
 
@@ -42,6 +85,24 @@ The core part SHALL provide `Now` and `Format`, and the file part `FileDateTime`
 #### Scenario: Newer file
 - **WHEN** a script runs `If FileDateTime("a.txt") > FileDateTime("b.txt") Then Print "newer"` and `a.txt` was changed a minute after `b.txt`
 - **THEN** it prints `newer`
+
+### Requirement: Calculating with dates
+The core part SHALL provide `Year`, `Month`, `Day`, `Weekday`, `Hour`, `Minute`, `Second`, `DateSerial`, `TimeSerial`, `DateValue`, `TimeValue`, `IsDate`, `DateAdd`, `DateDiff`, `DatePart`, `MonthName` and `WeekdayName` with FreeBASIC's behaviour, and its constants such as `fbMonday`. An interval, number or text that makes no sense is an error.
+
+#### Scenario: End of the month
+- **WHEN** a script runs `Print Format(DateAdd("m", 1, DateSerial(2026, 1, 31)), "yyyy-mm-dd")`
+- **THEN** it prints `2026-02-28`
+
+### Requirement: Dates are the same on every system
+The functions for dates SHALL NOT depend on the settings of the system. A week starts on Sunday unless a call says otherwise, names are English, and a text is a date when it is written as `yyyy-mm-dd`, `mm/dd/yyyy`, `mm-dd-yyyy`, or with the name of the month.
+
+#### Scenario: Reading a date
+- **WHEN** a script runs `Print DateDiff("d", DateValue("2026-12-23"), DateValue("Jan 2, 2027"))`
+- **THEN** it prints ` 10`
+
+#### Scenario: Text that isn't a date
+- **WHEN** a script runs `Print IsDate("2026-02-30")` and then `Print DateValue("2026-02-30")`
+- **THEN** it prints ` 0`, and stops with an error that names the text
 
 ### Requirement: Format
 `Format(number, mask)` SHALL give a number or a date serial as text, with the masks of FreeBASIC: `0`, `#`, `.`, `,`, `%`, `E+`, `E-`, `+` and `-` for numbers, `d`, `m`, `y`, `h`, `n`, `s`, `t` and `AM/PM` in their different lengths for dates, and `\` or quotes for text. Without a mask it gives all digits. The result doesn't depend on the settings of the system. A mask that can't be read is an error. A half is rounded towards zero, as in FreeBASIC.
@@ -250,3 +311,14 @@ What a program writes SHALL go to the output of the script while the program run
 #### Scenario: Writing to a command
 - **WHEN** a script opens a pipe to `sort` for output, prints the lines `b` and `a` to it, and closes it
 - **THEN** the output of the script has `a` before `b`
+
+### Requirement: Archives
+A host SHALL be able to provide `Zip` and `Unzip` as a part of its own, as they need a library that the engine doesn't have. `Zip(source, archive)` puts a file, or the contents of a folder, into a new archive, and `Zip(files(), archive)` the files of an array with their relative paths. `Unzip(archive, folder)` writes the files of an archive into a folder. An archive that couldn't be finished is deleted. Names are UTF-8, and dates are kept.
+
+#### Scenario: Folder
+- **WHEN** a script runs `Zip("dist", "game.zip")` and `dist` has `readme.txt` and `data/a.png`
+- **THEN** the archive has the files `readme.txt` and `data/a.png`
+
+#### Scenario: Archive that points outside
+- **WHEN** a script unpacks an archive that has a file `../a.txt`
+- **THEN** the call fails, and nothing is written outside of the folder

@@ -28,6 +28,7 @@ constexpr std::string_view kEverything = R"(Type Part
 End Type
 Type Whole
     parts(Any) As Part
+    options(String) As Part
     ratio As Double
 End Type
 
@@ -40,6 +41,13 @@ whole.ratio = 0.1
 Print whole.parts(1).title; whole.parts(1).sizes(2); whole.ratio; total; Half(-7); True; App.Version; App.Level
 App.Level = 3
 Print Left("text", 2); App.Level; Str(1.5)
+Dim sizes(String) As Integer, names() As String
+sizes("b") += 5 : sizes("a") = 7 : sizes("c") = 0
+Erase sizes("c")
+Swap sizes("a"), sizes("b")
+whole.options("x").title = "text"
+Mid(whole.options("x").title, 1, 1) = "T"
+Print ArrayKeys(sizes(), names()); names(0); sizes("a"); whole.options("x").title; Trim("xax", Any "x")
 Open "none.txt" For Input As #1
 
 Sub Change(ByRef text As String, count As Integer)
@@ -144,7 +152,7 @@ TEST(ScriptSaveTests, LoadedScriptIsTheSame) {
     ASSERT_TRUE(loaded.has_value());
 
     const auto expected = resultOf(*original);
-    EXPECT_TRUE(expected.starts_with("changed 9223372036854775807 0.1-5-3.5true1.0 2\nte 31.5\n")) << expected;
+    EXPECT_TRUE(expected.starts_with("changed 9223372036854775807 0.1-5-3.5true1.0 2\nte 31.5\n 2a 5Texta\n")) << expected;
     EXPECT_TRUE(expected.contains("none.txt")) << expected;
     EXPECT_EQ(resultOf(*loaded), expected);
     EXPECT_EQ(loaded->save(), bytes);
@@ -250,6 +258,12 @@ TEST(ScriptSaveTests, FingerprintOfTheEnvironment) {
         { [](Environment& env) { env.function("F", { { "x", 2 } }, [](std::int64_t) {}); } },
         { function, [](Environment& env) { env.function("F", { "x" }, [](double) {}); } },
         { [](Environment& env) { env.statement("Close", {}, [] {}); } },
+        { [](Environment& env) { env.function("F", { "x" }, [](const std::map<std::string, std::int64_t>&) {}); } },
+        { [](Environment& env) { env.function("F", { "x" }, [](const Value&) {}); } },
+        { [](Environment& env) { env.function("F", { "Any x" }, [](std::int64_t) {}); } },
+        { [](Environment& env) { (void)env.procedure<void(std::int64_t)>("P", { "x" }); } },
+        { [](Environment& env) { (void)env.procedure<void(double)>("P", { "x" }); } },
+        { [](Environment& env) { env.enumeration<std::byte>("E", {}); } },
     };
     std::set<std::uint64_t> fingerprints;
     for (const auto& changes : environments) {

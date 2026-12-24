@@ -6,6 +6,7 @@
 //
 #include <fstream>
 #include "ScriptFolderTest.hpp"
+#include "script/ArchiveLibrary.hpp"
 
 namespace fs = std::filesystem;
 using namespace fbide::script;
@@ -59,7 +60,11 @@ const fs::path kGuide = kData / ".." / ".." / "docs" / "scripting.md";
 
 } // namespace
 
-class ScriptGuideTests : public ScriptFolderTest {};
+class ScriptGuideTests : public ScriptFolderTest {
+protected:
+    /// What `fbide script` has.
+    std::shared_ptr<const Environment> m_environment = makeEnvironment(&fbide::addArchiveLibrary);
+};
 
 /// Each `name.txt` has to print what is in `name.out`. For scripts in syntax
 /// that FreeBASIC has as well, that file is the output of FreeBASIC 1.10.1.
@@ -86,11 +91,11 @@ TEST_F(ScriptGuideTests, ExamplesInTheGuide) {
         }
         count++;
         const auto place = "docs/scripting.md, line " + std::to_string(block.line);
-        EXPECT_EQ(check(block.text), "") << place;
+        EXPECT_EQ(check(block.text, m_environment), "") << place;
         if (index + 1 < blocks.size() && blocks[index + 1].language == "text") {
             const auto folder = m_folder / std::to_string(block.line);
             std::filesystem::create_directory(folder);
-            EXPECT_EQ(runScript(block.text, makeEnvironment(), { .folder = folder }).output, blocks[index + 1].text) << place;
+            EXPECT_EQ(runScript(block.text, m_environment, { .folder = folder }).output, blocks[index + 1].text) << place;
         }
     }
     EXPECT_GE(count, 12);
@@ -100,7 +105,7 @@ TEST_F(ScriptGuideTests, GuideHasEveryFunction) {
     const auto guide = readFile(kGuide);
     std::string lower = guide;
     std::ranges::transform(lower, lower.begin(), [](const char ch) { return ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch; });
-    for (const auto& name : makeEnvironment()->names()) {
+    for (const auto& name : m_environment->names()) {
         EXPECT_TRUE(lower.contains("`" + name + "(") || lower.contains("`" + name + "`")) << name;
     }
 }

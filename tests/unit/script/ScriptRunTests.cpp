@@ -151,6 +151,26 @@ TEST(ScriptRunTests, Arrays) {
     EXPECT_EQ(run("Dim n As Integer = 4 : Dim a(n) As Integer : Print UBound(a)"), " 4\n");
 }
 
+TEST(ScriptRunTests, Swap) {
+    EXPECT_EQ(run("Dim a(1) As String = {\"x\", \"y\"} : Swap a(0), a(1) : Print a(0); a(1)"), "yx\n");
+    EXPECT_EQ(run("Dim a As Integer = 1, b As Integer = 2 : Swap a, b : Print a; b : Swap a, a : Print a"), " 2 1\n 2\n");
+    constexpr std::string_view kPair = "Type Pair\nleft As String\nright As String\nlist(Any) As Integer\nEnd Type\nDim p As Pair, q As Pair\np.left = \"l\" : p.right = \"r\" : ArrayAdd(p.list(), 5)\n";
+    EXPECT_EQ(run(std::string { kPair } + "Swap p.left, p.right : Swap p, q\nPrint q.left; q.right; q.list(0); Len(p.left); ArrayLen(p.list())"), "rl 5 0 0\n");
+    EXPECT_EQ(run("Dim d(String) As Integer : d(\"a\") = 1 : d(\"b\") = 2 : Swap d(\"a\"), d(\"b\") : Print d(\"a\"); d(\"b\")\nSwap d(\"a\"), d(\"c\")"), " 2 1\nerror 2: The dictionary has no 'c'\n");
+    EXPECT_EQ(run("Sub Exchange(ByRef a As String, ByRef b As String)\nSwap a, b\nEnd Sub\nDim s As String = \"1\", t As String = \"2\" : Exchange s, t : Print s; t"), "21\n");
+    EXPECT_EQ(check("Dim a As Integer : Swap a, 5"), "1,28: This expression isn't a variable and can't be changed\n");
+    EXPECT_EQ(check("Dim a As Integer, b As Double : Swap a, b"), "1,33: 'Swap' needs two variables of the same type, not Integer and Double\n");
+    EXPECT_EQ(check("Const c = 1 : Dim a As Integer : Swap a, c"), "1,42: 'c' isn't a variable and can't be changed\n");
+}
+
+TEST(ScriptRunTests, ReplacingAPartOfAText) {
+    EXPECT_EQ(run("Dim s As String = \"abcdef\" : Mid(s, 2, 3) = \"12\" : Mid(s, 6) = \"XYZ\" : Print s"), "a12deX\n");
+    EXPECT_EQ(run("Dim s As String = \"abc\" : Mid(s, 0) = \"x\" : Mid(s, 4) = \"x\" : Mid(s, 1, 0) = \"x\" : Mid(s, 2, 1) = \"xyz\" : Print s"), "axc\n");
+    EXPECT_EQ(run("Dim a(1) As String, t As String = \"same\" : a(1) = t : Mid(a(1), 1, 1) = \"g\" : Print a(1); t"), "gamesame\n");
+    EXPECT_EQ(check("Mid(\"abc\", 1) = \"x\""), "1,5: Argument 'text' of 'Mid =' has to be a variable\n");
+    EXPECT_EQ(run("Dim Mid2 As String = \"abc\" : Print Mid(Mid2, 2)"), "bc\n");
+}
+
 TEST(ScriptRunTests, WrongIndex) {
     EXPECT_EQ(run("Dim a(3) As Integer\nPrint a(4)"), "error 2: Index 4 is outside of the bounds 0 To 3\n");
     EXPECT_EQ(run("Dim a(1 To 3) As Integer\na(0) = 1"), "error 2: Index 0 is outside of the bounds 1 To 3\n");

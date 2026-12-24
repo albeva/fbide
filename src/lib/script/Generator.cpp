@@ -21,6 +21,11 @@ auto Generator::generate() -> Bytecode {
     m_isMain = false;
     for (const auto& procedure : m_program.procedures) {
         m_bytecode.procedures.push_back(generate(*procedure));
+        if (!procedure->entryPoint.empty()) {
+            EntryPoint entryPoint { .name = procedure->entryPoint, .procedure = m_procedures.at(procedure.get()) };
+            std::ranges::transform(procedure->signature.parameters, std::back_inserter(entryPoint.isByRef), &Parameter::isByRef);
+            m_bytecode.entryPoints.push_back(std::move(entryPoint));
+        }
     }
     m_bytecode.recordTypes = std::move(m_program.types);
     return std::move(m_bytecode);
@@ -62,8 +67,7 @@ auto Generator::generate(const Procedure& procedure) -> CompiledProcedure {
     }
     generate(procedure.body);
     if (m_isMain) {
-        emitConstant(0, m_position);
-        emit(Opcode::End, m_position);
+        emit(Opcode::Finish, m_position);
     } else {
         emit(Opcode::Return, m_position);
     }
@@ -165,7 +169,7 @@ void Generator::generate(const DimStatement& statement) {
     for (const auto& variable : statement.variables) {
         if (variable.value != nullptr) {
             generate(*variable.value);
-        } else if (variable.bounds) {
+        } else if (variable.type.isArray()) {
             generateArray(variable);
         } else {
             emit(Opcode::PushDefault, variable.position, addType(variable.type));
@@ -189,6 +193,10 @@ void Generator::generateArray(const VariableDeclaration& variable) {
 void Generator::generate(const AssignStatement& statement) {
     const auto& target = *statement.target;
     const auto position = target.position;
+    if (const auto* call = target.as<HostCallExpression>()) {
+        generateHostCall(target, *call, true); // `Mid(...) = value`
+        return;
+    }
     if (!statement.op) {
         // FreeBASIC calculates the value before an index in the target.
         generate(*statement.value);
@@ -208,7 +216,7 @@ void Generator::generate(const AssignStatement& statement) {
     }
     // The value first, as it can change the target.
     if (isPart) {
-        emit(Opcode::PeekReference, position);
+        emit(Opcode::PeekReference, position, 1);
     } else {
         generate(target);
     }
@@ -409,9 +417,21 @@ void Generator::generate(const ReDimStatement& statement) {
 
 void Generator::generate(const EraseStatement& statement) {
     for (const auto& array : statement.arrays) {
-        refer(*array);
-        emit(Opcode::EraseReference, array->position);
+        if (const auto* entry = array->as<ElementExpression>()) {
+            refer(*entry->array);
+            generate(*entry->index);
+            emit(Opcode::EraseEntry, array->position);
+        } else {
+            refer(*array);
+            emit(Opcode::EraseReference, array->position);
+        }
     }
+}
+
+void Generator::generate(const SwapStatement& statement) {
+    referArgument(*statement.left);
+    referArgument(*statement.right);
+    emit(Opcode::SwapReferences, m_position);
 }
 
 void Generator::generate(const EndStatement& statement) {
@@ -551,7 +571,7 @@ void Generator::refer(const Expression& expression) {
     if (const auto* element = expression.as<ElementExpression>()) {
         refer(*element->array);
         generate(*element->index);
-        emit(Opcode::ReferElement, position);
+        emit(element->array->type.isDictionary() ? Opcode::ReferEntry : Opcode::ReferElement, position);
     } else if (const auto* part = expression.as<FieldExpression>()) {
         refer(*part->record);
         emit(Opcode::ReferField, position, part->field);

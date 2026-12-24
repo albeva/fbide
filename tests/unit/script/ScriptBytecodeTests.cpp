@@ -41,11 +41,11 @@ auto listing(const std::string_view source) -> std::string {
 TEST(ScriptBytecodeTests, Expressions) {
     EXPECT_EQ(listing("Dim n As Integer, d As Double\nd = n + 1.5"), "0 PushDefault Integer\n1 StoreLocal 0\n2 PushDefault Double\n3 StoreLocal 1\n"
                                                                      "4 LoadLocal 0\n5 Convert Double\n6 PushConstant 1.5\n7 Binary +\n8 StoreLocal 1\n"
-                                                                     "9 PushConstant 0\n10 End\n");
+                                                                     "9 Finish\n");
 }
 
 TEST(ScriptBytecodeTests, ConstantsAreCalculatedBefore) {
-    EXPECT_EQ(listing("Const k = 6\nPrint k * 7 + 0"), "0 PushConstant 42\n1 PrintValue\n2 PrintLine\n3 PushConstant 0\n4 End\n");
+    EXPECT_EQ(listing("Const k = 6\nPrint k * 7 + 0"), "0 PushConstant 42\n1 PrintValue\n2 PrintLine\n3 Finish\n");
 }
 
 TEST(ScriptBytecodeTests, Jumps) {
@@ -54,12 +54,12 @@ TEST(ScriptBytecodeTests, Jumps) {
                                                                                      "7 LoadLocal 0\n8 PushConstant 1\n9 Binary <>\n10 Convert Boolean\n11 Jump 13\n"
                                                                                      "12 PushConstant false\n13 JumpIfFalse 20\n"
                                                                                      "14 PushConstant 1\n15 LoadLocal 0\n16 Swap\n17 Binary +\n18 StoreLocal 0\n19 Jump 2\n"
-                                                                                     "20 PushConstant 0\n21 End\n");
+                                                                                     "20 Finish\n");
 }
 
 TEST(ScriptBytecodeTests, References) {
     EXPECT_EQ(listing("Type T\nx(3) As Integer\nEnd Type\nDim v As T\nChange v.x(1), 5\nSub Change(ByRef a As Integer, b As Integer)\na = b\nEnd Sub"),
-        "0 PushDefault T\n1 StoreLocal 0\n2 ReferLocal 0\n3 ReferField 0\n4 PushConstant 1\n5 ReferElement\n6 CheckReference\n7 PushConstant 5\n8 Call Change\n9 PushConstant 0\n10 End\n"
+        "0 PushDefault T\n1 StoreLocal 0\n2 ReferLocal 0\n3 ReferField 0\n4 PushConstant 1\n5 ReferElement\n6 CheckReference\n7 PushConstant 5\n8 Call Change\n9 Finish\n"
         "Change:\n0 LoadLocal 0\n1 ReferParameter 0\n2 StoreReference\n3 Return\n");
 }
 
@@ -77,8 +77,7 @@ TEST(ScriptBytecodeTests, ConstantsAreListedOnce) {
     for (const auto& constant : bytecode.constants) {
         text += constant.type().name() + " " + constant.toText() + "\n";
     }
-    // The last one is the exit code.
-    EXPECT_EQ(text, "Integer 1\nInteger 2\nString 1\nDouble 1\nBoolean true\nDouble 0\nDouble -0\nInteger 0\n");
+    EXPECT_EQ(text, "Integer 1\nInteger 2\nString 1\nDouble 1\nBoolean true\nDouble 0\nDouble -0\n");
 }
 
 /// Statements leave nothing on the stacks. `Machine` asserts it, so this needs

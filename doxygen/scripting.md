@@ -28,7 +28,8 @@ Machine                     one for each run
 ```
 
 `Script::compile` does everything up to the bytecode and returns either a
-`Script` or all errors. `Script::run` creates a `Machine`.
+`Script` or all errors. `Script::run` runs it once, and `Script::start` gives an
+`Instance` that stays, see [Calling a script](#scripting_calls).
 
 ```cpp
 auto environment = std::make_shared<Environment>();
@@ -54,6 +55,19 @@ if (result.error) {
 A `Script` doesn't change. It can run several times and on any thread.
 `print` and all functions of the environment are called on the thread that
 called `run`. Set `cancelled` from another thread to stop a script.
+
+`RunOptions` can also limit a script, without another thread:
+
+- `timeLimit` counts for the main program and for each call on its own. The
+  error has the code `TimeLimit`.
+- `memoryLimit` counts what the values of the script use, and not the machine
+  itself or what the host allocates. The error has the code `MemoryLimit`. A
+  script can use about an eighth more for a moment.
+
+No error handler of the script gets these errors. A function of the host that
+takes long has to look at `Call::isCancelled`, which is also true when the time
+is over. One that makes a large value from a small one calls `Call::reserve`
+before that.
 
 ## Showing errors
 
@@ -112,15 +126,33 @@ The types come from the C++ function, so they can't differ from it:
 | C++ | Script |
 |---|---|
 | `bool`, `std::int64_t`, `double`, `std::string` | `Boolean`, `Integer`, `Double`, `String` |
-| `std::vector` of these, as a parameter | array |
+| an enumeration | `Integer` |
+| a type with a `HostRecord` | record |
+| `std::vector` of these, as a parameter or variable | array |
+| `std::map` from `std::string` to these, as a parameter or variable | dictionary |
 | parameter `T&` | `ByRef` |
+| `Array&`, `Dictionary&`, `const Value&` | array, dictionary and value of any type |
+| `ArrayView<T>` | array of `T` that the function only reads, without a copy |
 | `void` | `Sub` |
 | `Status` | `Integer`, the code. A failure stops the script when it ignores the result |
 | `std::expected<T, std::string>` | `T`. An error stops the script with that message |
 | `std::expected<T, Raised>` | the same with a number for `Err`, or with `isFinal`, which no error handler gets |
 
 Take texts that don't change as `const std::string&`, which doesn't copy
-them. Arrays are always copied.
+them. Arrays, dictionaries and records are copied, except for `ArrayView` and the
+three for any type.
+
+In a call, everything of any type has the same type. The checker takes it from
+the first array or dictionary, so a script can't add a `String` to an array of
+`Integer`:
+
+```cpp
+environment->function("ArrayAdd", { "list", "value" }, [](Array& list, const Value& value) { list.items.push_back(value); });
+```
+
+When such a function has only one parameter by reference, it changes the
+variable of the script itself. So adding to a large array takes no longer than
+adding to a small one.
 
 A function can take a `Call&` before the other parameters, to resolve paths
 against the folder of the script, print, or see that the script was
@@ -162,6 +194,83 @@ scripts that exist. There is one exception, as in FreeBASIC: a name without a
 namespace comes before those that a script gets through `Using`. So put new
 names in a namespace.
 
+## Types of the host
+
+A `HostRecord` describes a C++ type for scripts, once for the whole program:
+
+```cpp
+template<>
+struct fbide::script::HostRecord<ProjectFile> {
+    static constexpr auto kName = "Project.File";
+    static constexpr std::tuple kFields {
+        HostField { "path", &ProjectFile::path },
+        HostField { "size", &ProjectFile::size },
+    };
+};
+
+environment->variable("Project.Files", [&] { return project.files(); }); // std::vector<ProjectFile>
+environment->enumeration<Mode>("Build.Mode", { { "Debug", Mode::Debug }, { "Release", Mode::Release } });
+```
+```freebasic
+Dim first As Project.File = Project.Files(0)
+Print first.path; Project.Files(1).size
+Dim mode As Build.Mode = Build.Mode.Release
+```
+
+- An environment knows a record as soon as something in it uses the record. Use
+  `Environment::record` for others.
+- Scripts get copies. A script that changes a record gives it back with a
+  function or by assigning to a variable of the host.
+- A field can have any type that a variable can have. Fields that aren't listed
+  have their default values after a script gives a record back.
+- A variable of the host is read each time a script uses it, also in a loop. For
+  a list that takes long to make, suggest `Dim files() As Project.File` and
+  `ArrayCopy(Project.Files(), files())` in your documentation.
+
+## Calling a script {#scripting_calls}
+
+A script can stay loaded, so that the host can call its procedures. The
+environment names them with their types. This gives a function for C++:
+
+```cpp
+const auto onSave = environment->procedure<void(const std::string&)>("OnSave", { "path" });
+const auto canClose = environment->procedure<bool()>("CanClose", {});
+
+auto instance = script->start({ .folder = folder, .print = print, .timeLimit = std::chrono::seconds { 1 } });
+if (const auto result = instance.run(); result.error) { // The main program.
+    show(*result.error);
+}
+if (instance.isLoaded() && onSave.isIn(instance)) {
+    if (const auto result = onSave(instance, path); !result && result.error().error) {
+        show(*result.error().error);
+    }
+}
+```
+```freebasic
+Dim Shared count As Integer
+
+Sub OnSave(path As String)
+    count += 1
+    Print path; count
+End Sub
+```
+
+- A script doesn't need to have the procedure. One with other parameters or
+  another result is refused by `compile`, with a message that shows the right
+  one.
+- Variables of the main program and open files stay between calls.
+- An error ends only the call. After `End`, an error in the main program, or
+  `Instance::finish`, the script is over.
+- A function of the host can't call the script that is calling it. That throws
+  `std::invalid_argument`, which stops the script.
+- `T&` as a parameter gives the host what the script has changed.
+- An instance can move to another thread, but only one at a time can use it.
+
+## Archives
+
+`addArchiveLibrary` in `script/ArchiveLibrary.hpp` adds `Zip` and `Unzip`. They
+use wxWidgets, so they aren't part of the engine's own library.
+
 ## Saving compiled scripts
 
 `Script::save` gives the bytecode as bytes, and `Script::load` makes a
@@ -176,7 +285,7 @@ if (!script) { // LoadError has the reason. The script has to be compiled.
 ```
 
 `load` refuses when `compile` could give something else: the source, the
-names, signatures, default values or constants of the environment, or the
+names, types, signatures, default values or constants of the environment, or the
 version of FBIde differ. So a cache needs no rules of its own for when an
 entry is out of date. A value that changes often should be a variable and
 not a constant of the environment, as scripts read variables when they run.
@@ -209,6 +318,11 @@ A procedure is a list of fixed-size instructions for a stack of values and
 a stack of references. A reference is a variable and the steps to a part of
 it, not a pointer, so it stays valid when an array changes its size. Calls
 of a script don't use the stack of the thread.
+
+The main program ends with `Finish`, and its variables stay on the stack until
+the script is over. A call from the host puts a frame below that of the
+procedure. It has the arguments by reference, and `Finish` as its only
+instruction.
 
 `Goto` is a jump like those of loops, as it can't leave its procedure or pass
 the declaration of a variable. `SetHandler` and `ClearHandler` are the

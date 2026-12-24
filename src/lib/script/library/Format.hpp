@@ -20,7 +20,4 @@ namespace fbide::script {
  */
 [[nodiscard]] auto formatNumber(double value, std::string_view mask) -> std::expected<std::string, std::string>;
 
-/// Serial of a date with a time, which has to be in local time already.
-[[nodiscard]] auto toDateSerial(const std::tm& time) -> double;
-
 } // namespace fbide::script

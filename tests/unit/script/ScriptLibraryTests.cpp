@@ -57,6 +57,7 @@ TEST(ScriptLibraryTests, AdditionalTextFunctions) {
     EXPECT_EQ(split("a,", ","), " 2 0 1[a|]\n");
     EXPECT_EQ(split("abc", ""), " 1 0 0[abc]\n");
     EXPECT_EQ(run("Dim p(1 To 2) As String : Split \"a,b,c\", \",\", p() : Print LBound(p); UBound(p); p(3)"), " 1 3c\n"); // Keeps the lower bound.
+    EXPECT_TRUE(run("Dim s As String = Space(100000)\ns = Replace(s, \" \", s)").ends_with(" is too large\n"));            // Not ten billion characters.
     EXPECT_EQ(print(R"(Replace("abc", "", "x"); Replace("aaa", "a", "aa"); Replace("a/b/c", "/", "\"); Replace("", "a", "b"))"), "abcaaaaaaa\\b\\c");
     EXPECT_EQ(print(R"(StartsWith("abc", "ab"); StartsWith("abc", "AB"); EndsWith("abc", "bc"); EndsWith("abc", ""); Contains("abc", "b"); Contains("abc", "x"))"), "truefalsetruetruetruefalse");
     EXPECT_EQ(run("Dim a() As String : Print \"[\"; Join(a(), \",\"); \"]\""), "[]\n");
@@ -79,6 +80,36 @@ TEST(ScriptLibraryTests, Maths) {
     EXPECT_EQ(print("Abs(-5); Abs(-1.5); Sgn(-3); Sgn(0); Sgn(2.5); Int(-2.7); Fix(-2.7); Int(5); Sqr(2.25)"), " 5 1.5-1 0 1-3-2 5 1.5");
     EXPECT_EQ(print("Sqr(-1)"), " nan");
     EXPECT_EQ(print("7 \\ Abs(-2)"), " 3");
+}
+
+TEST(ScriptLibraryTests, MoreMaths) {
+    EXPECT_EQ(print("Frac(2.75); Frac(-2.75); Sin(0); Cos(0); Tan(0); Atn(0); Exp(0); Log(1); Asin(0); Acos(1); Atan2(0, 1)"), " 0.75-0.75 0 1 0 0 1 0 0 0 0");
+    EXPECT_EQ(print("Atn(1) * 4; Exp(1); Sin(0.5); Log(10)"), " 3.141592653589793 2.718281828459045 0.479425538604203 2.302585092994046");
+    EXPECT_EQ(print("Min(3, 2.5); Max(1, 2); Min(-1, 1); Max(0.5, 1)"), " 2.5 2-1 1");
+    EXPECT_EQ(print("5 \\ Max(1, 2)"), " 2"); // Two integers give one.
+    EXPECT_EQ(print("Max(9007199254740993, 1)"), " 9007199254740993");
+}
+
+TEST(ScriptLibraryTests, RandomNumbers) {
+    // FreeBASIC 1.10.1 prints these.
+    EXPECT_EQ(run("Print Rnd(); Rnd(); Rnd()"), " 0.3300995409954339 0.3290384791325778 0.5324827746953815\n");
+    EXPECT_EQ(run("Randomize 5 : Print Rnd()"), " 0.7433072300627828\n");
+    EXPECT_EQ(run("Randomize 1 : Print Rnd() : Randomize 1e10 : Print Rnd() : Randomize 5.9 : Print Rnd()"), " 0.4741081390529871\n 0.8504843341652304\n 0.7433072300627828\n");
+    EXPECT_EQ(run("Dim a As Double = Rnd() : Print Rnd(0) = a; Rnd(1) = a"), "-1 0\n"); // `Rnd(0)` repeats the last one.
+    EXPECT_NE(run("Randomize : Print Rnd()"), run("Randomize : Print Rnd()"));
+    EXPECT_EQ(run("Dim isWrong As Boolean\nFor i As Integer = 1 To 10000\nDim r As Double = Rnd()\nIf r < 0 OrElse r >= 1 Then isWrong = True\nNext\nPrint isWrong"), "false\n");
+}
+
+TEST(ScriptLibraryTests, AnyOfSeveralCharacters) {
+    EXPECT_EQ(run("Print \"[\" & Trim(!\"\\r\\n x \\t\\n\", Any !\" \\t\\r\\n\") & \"]\""), "[x]\n");
+    EXPECT_EQ(print(R"("["; LTrim("abcab", Any "ba"); "]["; RTrim("abcab", Any "ba"); "]["; Trim("abab", Any "ab"); "]["; Trim("abc", Any ""); "]")"), "[cab][abc][][abc]");
+    EXPECT_EQ(print(R"(InStr("abcdef", Any "xec"); InStr(4, "abcabc", Any "ab"); InStr("abc", Any ""); InStr("abc", Any "x"); InStr(9, "abc", Any "a"))"), " 3 4 0 0 0");
+    EXPECT_EQ(print(R"(InStrRev("abcabc", Any "ab"); InStrRev("abcabc", Any "ab", 3); InStrRev("abc", Any ""))"), " 5 2 0");
+    EXPECT_EQ(check("Print Len(Any \"x\")"), "1,15: 'Any' can't be used here\n");
+}
+
+TEST(ScriptLibraryTests, KeepingTheLength) {
+    EXPECT_EQ(run("Dim s As String = \"abcd\"\nLSet s, \"xy\" : Print \"[\"; s; \"]\";\nRSet s, \"xy\" : Print \"[\"; s; \"]\";\nLSet s, \"123456\" : Print \"[\"; s; \"]\";\nRSet s, \"123456\" : Print \"[\"; s; \"]\""), "[xy  ][  xy][1234][1234]\n");
 }
 
 TEST(ScriptLibraryTests, System) {

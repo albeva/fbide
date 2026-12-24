@@ -9,10 +9,9 @@
 #include <expected>
 #include "script/Diagnostic.hpp"
 #include "script/Environment.hpp"
+#include "script/Instance.hpp"
 
 namespace fbide::script {
-
-struct Bytecode;
 
 /// The text of a script, and where it is from.
 struct Source {
@@ -20,21 +19,6 @@ struct Source {
     /// What the host calls the script, as UTF-8: the path of its file, or for
     /// example "Game: before compile". Every error has it.
     std::string origin;
-};
-
-struct RunOptions {
-    /// Current folder of the script at the start. Empty: that of the process.
-    std::filesystem::path folder = {};
-    /// Gets the output while the script runs, on the thread that runs it.
-    std::function<void(std::string_view)> print = {};
-    /// Set it to true from any thread to stop the script.
-    const std::atomic<bool>* cancelled = nullptr;
-};
-
-struct RunResult {
-    int exitCode = 0;
-    bool isCancelled = false;
-    std::optional<Diagnostic> error = {};
 };
 
 /// Why saved bytes can't be used. Compile the script again in all these cases.
@@ -46,8 +30,9 @@ enum class LoadError : std::uint8_t {
 };
 
 /**
- * A script that has been checked and translated to bytecode. It can run any number of times and on any
- * thread. It starts no threads itself: `run` returns when the script has ended.
+ * A script that has been checked and translated to bytecode. It can run any
+ * number of times and on any thread. It starts no threads itself: `run` returns
+ * when the script has ended.
  */
 class Script final {
 public:
@@ -75,12 +60,15 @@ public:
     /// Run from the start with fresh variables. Doesn't throw for errors in the
     /// script or in functions of the host.
     [[nodiscard]] auto run(const RunOptions& options) const -> RunResult;
+    /// The same in steps, to call procedures of the script in between. The
+    /// result doesn't need this script any more.
+    [[nodiscard]] auto start(const RunOptions& options) const -> Instance;
 
 private:
-    Script(std::shared_ptr<const Environment> environment, std::unique_ptr<const Bytecode> bytecode, std::uint64_t sourceHash, std::string origin);
+    Script(std::shared_ptr<const Environment> environment, std::shared_ptr<const Bytecode> bytecode, std::uint64_t sourceHash, std::string origin);
 
     std::shared_ptr<const Environment> m_environment;
-    std::unique_ptr<const Bytecode> m_bytecode;
+    std::shared_ptr<const Bytecode> m_bytecode;
     std::uint64_t m_sourceHash;
     std::string m_origin;
 };

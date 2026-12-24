@@ -21,6 +21,7 @@ constexpr std::size_t kMaxCalls = 10'000;
 auto numberOf(const ErrorCode code) -> std::int64_t {
     switch (code) {
     case ErrorCode::OutOfMemory:
+    case ErrorCode::MemoryLimit:
     case ErrorCode::TooManyCalls:
         return 4;
     case ErrorCode::IndexOutOfBounds:
@@ -38,31 +39,109 @@ auto startFolder(const std::filesystem::path& folder) -> std::filesystem::path {
     return std::filesystem::absolute(folder.empty() ? "." : folder, error).lexically_normal();
 }
 
+/// Bytes of the values in a new record.
+auto memoryOfDefault(const Type& type) -> std::size_t {
+    return type.record == nullptr || type.isContainer() ? 0 : static_cast<std::size_t>(type.record->weight) * sizeof(Value);
+}
+
+/// Below a procedure that the host calls. Its variables are the arguments by reference.
+auto hostFrame(const std::size_t slots) -> CompiledProcedure {
+    return { .name = {}, .instructions = { { .opcode = Opcode::Finish } }, .positions = { Position {} }, .slots = slots };
+}
+
 } // namespace
 
 Machine::Machine(const Bytecode& bytecode, const RunOptions& options)
 : m_bytecode(bytecode)
-, m_call(startFolder(options.folder), options.print, options.cancelled) {}
+, m_timeLimit(options.timeLimit)
+, m_memoryLimit(options.memoryLimit)
+, m_allowed(options.memoryLimit)
+, m_call(startFolder(options.folder), options.print, options.cancelled, options.memoryLimit) {}
 
 auto Machine::run() -> RunResult {
+    auto result = attempt([&] {
+        enter(m_bytecode.procedures.front());
+        return execute();
+    });
+    if (result.isCancelled || result.error) {
+        m_isOver = true;
+        m_call.dropStates();
+    }
+    m_handler.reset(); // It is in code that has ended.
+    return result;
+}
+
+auto Machine::call(const EntryPoint& entryPoint, const std::span<Value> arguments, Value& result) -> RunResult {
+    const auto& procedure = m_bytecode.procedures[entryPoint.procedure];
+    const auto host = hostFrame(procedure.references);
+    const auto values = m_values.size();
+    const auto isByRef = [&](const Value& argument) { return entryPoint.isByRef[static_cast<std::size_t>(&argument - arguments.data())]; };
+
+    m_hostFrames = 2;
+    auto run = attempt([&] {
+        m_frames.push_back({ .procedure = &host, .next = 0, .values = values, .references = m_references.size() });
+        for (const auto& argument : arguments | std::views::filter(isByRef)) {
+            refer(m_values.size());
+            push(argument);
+        }
+        for (const auto& argument : arguments | std::views::filter(std::not_fn(isByRef))) {
+            push(argument);
+        }
+        enter(procedure);
+        return execute();
+    });
+    if (!m_isOver && !run.error && !run.isCancelled) {
+        if (procedure.isFunction) {
+            result = pop();
+        }
+        for (auto& argument : arguments | std::views::reverse | std::views::filter(isByRef)) {
+            argument = pop();
+        }
+    }
+    m_hostFrames = 0;
+    m_frames.resize(1);
+    m_values.resize(values);
+    removeReferences(m_references.size());
+    m_handler.reset();
+    m_savedHandlers.clear();
+    return run;
+}
+
+auto Machine::finish() -> RunResult {
+    m_isOver = true;
+    auto result = attempt([&]() -> std::optional<int> {
+        if (auto status = m_call.finish(); status.isFailure) {
+            fail(ErrorCode::IgnoredFailure, std::move(status.message));
+        }
+        checkCancelled(true);
+        return {};
+    });
+    m_call.dropStates();
+    return result;
+}
+
+template<typename Action>
+auto Machine::attempt(const Action& action) -> RunResult {
+    startClock();
     try {
-        int exitCode = 0;
-        auto failure = failureOf([&] {
-            enter(m_bytecode.procedures.front());
-            exitCode = execute();
-        });
-        while (failure && handle(*failure)) {
-            failure = failureOf([&] { exitCode = execute(); });
-        }
-        if (!failure) {
-            failure = failureOf([&] {
-                if (auto status = m_call.finish(); status.isFailure) {
-                    fail(ErrorCode::IgnoredFailure, std::move(status.message));
+        std::optional<int> exitCode;
+        auto failure = failureOf([&] { exitCode = action(); });
+        for (bool isHandled = true; failure && isHandled;) {
+            auto next = failureOf([&] {
+                isHandled = handle(*failure);
+                if (isHandled) {
+                    exitCode = execute();
                 }
-                checkCancelled();
             });
+            if (isHandled) {
+                failure = std::move(next);
+            }
         }
-        return failure ? failed(*std::move(failure)) : RunResult { .exitCode = exitCode };
+        if (failure) {
+            return failed(*std::move(failure));
+        }
+        m_isOver = m_isOver || exitCode;
+        return { .exitCode = exitCode.value_or(EXIT_SUCCESS) };
     } catch (const Cancelled&) {
         return { .exitCode = EXIT_FAILURE, .isCancelled = true };
     }
@@ -73,13 +152,15 @@ void Machine::fail(const ErrorCode code, std::string message) {
 }
 
 template<typename Action>
-auto Machine::failureOf(const Action& action) -> std::optional<Failure> {
+auto Machine::failureOf(const Action& action) const -> std::optional<Failure> {
     const auto make = [](const ErrorCode code, std::string message) { return Failure { .code = code, .message = std::move(message), .number = numberOf(code) }; };
     try {
         action();
         return std::nullopt;
     } catch (Failure& failure) {
         return std::move(failure);
+    } catch (const OverMemoryLimit&) {
+        return tooMuchMemory();
     } catch (const std::bad_alloc&) {
         return make(ErrorCode::OutOfMemory, "Not enough memory");
     } catch (const std::exception& exception) {
@@ -91,7 +172,7 @@ auto Machine::handle(Failure& failure) -> bool {
     if (!m_handler || failure.isFinal) {
         return false;
     }
-    checkCancelled(); // The handler can fail again and again.
+    checkCancelled(true); // The handler can fail again and again.
     m_call.lastError() = { .number = failure.number, .line = m_frames.back().position().line, .message = std::move(failure.message) };
 
     m_frames.resize(m_handler->frame + 1);
@@ -113,7 +194,7 @@ auto Machine::orFail(std::expected<T, ErrorCode>&& result) -> T {
 
 auto Machine::failed(Failure failure) const -> RunResult {
     Diagnostic error { .code = failure.code, .position = {}, .message = std::move(failure.message) };
-    for (const auto& frame : m_frames | std::views::reverse) {
+    for (const auto& frame : m_frames | std::views::drop(m_hostFrames) | std::views::reverse) {
         error.calls.push_back({ .procedure = frame.procedure->name, .position = frame.position() });
     }
     if (!error.calls.empty()) {
@@ -122,17 +203,66 @@ auto Machine::failed(Failure failure) const -> RunResult {
     return { .exitCode = EXIT_FAILURE, .error = std::move(error) };
 }
 
-void Machine::checkCancelled() const {
-    if (m_call.isCancelled()) {
+// ---------------------------------------------------------------------------
+// Limits
+// ---------------------------------------------------------------------------
+
+void Machine::startClock() {
+    if (m_timeLimit > std::chrono::milliseconds::zero()) {
+        m_call.setEnd(Call::Clock::now() + m_timeLimit);
+    }
+}
+
+void Machine::checkCancelled(const bool isExact) {
+    constexpr unsigned kChecks = 64;
+    if (m_call.isCancelledByHost()) {
         throw Cancelled {};
     }
+    if ((isExact || ++m_checks % kChecks == 0) && m_call.isLate()) {
+        throw Failure { .code = ErrorCode::TimeLimit, .message = "The script took more than " + std::to_string(m_timeLimit.count()) + " ms", .number = numberOf(ErrorCode::TimeLimit), .isFinal = true };
+    }
+}
+
+void Machine::reserveText(const Value& value, const std::size_t added) {
+    if (m_memoryLimit == 0) {
+        return;
+    }
+    const auto& text = value.as<std::string>();
+    const auto size = text.size() + added;
+    if (value.isShared() || size > text.capacity()) {
+        reserve(size + size / 2); // As strings grow in advance.
+    }
+}
+
+void Machine::reserveArray(const Array& array, const std::int64_t lower, const std::int64_t upper) {
+    if (m_memoryLimit == 0 || upper < lower || !checkBounds(array.element, lower, upper)) {
+        return;
+    }
+    const auto count = static_cast<std::size_t>(upper - lower) + 1;
+    reserve((count - std::min(count, array.items.size())) * sizeof(Value) + memoryOfDefault(array.element));
+}
+
+auto Machine::tooMuchMemory() const -> Failure {
+    constexpr std::size_t kMegabyte = 1024 * 1024;
+    const auto limit = m_memoryLimit < kMegabyte ? std::to_string(m_memoryLimit) + " bytes" : std::to_string(m_memoryLimit / kMegabyte) + " MB";
+    return { .code = ErrorCode::MemoryLimit, .message = "The script used more than " + limit + " of memory", .number = numberOf(ErrorCode::MemoryLimit), .isFinal = true };
+}
+
+void Machine::checkMemory(const std::size_t bytes) {
+    constexpr std::size_t kPart = 8;
+    const auto used = memoryOf(m_values);
+    if (used + bytes > m_memoryLimit) {
+        throw OverMemoryLimit {};
+    }
+    m_grown = bytes;
+    m_allowed = bytes + std::max(m_memoryLimit - used - bytes, m_memoryLimit / kPart);
 }
 
 // ---------------------------------------------------------------------------
 // Execution
 // ---------------------------------------------------------------------------
 
-auto Machine::execute() -> int {
+auto Machine::execute() -> std::optional<int> {
     while (true) {
         auto& frame = m_frames.back();
         const auto& instruction = frame.procedure->instructions[frame.next++];
@@ -143,6 +273,7 @@ auto Machine::execute() -> int {
             pushCopy(m_bytecode.constants[a]);
             break;
         case Opcode::PushDefault:
+            reserve(memoryOfDefault(m_bytecode.types[a]));
             push(Value::defaultOf(m_bytecode.types[a]));
             break;
         case Opcode::Pop:
@@ -175,16 +306,20 @@ auto Machine::execute() -> int {
             referParameter(a);
             break;
         case Opcode::ReferElement:
-            addStep({ .isField = false, .index = popInteger() });
+            addStep({ .kind = StepKind::Element, .index = popInteger() });
             break;
         case Opcode::ReferField:
-            addStep({ .isField = true, .index = static_cast<std::int64_t>(a) });
+            addStep({ .kind = StepKind::Field, .index = static_cast<std::int64_t>(a) });
+            break;
+        case Opcode::ReferEntry:
+            m_keys.push_back(pop());
+            addStep({ .kind = StepKind::Entry, .index = std::ssize(m_keys) - 1 });
             break;
         case Opcode::CheckReference:
             std::ignore = look(m_references.back());
             break;
         case Opcode::PeekReference:
-            pushCopy(look(m_references.back()));
+            pushCopy(a != 0 ? change(m_references.back()) : look(m_references.back()));
             break;
         case Opcode::LoadReference:
             pushCopy(takeSource());
@@ -194,7 +329,9 @@ auto Machine::execute() -> int {
             break;
         case Opcode::AppendReference: {
             const auto text = pop();
-            takeTarget().change<std::string>() += text.as<std::string>();
+            auto& target = takeTarget();
+            reserveText(target, text.as<std::string>().size());
+            target.change<std::string>() += text.as<std::string>();
             break;
         }
         case Opcode::ReDimReference: {
@@ -204,6 +341,8 @@ auto Machine::execute() -> int {
             if (a == 0) {
                 array = Value::defaultOf(array.type()); // Rather than copying a shared one, to drop its elements.
             }
+            reserveCopy(array);
+            reserveArray(array.as<Array>(), lower, upper);
             if (const auto result = array.change<Array>().resize(lower, upper, true); !result) {
                 fail(ErrorCode::InvalidBounds, result.error());
             }
@@ -216,6 +355,12 @@ auto Machine::execute() -> int {
             m_call.lastError().number = 0;
             break;
         }
+        case Opcode::EraseEntry:
+            eraseEntry(pop());
+            break;
+        case Opcode::SwapReferences:
+            swapReferences();
+            break;
         case Opcode::BoundOfReference: {
             const auto& array = takeSource().as<Array>();
             push(a != 0 ? array.upper() : array.lower);
@@ -226,6 +371,7 @@ auto Machine::execute() -> int {
             const auto upper = popInteger();
             const auto lower = popInteger();
             Array array { .element = m_bytecode.types[a], .lower = 0, .items = {} };
+            reserveArray(array, lower, upper);
             if (const auto result = array.resize(lower, upper, false); !result) {
                 fail(ErrorCode::InvalidBounds, result.error());
             }
@@ -251,6 +397,7 @@ auto Machine::execute() -> int {
             if (left.is<std::int64_t>()) {
                 left.change<std::int64_t>() = orFail(apply(op, left.as<std::int64_t>(), right.as<std::int64_t>())); // In place, as it is by far the most common.
             } else if (left.is<std::string>() && (op == BinaryOperator::Concat || op == BinaryOperator::Add)) {
+                reserveText(left, right.as<std::string>().size());
                 left.change<std::string>() += right.as<std::string>(); // In place, so that `a & b & c` makes one text.
             } else {
                 left = orFail(apply(op, left, right));
@@ -287,6 +434,9 @@ auto Machine::execute() -> int {
         case Opcode::Return:
             leave();
             break;
+        case Opcode::Finish:
+            assert(m_frames.size() > 1 || isStatementEnd());
+            return std::nullopt;
         case Opcode::End: {
             const auto code = popInteger();
             assert(m_frames.size() > 1 || isStatementEnd());
@@ -304,6 +454,9 @@ auto Machine::execute() -> int {
             break;
         case Opcode::LoadHost:
             push(m_bytecode.variables[a]->get());
+            if (m_memoryLimit != 0) {
+                noteGrowth(memoryOf(std::span { m_values }.last(1)));
+            }
             break;
         case Opcode::StoreHost:
             m_bytecode.variables[a]->set(pop());
@@ -333,6 +486,7 @@ void Machine::enter(const CompiledProcedure& procedure) {
     if (m_frames.size() > kMaxCalls) {
         fail(ErrorCode::TooManyCalls, "Too many nested calls");
     }
+    reserve(procedure.slots * sizeof(Value));
     const auto values = m_values.size() - procedure.values;
     m_values.resize(values + procedure.slots);
     m_frames.push_back({ .procedure = &procedure, .next = 0, .values = values, .references = m_references.size() - procedure.references });
@@ -356,12 +510,44 @@ auto Machine::isStatementEnd() const -> bool {
     return m_values.size() == frame.values + frame.procedure->slots && m_references.size() == frame.references + frame.procedure->references;
 }
 
+auto Machine::invokeOnVariable(const HostFunction& function, const std::span<Value> arguments) -> HostResult {
+    const auto index = std::ranges::find_if(function.signature.parameters, &Parameter::isByRef) - function.signature.parameters.begin();
+    const auto giveBack = [&] { change(m_references.back()) = arguments[static_cast<std::size_t>(index)]; };
+    change(m_references.back()) = {};
+    try {
+        auto result = function.invoke(m_call, arguments);
+        giveBack();
+        return result;
+    } catch (...) {
+        giveBack();
+        throw;
+    }
+}
+
 void Machine::callHost(const HostFunction& function, const bool ignoresResult) {
     const auto& parameters = function.signature.parameters;
     const auto first = m_values.size() - parameters.size();
     const auto arguments = std::span { m_values }.subspan(first);
-    auto result = function.invoke(m_call, arguments);
-    checkCancelled();
+    const auto count = static_cast<std::size_t>(std::ranges::count_if(parameters, &Parameter::isByRef));
+    const auto before = m_memoryLimit == 0 ? std::vector<Content> {} : contentsOf(arguments);
+
+    auto result = count == 1 ? invokeOnVariable(function, arguments) : function.invoke(m_call, arguments);
+    if (count > 1) {
+        auto reference = m_references.size() - count;
+        for (std::size_t index = 0; index < parameters.size(); index++) {
+            if (parameters[index].isByRef) {
+                change(m_references[reference]) = arguments[index];
+                reference++;
+            }
+        }
+    }
+    checkCancelled(true);
+    if (m_memoryLimit != 0) {
+        noteGrowth(growthSince(before, arguments) + memoryOf(std::span { &result.value, 1 }));
+    }
+    removeReferences(count);
+    m_values.resize(first);
+
     if (function.setsErr) {
         m_call.lastError().number = result.number;
     }
@@ -371,18 +557,6 @@ void Machine::callHost(const HostFunction& function, const bool ignoresResult) {
     if (result.kind == HostResult::Kind::Error || result.kind == HostResult::Kind::Stop) {
         throw Failure { .code = ErrorCode::HostError, .message = std::move(result.message), .number = result.number, .isFinal = result.kind == HostResult::Kind::Stop };
     }
-
-    const auto count = static_cast<std::size_t>(std::ranges::count_if(parameters, &Parameter::isByRef));
-    auto reference = m_references.size() - count;
-    for (std::size_t index = 0; index < parameters.size(); index++) {
-        if (parameters[index].isByRef) {
-            change(m_references[reference]) = std::move(arguments[index]);
-            reference++;
-        }
-    }
-    removeReferences(count);
-    m_values.resize(first);
-
     if (!ignoresResult) {
         push(std::move(result.value));
         if (result.kind == HostResult::Kind::Failure) {
@@ -391,6 +565,25 @@ void Machine::callHost(const HostFunction& function, const bool ignoresResult) {
     } else if (result.kind == HostResult::Kind::Failure) {
         throw Failure { .code = ErrorCode::IgnoredFailure, .message = std::move(result.message), .number = result.number };
     }
+}
+
+auto Machine::contentsOf(const std::span<const Value> values) -> std::vector<Content> {
+    std::vector<Content> contents;
+    std::ranges::transform(values, std::back_inserter(contents), [](const Value& value) { return Content { .place = value.content(), .bytes = shallowMemoryOf(value) }; });
+    return contents;
+}
+
+auto Machine::growthSince(const std::vector<Content>& before, const std::span<const Value> values) -> std::size_t {
+    std::size_t growth = 0;
+    for (std::size_t index = 0; index < values.size(); index++) {
+        if (values[index].content() != before[index].place) {
+            growth += memoryOf(values.subspan(index, 1));
+        } else {
+            // Changed in place. Counting all elements would take too long, for example to add one.
+            growth += std::max(shallowMemoryOf(values[index]), before[index].bytes) - before[index].bytes;
+        }
+    }
+    return growth;
 }
 
 void Machine::setHandler(const std::optional<Handler> handler, const bool isLocal) {
@@ -453,7 +646,7 @@ auto Machine::pop() -> Value {
 // ---------------------------------------------------------------------------
 
 void Machine::refer(const std::size_t slot) {
-    m_references.push_back({ .slot = slot, .firstStep = m_steps.size(), .stepCount = 0 });
+    m_references.push_back({ .slot = slot, .firstStep = m_steps.size(), .stepCount = 0, .firstKey = m_keys.size() });
 }
 
 void Machine::referParameter(const std::size_t parameter) {
@@ -472,27 +665,76 @@ void Machine::addStep(const Step step) {
 auto Machine::look(const Reference& reference) const -> const Value& {
     const auto* value = &m_values[reference.slot];
     for (const auto& step : stepsOf(reference)) {
-        if (step.isField) {
+        switch (step.kind) {
+        case StepKind::Field:
             value = &value->as<Record>().fields[static_cast<std::size_t>(step.index)];
-        } else {
+            break;
+        case StepKind::Element: {
             const auto& array = value->as<Array>();
             value = &array.items[placeOf(array, step.index)];
+            break;
+        }
+        case StepKind::Entry:
+            value = &entryOf(value->as<Dictionary>(), m_keys[static_cast<std::size_t>(step.index)].as<std::string>());
+            break;
         }
     }
     return *value;
 }
 
+auto Machine::entryOf(const Dictionary& dictionary, const std::string& key) -> const Value& {
+    const auto it = dictionary.entries.find(key);
+    if (it == dictionary.entries.end()) {
+        fail(ErrorCode::IndexOutOfBounds, "The dictionary has no " + quote(key));
+    }
+    return it->second;
+}
+
 auto Machine::change(const Reference& reference) -> Value& {
     auto* value = &m_values[reference.slot];
     for (const auto& step : stepsOf(reference)) {
-        if (step.isField) {
+        switch (step.kind) {
+        case StepKind::Field:
+            reserveCopy(*value);
             value = &value->change<Record>().fields[static_cast<std::size_t>(step.index)];
-        } else {
+            break;
+        case StepKind::Element: {
             const auto place = placeOf(value->as<Array>(), step.index);
+            reserveCopy(*value);
             value = &value->change<Array>().items[place];
+            break;
+        }
+        case StepKind::Entry:
+            reserveCopy(*value);
+            value = &changeEntry(value->change<Dictionary>(), m_keys[static_cast<std::size_t>(step.index)].as<std::string>());
+            break;
         }
     }
     return *value;
+}
+
+auto Machine::changeEntry(Dictionary& dictionary, const std::string& key) -> Value& {
+    auto it = dictionary.entries.find(key);
+    if (it == dictionary.entries.end()) {
+        constexpr std::size_t kNode = 128;
+        reserve(kNode + key.size() + memoryOfDefault(dictionary.element));
+        it = dictionary.entries.emplace(key, Value::defaultOf(dictionary.element)).first;
+    }
+    return it->second;
+}
+
+void Machine::eraseEntry(const Value& key) {
+    if (look(m_references.back()).as<Dictionary>().entries.contains(key.as<std::string>())) {
+        change(m_references.back()).change<Dictionary>().entries.erase(key.as<std::string>());
+    }
+    removeReferences(1);
+    m_call.lastError().number = 0;
+}
+
+void Machine::swapReferences() {
+    auto& left = change(m_references[m_references.size() - 2]);
+    std::swap(left, change(m_references.back()));
+    removeReferences(2);
 }
 
 auto Machine::takeSource() -> const Value& {
@@ -513,6 +755,7 @@ void Machine::removeReferences(const std::size_t count) {
     }
     const auto size = m_references.size() - count;
     m_steps.resize(m_references[size].firstStep);
+    m_keys.resize(m_references[size].firstKey);
     m_references.resize(size);
 }
 

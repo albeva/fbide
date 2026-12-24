@@ -51,7 +51,7 @@ TEST(ScriptValueTests, DefaultValues) {
 
 TEST(ScriptValueTests, RecordsStartWithTheirFields) {
     const RecordType inner { .name = "Inner", .fields = { Field { .name = "n", .type = kInteger } } };
-    const Type innerType { .base = BaseType::Record, .isArray = false, .record = &inner };
+    const Type innerType { .base = BaseType::Record, .container = Container::None, .record = &inner };
     const RecordType outer {
         .name = "Outer",
         .fields = {
@@ -59,7 +59,7 @@ TEST(ScriptValueTests, RecordsStartWithTheirFields) {
             Field { .name = "list", .type = innerType.arrayOf(), .lower = 1, .upper = 3 },
         },
     };
-    auto value = Value::defaultOf({ .base = BaseType::Record, .isArray = false, .record = &outer });
+    auto value = Value::defaultOf({ .base = BaseType::Record, .container = Container::None, .record = &outer });
     const auto& list = value.as<Record>().fields[1].as<Array>();
     EXPECT_EQ(list.lower, 1);
     EXPECT_EQ(list.upper(), 3);
@@ -123,7 +123,7 @@ TEST(ScriptValueTests, RefusesWrongBounds) {
     EXPECT_TRUE(checkBounds(kInteger, 0, kMaxArrayValues - 1));
     EXPECT_FALSE(checkBounds(kInteger, 0, kMaxArrayValues));
     const RecordType heavy { .name = "Heavy", .fields = {}, .weight = 1000 };
-    EXPECT_FALSE(checkBounds({ .base = BaseType::Record, .isArray = false, .record = &heavy }, 0, 20'000));
+    EXPECT_FALSE(checkBounds({ .base = BaseType::Record, .container = Container::None, .record = &heavy }, 0, 20'000));
 }
 
 TEST(ScriptValueTests, ConvertsNumbers) {

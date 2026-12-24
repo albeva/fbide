@@ -15,7 +15,7 @@ constexpr std::string_view kMark = "FBSC";
 
 /// Raise this when the format, the instructions or what the generator makes of
 /// a script changes. Releases of FBIde differ in any case.
-constexpr std::string_view kBytecodeVersion = "4";
+constexpr std::string_view kBytecodeVersion = "5";
 
 auto version() -> std::string {
     return std::string { fbide::cmake::project.version } + "/" + std::string { kBytecodeVersion };
@@ -45,6 +45,11 @@ public:
         saveAll(m_bytecode.functions, [&](const auto* function) { save(*function); });
         saveAll(m_bytecode.variables, [&](const auto* variable) { m_writer.text(variable->name); });
         saveAll(m_bytecode.procedures, [&](const auto& procedure) { save(procedure); });
+        saveAll(m_bytecode.entryPoints, [&](const auto& entryPoint) {
+            m_writer.text(entryPoint.name);
+            m_writer.number(entryPoint.procedure);
+            saveAll(entryPoint.isByRef, [&](const bool isByRef) { m_writer.byte(isByRef ? 1 : 0); });
+        });
     }
 
 private:
@@ -58,9 +63,15 @@ private:
 
     void save(const Type& type) {
         m_writer.byte(static_cast<std::uint8_t>(type.base));
-        m_writer.byte(type.isArray ? 1 : 0);
-        if (type.base == BaseType::Record) {
-            m_writer.number(m_records.at(type.record));
+        m_writer.byte(static_cast<std::uint8_t>(type.container));
+        if (type.base != BaseType::Record) {
+            return;
+        }
+        // One of the host has its name instead of a number.
+        const auto it = m_records.find(type.record);
+        m_writer.number(it == m_records.end() ? 0 : it->second + 1);
+        if (it == m_records.end()) {
+            m_writer.text(type.record->name);
         }
     }
 
@@ -135,6 +146,7 @@ public:
         loadAll(m_bytecode.functions, [&] { return loadFunction(); });
         loadAll(m_bytecode.variables, [&] { return loadVariable(); });
         loadAll(m_bytecode.procedures, [&] { return loadProcedure(); });
+        loadAll(m_bytecode.entryPoints, [&] { return loadEntryPoint(); });
         if (m_bytecode.procedures.empty() || !m_reader.remaining().empty()) {
             throw Damaged {};
         }
@@ -155,13 +167,19 @@ private:
 
     [[nodiscard]] auto loadType() -> Type {
         Type type { .base = static_cast<BaseType>(m_reader.byte()) };
-        type.isArray = m_reader.byte() != 0;
+        type.container = static_cast<Container>(m_reader.byte());
         if (type.base == BaseType::Record) {
-            const auto index = m_reader.number<std::size_t>();
-            if (index >= m_bytecode.recordTypes.size()) {
+            const auto number = m_reader.number<std::size_t>();
+            if (number > m_bytecode.recordTypes.size()) {
                 throw Damaged {};
             }
-            type.record = m_bytecode.recordTypes[index].get();
+            if (number > 0) {
+                type.record = m_bytecode.recordTypes[number - 1].get();
+            } else if (const auto* host = m_environment.findType(m_reader.text()); host != nullptr && host->record != nullptr) {
+                type.record = host->record;
+            } else {
+                throw Damaged {};
+            }
         }
         return type;
     }
@@ -224,6 +242,17 @@ private:
             procedure.positions.push_back({ .line = line, .column = column });
         }
         return procedure;
+    }
+
+    [[nodiscard]] auto loadEntryPoint() -> EntryPoint {
+        EntryPoint entryPoint { .name = m_reader.text() };
+        entryPoint.procedure = m_reader.number<std::size_t>();
+        loadAll(entryPoint.isByRef, [&] { return m_reader.byte() != 0; });
+        const auto* wanted = m_environment.findProcedure(entryPoint.name);
+        if (wanted == nullptr || wanted->signature.parameters.size() != entryPoint.isByRef.size() || entryPoint.procedure >= m_bytecode.procedures.size()) {
+            throw Damaged {};
+        }
+        return entryPoint;
     }
 
     ByteReader& m_reader;

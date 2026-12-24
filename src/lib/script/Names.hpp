@@ -66,7 +66,7 @@ public:
     [[nodiscard]] auto find(std::string_view path) const -> Meaning { return find(path, Kind::Name); }
     /// Find `name` in a namespace.
     [[nodiscard]] auto findIn(const Namespace& space, const std::string& name) const -> Meaning { return findIn(space.path, name, Kind::Name); }
-    /// Find a type of the script.
+    /// Find a type of the script or the host.
     [[nodiscard]] auto findType(std::string_view path) const -> Meaning { return find(path, Kind::Type); }
 
     /// `name` with the current namespace in front.

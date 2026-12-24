@@ -56,6 +56,8 @@ enum class ErrorCode : std::uint16_t {
     IgnoredFailure = 405, ///< A failed status that the script didn't look at.
     TooManyCalls = 406,
     OutOfMemory = 407,
+    TimeLimit = 408,   ///< More time than `RunOptions` allows.
+    MemoryLimit = 409, ///< More memory than `RunOptions` allows.
 };
 
 /// A procedure that was active when a script stopped.

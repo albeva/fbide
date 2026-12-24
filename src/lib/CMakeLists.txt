@@ -72,12 +72,14 @@ target_sources(fbide_lib
     markdown/MarkdownLayout.cpp
     markdown/MarkdownRenderer.cpp
     markdown/MarkdownView.cpp
+    script/ArchiveLibrary.cpp
     script/Ast.cpp
     script/BytecodeFile.cpp
     script/Checker.cpp
     script/Diagnostic.cpp
     script/Environment.cpp
     script/Generator.cpp
+    script/Instance.cpp
     script/Lexer.cpp
     script/Machine.cpp
     script/Names.cpp
@@ -88,7 +90,10 @@ target_sources(fbide_lib
     script/ScriptCommand.cpp
     script/Token.cpp
     script/Value.cpp
+    script/library/CollectionLibrary.cpp
     script/library/CoreLibrary.cpp
+    script/library/DateLibrary.cpp
+    script/library/Dates.cpp
     script/library/DirSearch.cpp
     script/library/FileLibrary.cpp
     script/library/FileStatements.cpp
@@ -96,6 +101,7 @@ target_sources(fbide_lib
     script/library/FolderGuard.cpp
     script/library/Format.cpp
     script/library/Glob.cpp
+    script/library/MathLibrary.cpp
     script/library/Numbers.cpp
     script/library/Process.cpp
     script/library/ProcessLibrary.cpp
@@ -204,6 +210,7 @@ target_sources(fbide_lib
     markdown/MarkdownLayout.hpp
     markdown/MarkdownRenderer.hpp
     markdown/MarkdownView.hpp
+    script/ArchiveLibrary.hpp
     script/Ast.hpp
     script/Bytecode.hpp
     script/BytecodeFile.hpp
@@ -214,6 +221,9 @@ target_sources(fbide_lib
     script/Environment.hpp
     script/Generator.hpp
     script/HostTypes.hpp
+    script/HostValues.hpp
+    script/Instance.hpp
+    script/InstanceState.hpp
     script/Lexer.hpp
     script/Machine.hpp
     script/Names.hpp
@@ -226,6 +236,8 @@ target_sources(fbide_lib
     script/Signature.hpp
     script/Token.hpp
     script/Value.hpp
+    script/library/CoreParts.hpp
+    script/library/Dates.hpp
     script/library/DirSearch.hpp
     script/library/FileStatements.hpp
     script/library/Files.hpp

@@ -15,7 +15,7 @@ A script is checked completely before it runs. An error in the last line is repo
 
 ## Differences to FreeBASIC
 
-Scripts have no syntax of their own. What they share with FreeBASIC means the same in both (64-bit FreeBASIC, `-lang fb`).
+Scripts have no syntax of their own, except for [dictionaries](#dictionaries). What they share with FreeBASIC means the same in both (64-bit FreeBASIC, `-lang fb`).
 
 **Not in scripts:** classes, methods, inheritance, operators for types, `Union`, pointers, the preprocessor (`#include`, `#define`, ...), `Gosub`, `Resume`, `Static`, `With`, `Asm`, input from the keyboard, `Random` files, `Lock`, and all number and string types except the four below. A script that uses one of these is refused with a message that names it.
 
@@ -31,10 +31,16 @@ Scripts have no syntax of their own. What they share with FreeBASIC means the sa
 - An error handler also gets the errors of the procedures that are called, and one that was set in a procedure ends with it. See [Error handlers](#error-handlers).
 - An `Enum` is declared outside of procedures.
 - `Format` refuses a mask that makes no sense, and writes `ddddd` as `mm/dd/yyyy` in every country.
+- Dates don't depend on the country: a week starts on Sunday unless you say otherwise, and `DateValue` reads the forms that are [listed below](#dates).
+- `DateDiff` counts quarters and weeks correctly, where FreeBASIC is sometimes off by one. Times and days of the week are also right for dates before 1900.
+- A date, interval or month that makes no sense is an error, and not a result of 0.
+- `Randomize` always uses the default generator of FreeBASIC.
 - `Dir` returns names in sorted order.
 - Procedures need no `Declare`, and those of a namespace are written inside of it. A script can use names of functions such as `Name` for its own variables.
 
-**Added:** functions such as `Split`, `Glob` and `MakeFolders`. The tables below mark them with **+**.
+**Added:** dictionaries, and functions such as `Split`, `Glob` and `ArraySort`. The tables below mark them with **+**.
+
+**Functions that aren't there:** those for the screen and the console (`Locate`, `Color`, `Tab`, `Spc`, `Beep`, ...), for bits and memory (`Bit`, `Peek`, `Allocate`, ...), for threads, and `FileAttr`, `FileFlush`, `FileSetEof`, `ExePath`, `SetDate` and `SetTime`.
 
 ## The language
 
@@ -64,6 +70,8 @@ FBIde 1.5      1.5
 ```
 
 Numbers and `Boolean` convert to each other. Text and numbers don't, except with `&`, which joins everything as text. Use `Str` and `Val` for the rest.
+
+`Swap a, b` exchanges the values of two variables of the same type. They can also be elements of arrays, or whole records.
 
 A variable is known until the end of the block that it is declared in. Procedures see variables of the main program only when these are declared with `Dim Shared`.
 
@@ -104,6 +112,8 @@ Print
 [red][green][blue]
 ```
 
+Functions such as `ArrayAdd` and `ArraySort` work with arrays of any type. See [Arrays and dictionaries](#arrays-and-dictionaries).
+
 ### Records
 
 `Type` declares a record. Its fields can have any type, also other records and arrays. Records are values: assigning one copies everything in it.
@@ -133,6 +143,41 @@ Print pack.files(1).source; " "; copy.files(1).source; " "; copy.files(1).tags(0
 ```text
 a.png b.png image
 ```
+
+### Dictionaries
+
+A dictionary is like an array, but its index is a text. It is declared with `String` in place of the bounds. FreeBASIC doesn't have this.
+
+```freebasic
+Dim ages(String) As Integer
+ages("Bob") = 41
+ages("Ann") = 30
+ages("Ann") += 1
+Print ages("Ann"); ages("Bob"); ArrayLen(ages())
+
+If KeyExists(ages(), "Eve") = False Then Print "no Eve"
+
+Dim names() As String
+For i As Integer = 0 To ArrayKeys(ages(), names()) - 1
+    Print names(i); ages(names(i))
+Next
+
+Erase ages("Ann")
+Print KeyExists(ages(), "Ann")
+```
+```text
+ 31 41 2
+no Eve
+Ann 31
+Bob 41
+false
+```
+
+- Assigning to an entry creates it, also with `+=`. A new one starts with 0 or an empty text, so counting needs no preparation.
+- Reading an entry that doesn't exist stops the script, like an index outside of an array. `KeyExists` tells whether it is there.
+- `Erase ages("Ann")` removes an entry, and `Erase ages` all of them.
+- Values can have any type, also a record. Fields and parameters can be dictionaries, as in `Sub Count(words() As String, result(String) As Integer)`.
+- `A` and `a` are different texts.
 
 ### Enumerations
 
@@ -447,6 +492,10 @@ Positions count from 1. Searching compares exactly, also the case.
 | `LCase(text)`, `UCase(text)` | A to Z in the other case |
 | `Trim(text)`, `LTrim(text)`, `RTrim(text)` | without spaces at both ends, the start, the end |
 | `Trim(text, remove)`, ... | without repetitions of `remove` |
+| `Trim(text, Any characters)`, ... | without any of these characters |
+| `InStr(text, Any characters)`, `InStrRev(text, Any characters)`, ... | position of any of these characters |
+| `Mid(text, start, count) = value` | puts a value over a part of a variable, which keeps its length. `count` can be left out |
+| `LSet(variable, value)`, `RSet(variable, value)` | gives a variable a value at the left or right. It keeps its length, filled with spaces |
 | `Space(count)`, `String(count, text)`, `String(count, code)` | a repeated character |
 | `Chr(code)`, `Chr(code1, code2)`, ... | text of characters from 0 to 255, up to three |
 | `Asc(text)`, `Asc(text, position)` | code of a character, or 0 |
@@ -469,7 +518,64 @@ Positions count from 1. Searching compares exactly, also the case.
 |---|---|
 | `Abs(number)`, `Sgn(number)` | without the sign, and the sign as -1, 0 or 1 |
 | `Int(number)`, `Fix(number)` | rounded down, and rounded towards 0 |
+| `Frac(number)` | what `Fix` takes away |
 | `Sqr(number)` | square root |
+| `Exp(number)`, `Log(number)` | power of e, and natural logarithm |
+| `Sin(angle)`, `Cos(angle)`, `Tan(angle)` | with the angle in radians |
+| `Asin(number)`, `Acos(number)`, `Atn(number)`, `Atan2(y, x)` | the angle |
+| **+** `Min(a, b)`, `Max(a, b)` | the smaller and the larger number |
+| `Rnd()` | a random number from 0 up to, but not including, 1. `Rnd(0)` repeats the last one |
+| `Randomize()`, `Randomize(seed)` | starts other random numbers. The same seed gives the same ones, on every system |
+
+Without `Randomize`, each run of a script gets the same random numbers.
+
+### Arrays and dictionaries
+
+These are all **+**. They take arrays of any type, also of your own records.
+
+| Function | |
+|---|---|
+| `ArrayLen(list())` | number of elements, or of the entries of a dictionary |
+| `ArrayAdd(list(), value)` | adds an element at the end. Fast, also for large arrays |
+| `ArrayInsert(list(), index, value)` | puts an element before the one with this index |
+| `ArrayRemove(list(), index)` | removes an element |
+| `ArrayCopy(source(), target())` | makes the target a copy of an array or dictionary |
+| `ArrayReverse(list())` | turns the order around |
+| `ArraySort(list())` | sorts numbers or texts, the smallest first. Texts are compared by their bytes |
+| `ArraySort(keys(), others())` | sorts the first array, and brings the second into the same order |
+| `ArrayFind(list(), value)` | index of a number or text. When there is none, one less than the lower bound |
+| `Contains(list(), value)` | whether a number or text is in the array |
+| `KeyExists(entries(), key)` | whether a dictionary has an entry |
+| `ArrayKeys(entries(), keys())` | puts all keys of a dictionary into the array, sorted. The result is their number |
+
+To sort records, put what matters into an array of its own:
+
+```freebasic
+Type Asset
+    name As String
+    size As Integer
+End Type
+
+Dim files() As Asset, sizes() As Integer
+Dim names(...) As String = {"music.ogg", "logo.png", "readme.txt"}
+For i As Integer = 0 To UBound(names)
+    Dim file As Asset
+    file.name = names(i)
+    file.size = Len(names(i)) * 100
+    ArrayAdd(files(), file)
+    ArrayAdd(sizes(), file.size)
+Next
+
+ArraySort(sizes(), files())
+For i As Integer = 0 To UBound(files)
+    Print files(i).name; files(i).size
+Next
+```
+```text
+logo.png 800
+music.ogg 900
+readme.txt 1000
+```
 
 ### Format
 
@@ -485,7 +591,7 @@ Positions count from 1. Searching compares exactly, also the case.
 | `-`, `+` | the place of the sign. `+` also shows it for positive numbers |
 | `"text"`, `\x` | text as it is. Other characters mostly need no quotes |
 
-A date is a number too: the days since 1899-12-30, with the time as its fraction. `Now` and `FileDateTime` return it. So `Now - 7` is a week ago.
+A date is a number too, see [Dates](#dates).
 
 | Mask | |
 |---|---|
@@ -511,6 +617,43 @@ Print Format(46379.75, "yyyy-mm-dd hh:nn"); " "; Format(46379.75, "dddd, h AM/PM
 
 Halves are rounded towards zero, so `Format(2.5, "0")` is `2`. Names of days and months are English on every system.
 
+### Dates
+
+A date is a number: the days since 1899-12-30, with the time as its fraction. So `Now() - 7` is a week ago, and `Format` shows it as text.
+
+| Function | Result |
+|---|---|
+| `Now()` | the current date and time |
+| `Date()`, `Time()` | the same as text: `mm-dd-yyyy` and `hh:mm:ss` |
+| `DateSerial(year, month, day)`, `TimeSerial(hour, minute, second)` | a date, and a time. Month 13 is January of the next year, and day 0 the last one of the month before |
+| `DateValue(text)`, `TimeValue(text)` | reads a date, and a time such as `18:30` or `6:30 PM` |
+| `IsDate(text)` | -1 when `DateValue` can read it, otherwise 0 |
+| `Year(date)`, `Month(date)`, `Day(date)` | the parts of a date |
+| `Hour(date)`, `Minute(date)`, `Second(date)` | the parts of its time |
+| `Weekday(date)`, `Weekday(date, firstDay)` | 1 to 7, from Sunday or another day on |
+| `DateAdd(interval, number, date)` | a date before or after another one |
+| `DateDiff(interval, from, to)` | how many intervals start between two dates |
+| `DatePart(interval, date)` | one part of a date |
+| `MonthName(month)`, `WeekdayName(day)` | the English name. `MonthName(month, True)` is short |
+
+An interval is `yyyy` for years, `q` for quarters, `m` for months, `d` for days, `ww` for weeks, `h`, `n` and `s` for hours, minutes and seconds. `y` is the day of the year, and `w` the day of the week.
+
+```freebasic
+Dim start As Double = DateValue("2026-01-31")
+Print Format(DateAdd("m", 1, start), "yyyy-mm-dd")
+Print DateDiff("d", start, DateSerial(2026, 12, 24)); " days"
+Print WeekdayName(Weekday(start)); DatePart("ww", start)
+```
+```text
+2026-02-28
+ 327 days
+Saturday 5
+```
+
+`DateValue` reads `2026-12-23`, `12/23/2026`, `12-23-2026`, `Dec 23, 2026` and `23 December 2026`.
+
+`WeekdayName(day, short, firstDay)`, `DateDiff` and `DatePart` can have the first day of the week as a further argument: `fbSunday`, `fbMonday`, `fbTuesday`, `fbWednesday`, `fbThursday`, `fbFriday` or `fbSaturday`. After it, `DatePart` takes what the first week of a year is: `fbFirstJan1`, `fbFirstFourDays` or `fbFirstFullWeek`. `fbUseSystem` is the usual one for both. The week that calendars in Europe show is `DatePart("ww", date, fbMonday, fbFirstFourDays)`.
+
 ### System
 
 | Function | Result |
@@ -518,8 +661,6 @@ Halves are rounded towards zero, so `Format(2.5, "0")` is `2`. Names of days and
 | **+** `OsName()` | `windows`, `macos` or `linux` |
 | `Environ(name)` | an environment variable, or an empty text |
 | `SetEnviron("NAME=value")` | sets a variable for this script and the programs it starts. Returns 0, or -1 for a wrong text |
-| `Date()`, `Time()` | now, as `mm-dd-yyyy` and `hh:mm:ss` |
-| `Now()` | the date and time as a number for `Format` |
 | `Timer()` | seconds from some moment on, to measure time |
 | `Sleep(milliseconds)` | waits |
 | **+** `Fail(message)` | stops the script with an error. No handler gets it |
@@ -630,6 +771,23 @@ Wend
 In a pattern for `Glob`, `*` stands for any part of a name, `?` for one character, and `**` for any number of folders. Hidden files, whose names start with a dot, need a pattern that starts with a dot.
 
 `DeleteFolder` refuses the root of a drive, your home folder, the current folder, and folders that contain one of these. There is no way to get a deleted folder back.
+
+### Archives
+
+| Function | |
+|---|---|
+| **+** `Zip(source, archive)` | **S** Puts a file, or everything in a folder, into a new zip archive |
+| **+** `Zip(files(), archive)` | **S** The same for the files of an array. They keep their paths, which have to be inside of the current folder |
+| **+** `Unzip(archive, folder)` | **S** Unpacks an archive, also over existing files |
+
+```freebasic
+Dim files() As String
+Glob("bin/*.exe", files())
+ArrayAdd(files(), "readme.txt")
+Zip(files(), "game-" & Format(Now(), "yyyy-mm-dd") & ".zip")
+```
+
+An existing archive is replaced. Links to folders are left out. An archive with a file that would end up outside of the folder isn't unpacked.
 
 ### Programs
 

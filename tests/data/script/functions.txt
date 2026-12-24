@@ -1,0 +1,58 @@
+' Functions and statements of FreeBASIC's runtime library
+
+' Exchanging values, and replacing a part of a text
+Type Person
+    name As String
+    age As Integer
+End Type
+Dim a As Person, b As Person
+a.name = "Ann" : a.age = 30
+b.name = "Bob" : b.age = 41
+Swap a, b
+Print a.name; a.age; " "; b.name; b.age
+Swap a.name, b.name
+Print a.name; a.age; " "; b.name; b.age
+
+Dim list(1 To 3) As Integer = {1, 2, 3}
+Swap list(1), list(3)
+Print list(1); list(2); list(3)
+
+Dim s As String = "abcdef"
+Mid(s, 2, 3) = "12"
+Print s; " ";
+Mid(s, 6) = "XYZ"
+Print s; " ";
+Mid(s, 7) = "XYZ"
+Print s
+LSet s, "left"
+Print "["; s; "]";
+RSet s, "right"
+Print "["; s; "]"
+
+' Any of several characters
+Print "["; Trim(!"\t a b \r\n", Any !" \t\r\n"); "]["; LTrim("xyxa", Any "yx"); "]["; RTrim("a..,", Any ".,"); "]"
+Print InStr("path/to\file", Any "\/"); InStr(6, "path/to\file", Any "\/"); InStrRev("path/to\file", Any "\/")
+
+' Numbers
+Print Frac(2.75); Frac(-2.75); Cos(0); Exp(0); Log(1); Atan2(0, 1)
+Print Format(Atn(1) * 4, "0.000000"); " "; Format(Sin(0.5), "0.000000"); " "; Format(Tan(1), "0.000000"); " "; Format(Asin(0.5) + Acos(0.25), "0.000000")
+Print Format(Rnd(), "0.000000"); " "; Format(Rnd(), "0.000000")
+Randomize 5
+Print Format(Rnd(), "0.000000"); " "; Format(Rnd(0), "0.000000"); " "; Format(Rnd(), "0.000000")
+Dim sum As Double
+For i As Integer = 1 To 2000
+    sum += Rnd()
+Next
+Print Format(sum, "0.000000")
+
+' Dates
+Dim start As Double = DateSerial(2026, 1, 31) + TimeSerial(18, 30, 5)
+Print Year(start); Month(start); Day(start); Weekday(start); Weekday(start, fbMonday); Hour(start); Minute(start); Second(start)
+Dim intervals(1 To 9) As String = {"yyyy", "q", "m", "y", "d", "ww", "h", "n", "s"}
+For i As Integer = 1 To 9
+    Dim later As Double = DateAdd(intervals(i), 5, start)
+    Print intervals(i); " "; Format(later, "yyyy-mm-dd hh:nn:ss"); DatePart(intervals(i), later); DateDiff(intervals(i), start, later)
+Next
+Print DatePart("ww", DateSerial(2027, 1, 1), fbMonday, fbFirstFourDays); DatePart("ww", DateSerial(2027, 1, 1), fbSunday, fbFirstFullWeek)
+Print MonthName(2); " "; MonthName(2, 1); " "; WeekdayName(1); " "; WeekdayName(1, 1, fbMonday)
+Print DateSerial(2026, 14, 0); Format(TimeValue("6:30 PM"), "0.000000"); " "; Format(TimeValue("23:59:59"), "hh:nn:ss")

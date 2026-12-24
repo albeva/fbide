@@ -5,12 +5,11 @@
 // https://github.com/albeva/fbide
 //
 #include "script/library/Format.hpp"
-#include <chrono>
 #include <cmath>
-#include <ctime>
 #include "script/Diagnostic.hpp"
 #include "script/Token.hpp"
 #include "script/Value.hpp"
+#include "script/library/Dates.hpp"
 using namespace fbide::script;
 
 namespace {
@@ -378,41 +377,6 @@ auto formatWith(const NumberMask& mask, const double value) -> std::string {
 // Dates
 // ---------------------------------------------------------------------------
 
-constexpr std::array<std::string_view, 7> kDays { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
-constexpr std::array<std::string_view, 12> kMonths { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
-constexpr std::size_t kShortName = 3;
-
-constexpr std::chrono::sys_days kFirstDay { std::chrono::year { 1899 } / 12 / 30 };
-constexpr std::int64_t kSecondsOfDay = std::int64_t { 24 } * 60 * 60;
-
-struct DateTime {
-    std::int64_t year = 0;
-    std::int64_t month = 0;
-    std::int64_t day = 0;
-    std::int64_t weekday = 0; ///< From Sunday, which is 0.
-    std::int64_t hour = 0;
-    std::int64_t minute = 0;
-    std::int64_t second = 0;
-};
-
-auto toDateTime(const double serial) -> DateTime {
-    constexpr double kTolerance = 1e-4; // Seconds as a part of a day aren't exact.
-    const auto seconds = static_cast<std::int64_t>(std::floor(serial * static_cast<double>(kSecondsOfDay) + kTolerance));
-    const auto time = std::chrono::sys_seconds { kFirstDay } + std::chrono::seconds { seconds };
-    const auto midnight = std::chrono::floor<std::chrono::days>(time);
-    const std::chrono::year_month_day date { midnight };
-    const std::chrono::hh_mm_ss clock { time - midnight };
-    return {
-        .year = static_cast<int>(date.year()),
-        .month = static_cast<unsigned>(date.month()),
-        .day = static_cast<unsigned>(date.day()),
-        .weekday = std::chrono::weekday { midnight }.c_encoding(),
-        .hour = clock.hours().count(),
-        .minute = clock.minutes().count(),
-        .second = clock.seconds().count(),
-    };
-}
-
 auto twoDigits(const std::int64_t number) -> std::string {
     constexpr std::int64_t kTen = 10;
     return (number < kTen ? "0" : "") + std::to_string(number);
@@ -554,10 +518,7 @@ auto fbide::script::formatNumber(const double value, const std::string_view mask
         return std::isfinite(shown) ? formatWith(*parsed, shown) : doubleToText(shown);
     }
     case MaskKind::Date: {
-        // Years with four digits.
-        constexpr double kFirst = -693'593;
-        constexpr double kEnd = 2'958'466;
-        if (value < kFirst || value >= kEnd) {
+        if (!isDate(value)) {
             return std::unexpected(doubleToText(value) + " isn't a date");
         }
         return formatDate(value, pieces);
@@ -570,11 +531,4 @@ auto fbide::script::formatNumber(const double value, const std::string_view mask
         text += piece.text;
     }
     return text;
-}
-
-auto fbide::script::toDateSerial(const std::tm& time) -> double {
-    constexpr int kFirstYear = 1900;
-    const std::chrono::sys_days day { std::chrono::year { time.tm_year + kFirstYear } / (time.tm_mon + 1) / time.tm_mday };
-    const auto seconds = std::int64_t { time.tm_hour } * 3600 + std::int64_t { time.tm_min } * 60 + time.tm_sec;
-    return static_cast<double>((day - kFirstDay).count()) + static_cast<double>(seconds) / static_cast<double>(kSecondsOfDay);
 }

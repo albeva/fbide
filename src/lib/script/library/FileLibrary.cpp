@@ -9,10 +9,10 @@
 #include "script/Environment.hpp"
 #include "script/Paths.hpp"
 #include "script/Token.hpp"
+#include "script/library/Dates.hpp"
 #include "script/library/DirSearch.hpp"
 #include "script/library/FileStatements.hpp"
 #include "script/library/FolderGuard.hpp"
-#include "script/library/Format.hpp"
 #include "script/library/Glob.hpp"
 #include "script/library/Library.hpp"
 #include "script/library/System.hpp"
@@ -132,7 +132,9 @@ auto readText(const Call& call, const std::string& path) -> std::expected<std::s
     std::vector<char> buffer(std::size_t { 64 } * 1024);
     while (stream) {
         stream.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-        text.append(buffer.data(), static_cast<std::size_t>(stream.gcount()));
+        const auto count = static_cast<std::size_t>(stream.gcount());
+        call.reserve(text.size() + count);
+        text.append(buffer.data(), count);
     }
     if (stream.bad()) {
         return fail(streamError());

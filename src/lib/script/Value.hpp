@@ -23,23 +23,38 @@ enum class BaseType : std::uint8_t {
     Double,
     String,
     Record,
+    Any, ///< In functions of the host only: a type that each call chooses.
+};
+
+/// Whether a type is one value, or many of its base.
+enum class Container : std::uint8_t {
+    None,
+    Array,
+    Dictionary, ///< Has texts as its index.
 };
 
 /// Type of a value, variable or expression.
 struct Type {
     BaseType base = BaseType::Invalid;
-    bool isArray = false;
+    Container container = Container::None;
     const RecordType* record = nullptr; ///< For `BaseType::Record`.
 
     [[nodiscard]] auto operator==(const Type&) const -> bool = default;
     [[nodiscard]] auto isValid() const -> bool { return base != BaseType::Invalid; }
+    [[nodiscard]] constexpr auto isArray() const -> bool { return container == Container::Array; }
+    [[nodiscard]] constexpr auto isDictionary() const -> bool { return container == Container::Dictionary; }
+    [[nodiscard]] constexpr auto isContainer() const -> bool { return container != Container::None; }
     /// `Boolean`, `Integer`, `Double` or `String`.
     [[nodiscard]] auto isSimple() const -> bool;
     /// `Boolean`, `Integer` or `Double`, which convert to each other.
     [[nodiscard]] auto isNumber() const -> bool { return isSimple() && base != BaseType::String; }
-    [[nodiscard]] constexpr auto element() const -> Type { return { .base = base, .isArray = false, .record = record }; }
-    [[nodiscard]] constexpr auto arrayOf() const -> Type { return { .base = base, .isArray = true, .record = record }; }
-    /// As a script writes it, such as `String` or `Asset()`.
+    /// The same base in a container, or without one.
+    [[nodiscard]] constexpr auto in(const Container other) const -> Type { return { .base = base, .container = other, .record = record }; }
+    /// Type of the elements or entries.
+    [[nodiscard]] constexpr auto element() const -> Type { return in(Container::None); }
+    [[nodiscard]] constexpr auto arrayOf() const -> Type { return in(Container::Array); }
+    [[nodiscard]] constexpr auto dictionaryOf() const -> Type { return in(Container::Dictionary); }
+    /// As a script writes it, such as `String`, `Asset()` or `Integer(String)`.
     [[nodiscard]] auto name() const -> std::string;
 };
 
@@ -55,8 +70,11 @@ struct Field {
 struct RecordType {
     std::string name;
     std::vector<Field> fields {};
-    std::int64_t weight = 1; ///< Number of values in it, see `kMaxArrayValues`.
+    std::int64_t weight = 1; ///< Number of values in it and itself, see `kMaxArrayValues`.
     int depth = 1;           ///< Levels of records in it.
+
+    /// Add a field, and count its values and levels.
+    void add(Field field);
 };
 
 struct Array {
@@ -78,13 +96,15 @@ struct Record {
     std::vector<Value> fields;
 };
 
+struct Dictionary;
+
 template<typename T>
 concept ValueType = std::same_as<T, bool> || std::same_as<T, std::int64_t> || std::same_as<T, double>
-                 || std::same_as<T, std::string> || std::same_as<T, Array> || std::same_as<T, Record>;
+                 || std::same_as<T, std::string> || std::same_as<T, Array> || std::same_as<T, Dictionary> || std::same_as<T, Record>;
 
 /// A value while a script runs. Copies are independent, also of what is inside
-/// arrays and records. They are cheap, as texts, arrays and records are shared
-/// until one of the copies changes.
+/// arrays, dictionaries and records. They are cheap, as these and texts are
+/// shared until one of the copies changes.
 class Value final {
 public:
     Value() = default;
@@ -96,8 +116,8 @@ public:
     Value(const int number) // NOLINT(*-explicit-constructor, *-explicit-conversions)
     : m_data(std::int64_t { number }) {}
 
-    /// The default value of a type: zero, `False`, empty text, an empty array,
-    /// or a record of default values.
+    /// The default value of a type: zero, `False`, empty text, an empty array or
+    /// dictionary, or a record of default values.
     [[nodiscard]] static auto defaultOf(const Type& type) -> Value;
 
     template<ValueType T>
@@ -121,6 +141,11 @@ public:
         }
     }
 
+    /// Where the content of a value is that others can share, or nullptr.
+    [[nodiscard]] auto content() const -> const void*;
+    /// Whether others share it now, so that a change makes a copy.
+    [[nodiscard]] auto isShared() const -> bool;
+
     [[nodiscard]] auto type() const -> Type;
     /// Text of a simple value, as `Str` and `&` make it.
     [[nodiscard]] auto toText() const -> std::string;
@@ -133,8 +158,19 @@ private:
     template<typename T>
     using Held = std::conditional_t<std::is_arithmetic_v<T>, T, Shared<T>>;
 
-    std::variant<bool, std::int64_t, double, Shared<std::string>, Shared<Array>, Shared<Record>> m_data;
+    std::variant<bool, std::int64_t, double, Shared<std::string>, Shared<Array>, Shared<Dictionary>, Shared<Record>> m_data;
 };
+
+/// Values with texts as their index, in the order of the bytes.
+struct Dictionary {
+    Type element;
+    std::map<std::string, Value, std::less<>> entries {};
+};
+
+/// Bytes that values use, roughly. What they share counts once.
+[[nodiscard]] auto memoryOf(std::span<const Value> values) -> std::size_t;
+/// The same for one value without what is in its elements, entries or fields.
+[[nodiscard]] auto shallowMemoryOf(const Value& value) -> std::size_t;
 
 /// Most values that an array can have, including those in its records. Finds
 /// wrong bounds before they use up the memory.

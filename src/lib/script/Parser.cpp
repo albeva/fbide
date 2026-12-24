@@ -403,6 +403,8 @@ auto Parser::parseStatement() -> Statement::Node {
         return parseReDim();
     case TokenKind::Erase:
         return parseErase();
+    case TokenKind::Swap:
+        return parseSwap();
     case TokenKind::Return:
         advance();
         return ReturnStatement { .value = atStatementEnd() ? nullptr : parseExpression() };
@@ -952,6 +954,14 @@ auto Parser::parseErase() -> EraseStatement {
     return statement;
 }
 
+auto Parser::parseSwap() -> SwapStatement {
+    advance();
+    SwapStatement statement { .left = parseExpression() };
+    expect(TokenKind::Comma, "','");
+    statement.right = parseExpression();
+    return statement;
+}
+
 auto Parser::parseAssignmentOrCall() -> Statement::Node {
     const auto start = m_index;
     const auto isFirst = start == 0 || m_tokens[start - 1].kind == TokenKind::EndOfLine;
@@ -1026,8 +1036,8 @@ auto Parser::parseParameters() -> std::vector<ParameterDeclaration> {
         auto& parameter = parameters.emplace_back(ParameterDeclaration { .position = peek().position, .name = expectName("the name of a parameter") });
         parameter.isByRef = isByRef;
         if (accept(TokenKind::ParenOpen)) {
+            parameter.container = accept(TokenKind::TypeString) ? Container::Dictionary : Container::Array;
             expect(TokenKind::ParenClose, "')'");
-            parameter.isArray = true;
         }
         parameter.typeName = parseTypeAfterAs();
         if (accept(TokenKind::Equal)) {
@@ -1102,6 +1112,9 @@ auto Parser::parseBounds() -> std::optional<Bounds> {
     }
     if (accept(TokenKind::Ellipsis)) {
         bounds.fromList = true;
+    } else if (at(TokenKind::TypeString) && peek(1).kind == TokenKind::ParenClose) {
+        advance();
+        bounds.container = Container::Dictionary;
     } else if (atWord("any") && peek(1).kind == TokenKind::ParenClose) {
         advance();
     } else {
@@ -1122,6 +1135,19 @@ auto Parser::parseList() -> std::vector<ExpressionPtr> {
     std::vector<ExpressionPtr> list;
     do {
         list.push_back(parseExpression());
+    } while (accept(TokenKind::Comma));
+    return list;
+}
+
+auto Parser::parseArguments() -> std::vector<ExpressionPtr> {
+    std::vector<ExpressionPtr> list;
+    do {
+        const auto isAny = atWord("any");
+        if (isAny) {
+            advance();
+        }
+        list.push_back(parseExpression());
+        list.back()->isAny = isAny;
     } while (accept(TokenKind::Comma));
     return list;
 }
@@ -1234,7 +1260,7 @@ auto Parser::parseReference() -> ExpressionPtr {
             reference = parseMember(std::move(reference));
             hasArguments = false;
         } else if (!hasArguments && accept(TokenKind::ParenOpen)) {
-            setArguments(*reference, at(TokenKind::ParenClose) ? std::vector<ExpressionPtr> {} : parseList());
+            setArguments(*reference, at(TokenKind::ParenClose) ? std::vector<ExpressionPtr> {} : parseArguments());
             expect(TokenKind::ParenClose, "')'");
             hasArguments = true;
         } else {
@@ -1249,7 +1275,7 @@ auto Parser::parseCallWithoutParentheses() -> ExpressionPtr {
     while (accept(TokenKind::Dot)) {
         call = parseMember(std::move(call));
     }
-    setArguments(*call, parseList());
+    setArguments(*call, parseArguments());
     return call;
 }
 

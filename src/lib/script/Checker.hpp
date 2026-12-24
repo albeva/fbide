@@ -47,6 +47,8 @@ private:
     void declareEnum(EnumStatement& statement, Position position);
     void declareType(TypeStatement& statement, Position position);
     void declareProcedure(Procedure& procedure);
+    /// Compare a procedure with the one that the host calls, if it has this name.
+    void checkEntryPoint(Procedure& procedure);
     void checkProcedure(Procedure& procedure);
 
     // Names
@@ -68,6 +70,8 @@ private:
     void check(TypeStatement& statement);
     void check(EnumStatement& statement);
     void check(AssignStatement& statement);
+    /// Check an assignment to `Mid(...)`, if it is one. The target becomes a call.
+    [[nodiscard]] auto checkMidStatement(AssignStatement& statement) -> bool;
     void check(CallStatement& statement);
     void check(IfStatement& statement);
     void check(SelectStatement& statement);
@@ -84,6 +88,7 @@ private:
     void check(FileStatement& statement);
     void check(ReDimStatement& statement);
     void check(EraseStatement& statement);
+    void check(SwapStatement& statement);
     void check(EndStatement& statement);
     void check(ProcedureStatement& statement);
     void check(NamespaceStatement& statement);
@@ -96,8 +101,9 @@ private:
     /// Check the body of a loop.
     void checkLoopBody(Block& body, JumpTarget target);
     void checkBounds(Bounds& bounds);
-    /// Check an array that a statement changes. Returns its type, or an invalid one.
-    auto checkArrayVariable(ExpressionPtr& expression) -> Type;
+    /// Check an array, or also a dictionary, that a statement changes. Returns its
+    /// type, or an invalid one.
+    auto checkArrayVariable(ExpressionPtr& expression, bool isDictionaryPossible) -> Type;
 
     // Expressions. Each returns the type, which is also stored in the node.
     auto check(ExpressionPtr& expression) -> Type;

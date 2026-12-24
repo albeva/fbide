@@ -15,6 +15,7 @@ struct Parameter {
     Type type = {};
     bool isByRef = false;
     std::optional<Value> defaultValue {};
+    bool isAny = false; ///< Needs `Any` before the argument, see `Environment::function`.
 };
 
 /// What a call needs to know, for procedures of a script and of the host.

@@ -51,19 +51,26 @@ add_executable(tests
     unit/ValueDiffTests.cpp
     unit/ValueMergeTests.cpp
     unit/VersionTests.cpp
+    unit/script/ScriptArchiveTests.cpp
     unit/script/ScriptBytecodeTests.cpp
     unit/script/ScriptBytecodeText.cpp
     unit/script/ScriptCheckerTests.cpp
+    unit/script/ScriptCollectionTests.cpp
+    unit/script/ScriptDateTests.cpp
     unit/script/ScriptDiagnosticTests.cpp
+    unit/script/ScriptDictionaryTests.cpp
     unit/script/ScriptEnumTests.cpp
     unit/script/ScriptEnvironmentTests.cpp
     unit/script/ScriptErrorHandlerTests.cpp
     unit/script/ScriptFileLibraryTests.cpp
     unit/script/ScriptFileStatementTests.cpp
     unit/script/ScriptFormatTests.cpp
+    unit/script/ScriptHostTypeTests.cpp
+    unit/script/ScriptInstanceTests.cpp
     unit/script/ScriptJumpTests.cpp
     unit/script/ScriptLexerTests.cpp
     unit/script/ScriptLibraryTests.cpp
+    unit/script/ScriptLimitTests.cpp
     unit/script/ScriptNamespaceTests.cpp
     unit/script/ScriptParserTests.cpp
     unit/script/ScriptPathTests.cpp

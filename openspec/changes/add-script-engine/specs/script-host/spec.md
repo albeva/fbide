@@ -7,7 +7,7 @@ Defines how an application, the host, runs scripts: the context of functions, co
 ## ADDED Requirements
 
 ### Requirement: The host provides the context of a script
-The host SHALL define what a script can use besides the language itself: functions, constants, variables, and arrays as data. A name that neither the script nor the host defines is an error before the script runs. Nothing is available that the host didn't provide.
+The host SHALL define what a script can use besides the language itself: functions, constants, variables, types, and arrays and dictionaries as data. A name that neither the script nor the host defines is an error before the script runs. Nothing is available that the host didn't provide.
 
 #### Scenario: Function of the host
 - **WHEN** the host provides a function `Greeting` that takes a `String` and returns a `String`, and a script runs `Print Greeting("Ann")`
@@ -18,7 +18,7 @@ The host SHALL define what a script can use besides the language itself: functio
 - **THEN** the script is refused, and the message names `FileCopy`
 
 ### Requirement: What the host provides is typed
-Everything that the host provides SHALL have types of the script language, and uses of it are checked before the script runs, like those of the script's own names. This includes the number and types of arguments, and default values. A function can change arguments passed by reference, also arrays. It can't return an array. Records stay inside a script.
+Everything that the host provides SHALL have types of the script language, and uses of it are checked before the script runs, like those of the script's own names. This includes the number and types of arguments, and default values. A function can change arguments passed by reference, also arrays and dictionaries. It can't return one of these.
 
 #### Scenario: Wrong type for a host function
 - **WHEN** the host provides `Greeting(who As String)` and a script contains `Greeting(5)`
@@ -35,6 +35,32 @@ Everything that the host provides SHALL have types of the script language, and u
 #### Scenario: Array filled by the host
 - **WHEN** a script passes an array to a function of the host that fills it with three strings
 - **THEN** the array has these three elements, and keeps its lower bound
+
+### Requirement: Types of the host
+The host SHALL be able to provide records and enumerations. A record is described by the fields of a type in the host, and a script uses it like its own: in variables, arrays, dictionaries and records. Functions and variables of the host can take and give records, also in arrays and in fields of other records. An enumeration gives names to numbers, as `Enum … Explicit` does, and is a type name for `Integer`.
+
+#### Scenario: Array of records
+- **WHEN** the host provides the variable `Project.Files`, an array of `Project.File` with the fields `path` and `size`, and a script runs `Print Project.Files(0).path`
+- **THEN** it prints the path of the first file
+
+#### Scenario: Record for the host
+- **WHEN** a script runs `Dim f As Project.File : f.path = "a.bas" : Add(f)` and the host's `Add` takes this record
+- **THEN** the host gets a record with the path `a.bas`
+
+#### Scenario: Unknown field
+- **WHEN** a script uses `Project.Files(0).name` and the record has no such field
+- **THEN** it is refused before it runs
+
+#### Scenario: Enumeration
+- **WHEN** the host provides the enumeration `Build.Mode` with `Debug` and `Release`, and a script contains `Dim m As Build.Mode = Build.Mode.Release`
+- **THEN** a function of the host that takes the mode gets `Release`
+
+### Requirement: Functions for any type
+The host SHALL be able to provide functions that take arrays, dictionaries and values of any type. In each call, all of these have the same type of element, which is checked before the script runs. Such a function works on the array of the script itself, without copying it.
+
+#### Scenario: Element of another type
+- **WHEN** `ArrayAdd` takes an array and a value of any type, and a script passes an array of records and a number
+- **THEN** it is refused, and the message names the type of the record
 
 ### Requirement: Host functions can be overloaded
 The host SHALL be able to provide several functions with the same name that differ in the number or types of their parameters. An exact match wins over one that needs a conversion. A call that fits several equally well is an error.
@@ -185,6 +211,47 @@ A script SHALL NOT be able to crash the host with deep recursion or nesting, on 
 #### Scenario: Extreme nesting
 - **WHEN** a script contains an expression with 100,000 opening parentheses
 - **THEN** the script is refused, and the host keeps running
+
+### Requirement: Limits for time and memory
+The host SHALL be able to limit how long a script runs, and how much memory its values use, without another thread. A script that exceeds a limit stops with an error that names the limit and the line. No error handler of the script gets it. The time counts for each run and each call from the host. The memory is checked before large values are made, and can exceed the limit by about an eighth.
+
+#### Scenario: Endless loop without another thread
+- **WHEN** a script runs `Do : Loop` with a limit of 50 ms
+- **THEN** it stops soon after 50 ms with an error about the time
+
+#### Scenario: Growing text
+- **WHEN** a script runs `Dim s As String = "x" : Do : s &= s : Loop` with a limit of 64 MB
+- **THEN** it stops with an error about the memory, and the process never uses much more
+
+### Requirement: A script can stay loaded
+The host SHALL be able to keep a script after its main program has ended, and to call its procedures. Variables of the main program keep their values between calls, and files stay open. A call can have arguments, which the script can change when they are passed by reference, and gives the result of a function. The script is over when it uses `End`, when an error or the host stops its main program, or when the host ends it.
+
+#### Scenario: Counting calls
+- **WHEN** a script has `Dim Shared n As Integer` and `Sub OnSave(path As String)` with `n += 1 : Print path; n`, and the host calls `OnSave` for `a.bas` and `b.bas`
+- **THEN** the output is `a.bas 1` and `b.bas 2`
+
+#### Scenario: Result
+- **WHEN** a script has `Function CanClose() As Boolean` with `Return False`, and the host calls it
+- **THEN** the host gets `false`
+
+#### Scenario: Error in a call
+- **WHEN** a call stops with an error
+- **THEN** the host gets the error with its line and the active procedures, and can call the script again
+
+#### Scenario: Call during a call
+- **WHEN** a function of the host, called by a script, calls the same script
+- **THEN** this is refused, and the host keeps running
+
+### Requirement: Procedures that the host calls
+The host SHALL name the procedures that it calls, with their parameters and result. A script doesn't need to have them. When it has one with another signature, the script is refused before it runs, and the message shows the right one.
+
+#### Scenario: Procedure that is missing
+- **WHEN** the host calls `OnSave` for scripts, and a script has no such procedure
+- **THEN** the host can see that before the call, and it isn't an error
+
+#### Scenario: Wrong parameter
+- **WHEN** the host names `OnSave(path As String)`, and a script has `Sub OnSave(count As Integer)`
+- **THEN** the script is refused at that line, and the message has `Sub OnSave(path As String)`
 
 ### Requirement: Runs are independent
 Running a script SHALL NOT affect other runs, except through what the host provides. A checked script can run several times, each time with fresh variables. Each run has its own current folder, environment variables and open files; those of the application never change.

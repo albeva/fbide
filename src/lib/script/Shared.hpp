@@ -54,6 +54,9 @@ public:
         return m_box->value;
     }
 
+    /// Whether another copy has the same.
+    [[nodiscard]] auto isShared() const -> bool { return m_box != nullptr && m_box->owners.load(std::memory_order_relaxed) != 1; }
+
 private:
     struct Box {
         explicit Box(T content)

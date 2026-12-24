@@ -6,13 +6,15 @@
 //
 #pragma once
 #include "pch.hpp"
+#include <chrono>
 #include <expected>
 #include <typeindex>
+#include "script/HostValues.hpp"
 #include "script/Signature.hpp"
 
 /**
  * How C++ functions become functions of a script. `Environment` uses this; a
- * host needs only `Call` and `Status`.
+ * host needs only `Call`, `Status` and `Raised`.
  */
 namespace fbide::script {
 
@@ -39,6 +41,9 @@ struct LastError {
     std::string message = {};
 };
 
+/// Thrown by `Call::reserve` to stop the script. Only the machine catches it.
+struct OverMemoryLimit {};
+
 class Call;
 
 /// What a library keeps during a run, see `Call::state`.
@@ -59,9 +64,10 @@ class Call final {
 public:
     NO_COPY_AND_MOVE(Call)
     using Print = std::function<void(std::string_view)>;
+    using Clock = std::chrono::steady_clock;
 
-    /// `folder` has to be absolute.
-    Call(std::filesystem::path folder, Print print, const std::atomic<bool>* cancelled);
+    /// `folder` has to be absolute. A `memoryLimit` of 0 is none.
+    Call(std::filesystem::path folder, Print print, const std::atomic<bool>* cancelled, std::size_t memoryLimit = 0);
     ~Call() = default;
 
     /// Current folder of the script. Not the one of the process.
@@ -74,8 +80,21 @@ public:
     void print(std::string_view text);
     /// Number of bytes in the current line of the output.
     [[nodiscard]] auto column() const -> std::size_t { return m_column; }
-    /// Functions that take long have to stop soon after this is true.
-    [[nodiscard]] auto isCancelled() const -> bool;
+    /// Functions that take long have to stop soon after this is true: when the
+    /// host cancelled the script, or when its time is over.
+    [[nodiscard]] auto isCancelled() const -> bool { return isCancelledByHost() || isLate(); }
+    [[nodiscard]] auto isCancelledByHost() const -> bool { return m_cancelled != nullptr && m_cancelled->load(std::memory_order_relaxed); }
+    [[nodiscard]] auto isLate() const -> bool { return m_end && Clock::now() >= *m_end; }
+    /// When the script has to end.
+    void setEnd(std::optional<Clock::time_point> end) { m_end = end; }
+    /// Stop the script when it may not use so much memory. For functions that
+    /// make a large value from a small one, or from a file. The machine checks
+    /// all others afterwards.
+    void reserve(const std::size_t bytes) const {
+        if (m_memoryLimit != 0 && bytes > m_memoryLimit) {
+            throw OverMemoryLimit {};
+        }
+    }
 
     [[nodiscard]] auto lastError() -> LastError& { return m_lastError; }
 
@@ -90,11 +109,15 @@ public:
     }
     /// Finish all states. Gives the first failure.
     [[nodiscard]] auto finish() -> Status;
+    /// Remove all states, as at the end of a script that has failed.
+    void dropStates() { m_states.clear(); }
 
 private:
     std::filesystem::path m_folder;
     Print m_print;
     const std::atomic<bool>* m_cancelled;
+    std::size_t m_memoryLimit;
+    std::optional<Clock::time_point> m_end;
     std::size_t m_column = 0;
     LastError m_lastError;
     std::map<std::type_index, std::unique_ptr<RunState>> m_states;
@@ -122,6 +145,12 @@ struct HostFunction {
     bool setsErr = false; ///< Changes `Err` also when it succeeds.
 };
 
+/// A procedure that a script can have for the host to call.
+struct HostProcedure {
+    std::string name;
+    Signature signature;
+};
+
 struct HostVariable {
     std::string name;
     Type type;
@@ -142,74 +171,20 @@ struct ParameterName {
 };
 
 namespace detail {
-    template<typename T>
-    concept SimpleType = std::same_as<T, bool> || std::same_as<T, std::int64_t> || std::same_as<T, double> || std::same_as<T, std::string>;
-
-    template<typename T>
-    struct IsVector : std::false_type {};
-    template<SimpleType T>
-    struct IsVector<std::vector<T>> : std::true_type {};
-
-    template<typename T>
-    concept HostType = SimpleType<T> || IsVector<T>::value;
-
-    template<HostType T>
-    [[nodiscard]] constexpr auto typeOf() -> Type {
-        if constexpr (std::same_as<T, bool>) {
-            return { .base = BaseType::Boolean };
-        } else if constexpr (std::same_as<T, std::int64_t>) {
-            return { .base = BaseType::Integer };
-        } else if constexpr (std::same_as<T, double>) {
-            return { .base = BaseType::Double };
-        } else if constexpr (std::same_as<T, std::string>) {
-            return { .base = BaseType::String };
-        } else {
-            return typeOf<typename T::value_type>().arrayOf();
-        }
-    }
-
-    template<HostType T>
-    [[nodiscard]] auto toValue(T value) -> Value {
-        if constexpr (SimpleType<T>) {
-            return value;
-        } else {
-            Array array { .element = typeOf<typename T::value_type>(), .lower = 0, .items = {} };
-            array.items.reserve(value.size());
-            for (auto&& item : value) {
-                array.items.emplace_back(static_cast<typename T::value_type>(std::move(item)));
-            }
-            return array;
-        }
-    }
-
-    template<HostType T>
-    [[nodiscard]] auto fromValue(const Value& value) -> T {
-        if constexpr (SimpleType<T>) {
-            return value.as<T>();
-        } else {
-            T list;
-            list.reserve(value.as<Array>().items.size());
-            for (const auto& item : value.as<Array>().items) {
-                list.push_back(item.as<typename T::value_type>());
-            }
-            return list;
-        }
-    }
-
     /// How a result becomes one of a script.
     template<typename T>
     struct Result {
-        static_assert(SimpleType<T>, "Not a type for a result. To give an array, fill one that is passed as `std::vector<T>&`");
-        static constexpr Type type = typeOf<T>();
+        static_assert(SingleType<T>, "Not a type for a result. To give an array, fill one that is passed as `std::vector<T>&`");
+        static auto type() -> Type { return typeOf<T>(); }
         static auto make(T result) -> HostResult { return { .value = toValue<T>(std::move(result)) }; }
     };
     template<>
     struct Result<void> {
-        static constexpr Type type { .base = BaseType::None };
+        static auto type() -> Type { return { .base = BaseType::None }; }
     };
     template<>
     struct Result<Status> {
-        static constexpr Type type { .base = BaseType::Integer };
+        static auto type() -> Type { return { .base = BaseType::Integer }; }
         static auto make(Status result) -> HostResult {
             return { .value = result.code, .message = std::move(result.message), .kind = result.isFailure ? HostResult::Kind::Failure : HostResult::Kind::Success, .number = result.code };
         }
@@ -217,7 +192,7 @@ namespace detail {
     template<typename T, typename E>
         requires std::same_as<E, std::string> || std::same_as<E, Raised>
     struct Result<std::expected<T, E>> {
-        static constexpr Type type = Result<T>::type;
+        static auto type() -> Type { return Result<T>::type(); }
         static auto make(std::expected<T, E> result) -> HostResult {
             if (!result.has_value()) {
                 Raised raised { std::move(result.error()) };
@@ -277,17 +252,51 @@ namespace detail {
         const std::string& m_value;
     };
 
+    /// Values of any type are used as they are too, also to change them, and so
+    /// is a text that the function changes.
+    template<typename T>
+        requires ScriptType<std::remove_cvref_t<T>> || std::same_as<T, std::string&>
+    class Argument<T> final {
+        using Content = std::remove_cvref_t<T>;
+
+    public:
+        NO_COPY_AND_MOVE(Argument)
+        explicit Argument(Value& source)
+        : m_source(source) {}
+        ~Argument() = default;
+
+        [[nodiscard]] auto get() -> decltype(auto) {
+            if constexpr (std::same_as<Content, Value>) {
+                return std::as_const(m_source);
+            } else if constexpr (IsArrayView<Content>::value) {
+                return Content { m_source.as<Array>() };
+            } else if constexpr (isByRef<T>) {
+                return m_source.change<Content>();
+            } else {
+                return m_source.as<Content>();
+            }
+        }
+        void writeBack() const {}
+
+    private:
+        Value& m_source;
+    };
+
+    /// The parameters of a procedure for scripts, without their names.
+    template<typename... Parameters>
+    [[nodiscard]] auto parametersOf() -> std::vector<Parameter> {
+        std::vector<Parameter> list;
+        (list.push_back({ .name = {}, .type = typeOf<std::remove_cvref_t<Parameters>>(), .isByRef = isByRef<Parameters> }), ...);
+        return list;
+    }
+
     /// Makes the script's view of a C++ signature.
     template<typename F>
     struct Binder;
 
     template<typename R, typename... Parameters>
     struct Binder<R(Parameters...)> {
-        static auto signature() -> Signature {
-            Signature result { .parameters = {}, .result = Result<R>::type };
-            (result.parameters.push_back({ .name = {}, .type = typeOf<std::remove_cvref_t<Parameters>>(), .isByRef = isByRef<Parameters>, .defaultValue = {} }), ...);
-            return result;
-        }
+        static auto signature() -> Signature { return { .parameters = parametersOf<Parameters...>(), .result = Result<R>::type() }; }
 
         template<typename F>
         static auto invoker(F function) {

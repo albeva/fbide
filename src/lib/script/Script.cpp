@@ -9,8 +9,8 @@
 #include "script/Bytes.hpp"
 #include "script/Checker.hpp"
 #include "script/Generator.hpp"
+#include "script/InstanceState.hpp"
 #include "script/Lexer.hpp"
-#include "script/Machine.hpp"
 #include "script/Parser.hpp"
 using namespace fbide::script;
 
@@ -24,7 +24,7 @@ void complete(Diagnostic& diagnostic, const std::string& origin) {
 
 } // namespace
 
-Script::Script(std::shared_ptr<const Environment> environment, std::unique_ptr<const Bytecode> bytecode, const std::uint64_t sourceHash, std::string origin)
+Script::Script(std::shared_ptr<const Environment> environment, std::shared_ptr<const Bytecode> bytecode, const std::uint64_t sourceHash, std::string origin)
 : m_environment(std::move(environment))
 , m_bytecode(std::move(bytecode))
 , m_sourceHash(sourceHash)
@@ -44,7 +44,7 @@ auto Script::compile(const Source& source, std::shared_ptr<const Environment> en
         std::ranges::for_each(diagnostics, [&](Diagnostic& diagnostic) { complete(diagnostic, source.origin); });
         return std::unexpected(std::move(diagnostics));
     }
-    return Script { std::move(environment), std::make_unique<const Bytecode>(Generator { program }.generate()), hashOf(source.text), source.origin };
+    return Script { std::move(environment), std::make_shared<const Bytecode>(Generator { program }.generate()), hashOf(source.text), source.origin };
 }
 
 auto Script::load(const std::string_view bytes, const Source& source, std::shared_ptr<const Environment> environment) -> std::expected<Script, LoadError> {
@@ -53,7 +53,7 @@ auto Script::load(const std::string_view bytes, const Source& source, std::share
     if (!bytecode) {
         return std::unexpected(bytecode.error());
     }
-    return Script { std::move(environment), std::make_unique<const Bytecode>(*std::move(bytecode)), sourceHash, source.origin };
+    return Script { std::move(environment), std::make_shared<const Bytecode>(*std::move(bytecode)), sourceHash, source.origin };
 }
 
 auto Script::save() const -> std::string {
@@ -61,9 +61,11 @@ auto Script::save() const -> std::string {
 }
 
 auto Script::run(const RunOptions& options) const -> RunResult {
-    auto result = Machine { *m_bytecode, options }.run();
-    if (result.error) {
-        complete(*result.error, m_origin);
-    }
-    return result;
+    auto instance = start(options);
+    auto result = instance.run();
+    return instance.isLoaded() ? instance.finish() : result;
+}
+
+auto Script::start(const RunOptions& options) const -> Instance {
+    return Instance { std::make_unique<Instance::State>(m_environment, m_bytecode, m_origin, options) };
 }

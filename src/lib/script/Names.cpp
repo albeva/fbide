@@ -231,7 +231,8 @@ auto Names::findInScript(const std::string& fullName, const Kind kind) const -> 
 
 auto Names::findInHost(const std::string& fullName, const Kind kind) const -> Meaning {
     if (kind == Kind::Type) {
-        return {};
+        const auto* type = m_environment.findType(fullName);
+        return type == nullptr ? Meaning {} : Meaning { *type };
     }
     if (const auto* entry = m_environment.find(fullName)) {
         return entry;
