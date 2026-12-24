@@ -1185,6 +1185,7 @@ auto Project::supports(const Node* node, const Action action) const -> bool {
     case Action::ExcludeFromBuild:
         // The main file is always compiled.
         return canExclude(m_buildSettings) && node != m_root && (node->isFolder() || isSource(*node) || isResource(*node)) && node != usableMainFile();
+    case Action::AddNewProject:
     case Action::Settings:
         return node == m_root;
     }

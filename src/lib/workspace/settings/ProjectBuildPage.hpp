@@ -53,13 +53,15 @@ private:
         wxString TargetSettings::* value;
         bool isFolder = false;
         bool isFile = false;
-        wxString unset {};
+        wxString unset {}; ///< What an empty one means.
+        wxString tip {};
         wxTextCtrl* control = nullptr;
     };
     /// A field for a list, with an item in each line.
     struct ListField final {
         std::vector<wxString> TargetSettings::* value;
         bool isFolders = false;
+        wxString tip {};
         wxTextCtrl* control = nullptr;
     };
 
@@ -147,9 +149,8 @@ private:
     Unowned<wxTextCtrl> m_otherFlags;
     Unowned<wxChoice> m_subsystem;
     Unowned<wxTextCtrl> m_outputName;
-    std::vector<wxWindow*> m_outputPath; ///< The fields that say where the output goes.
-    Unowned<wxStaticText> m_outputNote;
-    wxString m_shownNote {};               ///< Its text, before it was wrapped.
+    std::vector<wxWindow*> m_outputPath;   ///< The fields that say where the output goes.
+    Unowned<wxStaticText> m_sourceOptions; ///< Those of the source, when they say it instead.
     std::vector<wxWindow*> m_compilerOnly; ///< Without use for make.
     std::vector<TextField> m_texts;
     std::vector<ListField> m_lists;

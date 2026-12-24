@@ -27,6 +27,10 @@ Covered files (in source or compiled form):
     resources/svg/            all files
     resources/ide/splash.png
     resources/ide/logo.svg
+    resources/ide/templates/  the template.ico files
+
+The other files in resources/ide/templates/ are the start of new projects. What
+FBIde creates from them belongs to its user, without any conditions.
 
 Third-party material bundled with FBIde (the Dev-C++ toolbar and symbol
 icons, and the Arimo font) is not covered by this license — see

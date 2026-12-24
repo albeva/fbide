@@ -476,9 +476,9 @@ void FileBrowser::onItemMenu(wxTreeEvent& event) {
         m_actions.appendTerminalItem(menu);
         menu.Append(kIdRefresh, m_actions.text("refresh", "Refresh"));
         const bool isFocusRoot = !m_dirCtrl->focusRoot().IsEmpty()
-            && wxFileName(path).SameAs(wxFileName(m_dirCtrl->focusRoot()));
+                              && wxFileName(path).SameAs(wxFileName(m_dirCtrl->focusRoot()));
         menu.Append(isFocusRoot ? kIdUnfocus : kIdFocus,
-                    isFocusRoot ? m_actions.text("unfocus", "Unfocus") : m_actions.text("focus", "Focus"));
+            isFocusRoot ? m_actions.text("unfocus", "Unfocus") : m_actions.text("focus", "Focus"));
         menu.AppendSeparator();
     } else {
         m_actions.appendOpenItems(menu, path);
@@ -490,6 +490,7 @@ void FileBrowser::onItemMenu(wxTreeEvent& event) {
         menu.AppendSeparator();
     }
     m_actions.appendPathItems(menu, false);
+    m_actions.appendPropertiesItem(menu);
 
     const int sel = GetPopupMenuSelectionFromUser(menu);
     if (sel == wxID_NONE || m_actions.run(sel, path)) {
@@ -653,7 +654,7 @@ void FileBrowser::unfocus() {
         m_dirCtrl->setFocusRoot(wxEmptyString); // restore the full tree (collapsed)
         m_dirCtrl->ExpandPath(focused);         // re-open the path down to the focused folder
         for (const auto& path : reopen) {
-            m_dirCtrl->ExpandPath(path);        // re-open the subfolders that were open
+            m_dirCtrl->ExpandPath(path); // re-open the subfolders that were open
         }
         if (!selected.IsEmpty()) {
             m_dirCtrl->SelectPath(selected); // restore selection if it still exists

@@ -93,6 +93,9 @@ void FileActions::appendPathItems(wxMenu& menu, const bool showInBrowser) const 
         menu.Append(ShowInBrowser, m_ctx.tr("tabContext.showInBrowser"));
     }
     menu.Append(Reveal, revealLabel());
+}
+
+void FileActions::appendPropertiesItem(wxMenu& menu) const {
     if (SystemShell::propertiesSupported()) {
         menu.Append(Properties, text("properties", "Properties"));
     }

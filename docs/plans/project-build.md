@@ -342,10 +342,10 @@ What is left is starting the compilers and drawing the new lines.
 
 | Entry | What runs | For |
 |---|---|---|
-| FBIde: only what has changed | The steps above | Most projects |
+| FBIde build system | The steps above, only for what has changed | Most projects |
 | fbc: the whole project in one command | One `fbc` with all modules and `.rc` files | Code that depends on `__FB_OUT_EXE__` and its siblings |
 | fbc: only the main file | One `fbc` with nothing but the main file | Projects that include all their files, or name them in a `#cmdline` |
-| GNU make: a makefile | `make` | Projects that have a makefile |
+| Makefile | `make` | Projects that have a makefile |
 
 The two in the middle always compile everything, and stop at the first file with errors. A project with one module
 that uses no other project is built with a single call too. It is quicker, and those macros have the values that
@@ -701,7 +701,7 @@ General
     Name:                   [ snake game             ]
     Main file:              [ Automatic (main.bas)  v]
     Output type:            [ Executable            v]
-    Build with:             [ FBIde: only what ...  v]
+    Build with:             [ FBIde build system    v]
     [x] Use the #Cmdline options in the main file
     #Cmdline in main.bas: -s gui -x snake.exe
   This computer ──────────────────────────────────────
@@ -719,7 +719,7 @@ Build
   |           | | | ...                                           | |
   |           | | +-----------------------------------------------+ |
   |           | | Other options: [                                ] |
-  |           | | Defines, one per line, such as ...:               |
+  |           | | Defines, one per line:                            |
   +-----------+ | [ APP_VERSION=12                                ] |
   [+][=][x]     | [                                               ] |
   [^][v]        +---------------------------------------------------+
@@ -734,8 +734,7 @@ Dependencies
   | ../user/user.fbp     | Level Editor: Leads to a loop   | Executable      |   red
   | ../net/net.fbp       | The project file could not be ..|                 |   red
   +----------------------+---------------------------------+-----------------+
-  [+][x]
-  They are built first, with the target of the same name, or their first ...
+  [+][x][ New Project... ]
 ```
 
 **General** has what applies to the project as a whole. *This computer* is stored in
@@ -755,6 +754,8 @@ The tabs show what a build of the selected target uses.
 
 - **Text:** a grey hint in an empty field says what is used without it, such as the folder of the program.
 - **Dropdown:** the first entry is what is used without a choice.
+- **Tooltip:** the tags, and what else can be in the field, such as the environment variables for commands. No
+  texts on the pages explain them.
 - **Compiler configuration:** one that was deleted in FBIde's settings, or that this computer
   doesn't have, is shown as *Not found, so the active one is used (...)*. It stays until another is chosen.
 
@@ -765,7 +766,7 @@ The tabs show what a build of the selected target uses.
 | Folders | Include folders; library folders |
 | Linker | Not with make. Libraries; options for linker, assembler and C compiler; window type |
 | Output | Name; folder; folder to run in; for libraries the public folders and defines |
-| Commands | Before the build; after the build; which tags and variables there are |
+| Commands | Before the build; after the build |
 
 **Flags as checkboxes.** One checklist with a title for each group (debugging, optimization,
 warnings, code), each line with a description and the flag in brackets. Lines that exclude
@@ -791,6 +792,22 @@ The path is stored relative to the project root with `/`, and absolute only on a
 **OK** checks all targets. For a refused flag, an output name that can't be a file
 name, or a target name that is empty, used twice or no folder name, it goes to the target and
 field, says why, and the dialog stays open.
+
+## New Project dialog
+
+Two pages in a small dialog of system controls, without texts that explain them: a list with the
+icon and name of each template, then name, location and build method, and what else the template asks
+for. Wrong input is reported when Create is pressed, and nothing is lost by it.
+
+- File > New Project creates a project and opens it. While one is open, *Use it in "..."* adds it to
+  that one's dependencies instead.
+- *Add New Project...* in the menu of a project in the tree, and *New Project...* on the page
+  Dependencies, create one for that project to use. The static library is selected, and the location is
+  next to the project.
+- The main file is opened then, except for one created in Project Settings.
+- Files that exist are never replaced. The dialog names them and stays open. When a file can't be written,
+  those that were written before it are removed again.
+- The kinds of projects are templates, folders with files to copy. See `../project-templates.md`.
 
 ## Storage
 
@@ -979,7 +996,6 @@ For later, each on its own:
 - Export of the build commands as a script, for people without FBIde.
 - Flags for a single file.
 - Errors marked in the tree and in the editor margin.
-- Project templates: console, GUI, library.
 - Minimum compiler version in the `.fbp`.
 
 Left out: a scripting language, targets that inherit from other targets, and a debugger.

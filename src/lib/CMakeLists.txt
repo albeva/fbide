@@ -124,6 +124,9 @@ target_sources(fbide_lib
     workspace/ProjectBase.cpp
     workspace/ProjectFile.cpp
     workspace/ProjectOptions.cpp
+    workspace/templates/NewProject.cpp
+    workspace/templates/NewProjectDialog.cpp
+    workspace/templates/ProjectTemplate.cpp
     workspace/BuildFlags.cpp
     workspace/BuildSettings.cpp
     workspace/ProjectSession.cpp
@@ -265,6 +268,9 @@ target_sources(fbide_lib
     workspace/ProjectBase.hpp
     workspace/ProjectFile.hpp
     workspace/ProjectOptions.hpp
+    workspace/templates/NewProject.hpp
+    workspace/templates/NewProjectDialog.hpp
+    workspace/templates/ProjectTemplate.hpp
     workspace/ProjectSession.hpp
     workspace/SourceOptions.hpp
     workspace/WorkspaceManager.hpp

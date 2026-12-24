@@ -709,6 +709,7 @@ TEST_F(ProjectSettingsTests, SourceDecides) {
         EXPECT_TRUE(pumpUntil([&] { return !shown().empty(); })); // fbc answers
         EXPECT_EQ(shown(), "#Cmdline in main.bas: -dll -x win.dll -s gui");
         EXPECT_EQ(find<wxChoice>("type")->GetSelection(), 2);
+        EXPECT_EQ(find<wxStaticText>("output.sourceOptions")->GetLabelText(), shown());
         EXPECT_FALSE(find<wxChoice>("type")->IsEnabled() || text("output.name")->IsEnabled() || text("output.folder")->IsEnabled());
         EXPECT_TRUE(text("output.runDir")->IsEnabled());
         EXPECT_FALSE(find<wxChoice>("linker.subsystem")->IsEnabled());

@@ -10,7 +10,7 @@
 using namespace fbide;
 
 namespace {
-/// Where tags are replaced. The flags for fbc are not here, as each of them is looked at by itself.
+/// Every text in the settings except the flags for fbc, as each of those is looked at by itself.
 constexpr std::array kTexts {
     &TargetSettings::name, &TargetSettings::output, &TargetSettings::linkerFlags, &TargetSettings::assemblerFlags,
     &TargetSettings::cFlags, &TargetSettings::before, &TargetSettings::after, &TargetSettings::runDir,
@@ -30,6 +30,15 @@ auto BuildSettings::getTarget(const BuildTarget::Id id) const -> const BuildTarg
 auto BuildSettings::findTargetId(const wxString& name) const -> BuildTarget::Id {
     const auto it = std::ranges::find_if(targets, [&name](const BuildTarget& target) { return target.name.IsSameAs(name, false); });
     return it != targets.end() ? it->id : BuildTarget::Id {};
+}
+
+void BuildSettings::addDependency(const wxString& path) {
+    BuildDependency added { .id = BuildDependency::Id::generate(), .path = path };
+    // The ids are keys in an INI file, where case doesn't count.
+    while (std::ranges::any_of(dependencies, [&](const BuildDependency& other) { return EqualIgnoringCase {}(other.id, added.id); })) {
+        added.id = BuildDependency::Id::generate();
+    }
+    dependencies.push_back(std::move(added));
 }
 
 void BuildSettings::sortDependencies() {
@@ -55,6 +64,19 @@ auto fbide::makeNewProjectSettings() -> BuildSettings {
     return settings;
 }
 
+void fbide::changeTexts(TargetSettings& settings, const std::function<void(wxString&)>& change) {
+    for (const auto text : kTexts) {
+        change(settings.*text);
+    }
+    for (const auto list : kLists) {
+        std::ranges::for_each(settings.*list, change);
+    }
+    // One by one, as what is put in may have a space.
+    auto flags = CompileCommand::tokenizeTemplate(settings.flags);
+    std::ranges::for_each(flags, change);
+    settings.flags = CompileCommand::joinTokens(flags);
+}
+
 auto fbide::resolveSettings(const BuildTarget& target, const wxString& system, const wxString& defaultName) -> TargetSettings {
     auto result = target.settings;
     auto name = defaultName; // also what `<$name>` means within the name
@@ -68,17 +90,7 @@ auto fbide::resolveSettings(const BuildTarget& target, const wxString& system, c
         result.name = defaultName;
     }
     name = result.name;
-
-    for (const auto text : kTexts) {
-        replaceTags(result.*text);
-    }
-    for (const auto list : kLists) {
-        std::ranges::for_each(result.*list, replaceTags);
-    }
-    // One by one, as the name may have a space.
-    auto flags = CompileCommand::tokenizeTemplate(result.flags);
-    std::ranges::for_each(flags, replaceTags);
-    result.flags = CompileCommand::joinTokens(flags);
+    changeTexts(result, replaceTags);
     return result;
 }
 

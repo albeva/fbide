@@ -18,6 +18,7 @@
 #include <wx/uiaction.h>
 #endif
 #include "IdeTest.hpp"
+#include "Wizard.hpp"
 #include "command/CommandEntry.hpp"
 #include "command/CommandManager.hpp"
 #include "compiler/BuildCommands.hpp"
@@ -1022,48 +1023,6 @@ TEST_F(ProjectTreeTests, FailedSwitchKeepsTheOpenProject) {
     EXPECT_EQ(workspace.getProject(), other);
     EXPECT_EQ(documents().getCount(), 0U);
     EXPECT_EQ(read("main.bas"), "changed");
-}
-
-TEST_F(ProjectTreeTests, NewProjectReplacesTheOpenOneOnceItIsWritten) {
-    auto& workspace = m_ctx->getWorkspaceManager();
-    workspace.openFile(m_root / "main.bas");
-    {
-        const ChooseFile unwritable(m_root / "missing" / "new.fbp");
-        EXPECT_EQ(workspace.newProject(), nullptr);
-    }
-    EXPECT_EQ(workspace.getProject(), m_project);
-    EXPECT_EQ(documents().getCount(), 1U);
-
-    const ChooseFile same(m_root / "demo.fbp"); // replaces the open project
-    const auto* created = workspace.newProject();
-    ASSERT_NE(created, nullptr);
-    EXPECT_EQ(workspace.getProject(), created);
-    EXPECT_TRUE(created->getRoot()->getFolder()->children.empty());
-    EXPECT_EQ(read("demo.fbp").find("main.bas"), std::string::npos);
-    EXPECT_TRUE(fs::exists(m_root / "main.bas"));
-    EXPECT_EQ(documents().getCount(), 0U);
-}
-
-TEST_F(ProjectTreeTests, NewProjectHasItsOwnSession) {
-    auto& workspace = m_ctx->getWorkspaceManager();
-    workspace.openFile(m_root / "main.bas");
-    {
-        const ChooseFile beside(m_root / "my game.fbp");
-        m_project = workspace.newProject();
-    }
-    ASSERT_NE(m_project, nullptr);
-    EXPECT_EQ(m_project->getSessionPath(), m_root / ".fbide" / "my game" / "session.ini");
-    EXPECT_NE(read("my game.fbp").find("session=.fbide/my game/session.ini\n"), std::string::npos);
-    ASSERT_TRUE(m_project->addExisting(m_root / "src" / "util.bas").has_value());
-    workspace.openFile(m_root / "src" / "util.bas");
-
-    // Each project gets its own tabs back.
-    const DialogAnswer yes(wxID_YES);
-    for (const auto& [project, file] : { std::pair { "demo.fbp", "main.bas" }, { "my game.fbp", "util.bas" } }) {
-        ASSERT_NE(workspace.loadProject(m_root / project), nullptr);
-        ASSERT_EQ(documents().getCount(), 1U) << project;
-        EXPECT_EQ(documents().getActive()->getFilePath().filename(), file);
-    }
 }
 
 TEST_F(ProjectTreeTests, UnfoldedCodeStaysUnfolded) {
@@ -3830,25 +3789,30 @@ TEST_F(ProjectUsedTests, ChosenOneLeavesDuringItsBuild) {
 #ifdef __WXMSW__
 TEST_F(ProjectUsedTests, MenuOfAProjectBuildsIt) {
     // Reads the menu, and closes it.
-    const auto menu = [&](const int index) {
+    const auto menuOf = [&](const wxTreeItemId target) {
         std::string result;
         const auto onOpen = [&](wxMenuEvent& event) {
             for (const auto* item : event.GetMenu()->GetMenuItems()) {
-                if (item->IsSeparator()) {
-                    break;
-                }
-                result += item->GetItemLabelText().ToStdString() + (item->IsEnabled() ? "|" : " (off)|");
+                result += item->IsSeparator() ? "-" : item->GetItemLabelText().ToStdString() + (item->IsEnabled() ? "|" : " (off)|");
             }
             ::PostMessageW(m_tree->GetHWND(), WM_CANCELMODE, 0, 0);
         };
         m_tree->Bind(wxEVT_MENU_OPEN, onOpen);
-        wxTreeEvent event(wxEVT_TREE_ITEM_MENU, m_tree, top(index));
+        wxTreeEvent event(wxEVT_TREE_ITEM_MENU, m_tree, target);
         m_tree->ProcessWindowEvent(event);
         m_tree->Unbind(wxEVT_MENU_OPEN, onOpen);
         return result;
     };
+    const auto menu = [&](const int index) { // the entries before the first line
+        const auto all = menuOf(top(index));
+        return all.substr(0, all.find('-'));
+    };
     EXPECT_EQ(menu(Demo), "Build|Build & Run|Run|Rebuild|Clean|");
     EXPECT_EQ(menu(Engine), "Build|Rebuild|Clean|"); // a library
+    for (const auto item : { top(Demo), m_tree->GetLastChild(top(Demo)) }) {
+        const auto all = menuOf(item);
+        EXPECT_TRUE(all.contains("Rename") && !all.contains("Properties")) << all;
+    }
     EXPECT_EQ(workspace().getProjectToBuild(), m_project);
 
     choose(top(Engine), +CommandId::Rebuild);
@@ -4459,6 +4423,35 @@ TEST_F(ProjectDependencyFbcTests, StaticLibraries) {
     put("demo/src/net/socket.bas", "' changed\n");
     EXPECT_EQ(build(), "Build done: 1 file compiled");
     EXPECT_EQ(build(), "Up to date");
+}
+
+/// The user adds two libraries with the wizard, and builds.
+TEST_F(ProjectDependencyFbcTests, NewLibrariesFromTheTree) {
+    const auto old = m_project->getBuildSettings().dependencies;
+    for (const int method : { 0, 3 }) { // FBIde, and make from PATH
+        auto settings = m_project->getBuildSettings();
+        settings.dependencies = old;
+        m_project->setBuildSettings(settings);
+        const auto folder = m_dir / "new \u00FC" / std::to_string(method);
+        const auto add = [&](const Wizard::Template source, const wxString& name) {
+            const Wizard wizard([&](Wizard& self) {
+                Wizard::fill(source, name, folder)(self);
+                self.choose("method", method);
+                self.press(wxID_OK);
+            });
+            choose(top(0), Action::AddNewProject);
+            EXPECT_EQ(wizard.shown, 1);
+        };
+        add(Wizard::StaticLibrary, "my greeting");
+        add(Wizard::DynamicLibrary, "numbers");
+        ASSERT_EQ(m_project->getBuildSettings().dependencies.size(), 3U);
+        put("demo/main.bas", "#include \"my_greeting.bi\"\n#include \"numbers.bi\"\nprint my_greetingGreet(\"Anna\"); numbersAdd(2, 3)\n");
+        for (const auto target : { Debug, Release }) {
+            chooseTarget(target);
+            EXPECT_TRUE(build().StartsWith("Build done")) << messages();
+            EXPECT_EQ(run(), "Hello, Anna! 5");
+        }
+    }
 }
 
 TEST_F(ProjectDependencyFbcTests, LibraryIsEditedInTheTree) {

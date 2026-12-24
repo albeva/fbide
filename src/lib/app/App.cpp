@@ -286,6 +286,8 @@ auto App::OnInit() -> bool {
     }
 
     initAppearance();
+    wxImage::AddHandler(make_unowned<wxPNGHandler>());
+    wxImage::AddHandler(make_unowned<wxICOHandler>()); // for the icons of project templates, which have PNG images in them
     showSplash();
 
     const auto& configManager = m_context->getConfigManager();
@@ -722,7 +724,6 @@ void App::showSplash() const {
         return;
     }
 
-    wxImage::AddHandler(make_unowned<wxPNGHandler>());
     const auto splashPath = toWxString(m_context->getConfigManager().absolute("splash.png"));
     wxBitmap bmp { splashPath, wxBITMAP_TYPE_PNG };
     if (not bmp.IsOk()) {

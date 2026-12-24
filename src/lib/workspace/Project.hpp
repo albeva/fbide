@@ -121,6 +121,7 @@ public:
         Remove,
         SetMainFile,      // on or off, see `setMainFile`
         ExcludeFromBuild, // on or off, see `setExcluded`
+        AddNewProject,    // root-only: create a project that this one uses
         Settings,         // root-only: open the project settings dialog
     };
 

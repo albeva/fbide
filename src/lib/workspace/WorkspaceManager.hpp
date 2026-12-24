@@ -14,6 +14,7 @@ class Context;
 class Document;
 class EphemeralProject;
 class IntellisenseService;
+class NewProjectDialog;
 
 /// A project that the open one uses, directly or through others.
 struct UsedProject final {
@@ -83,12 +84,17 @@ public:
     /// window; the open project stays open then.
     auto loadProject(const std::filesystem::path& projectFile) -> Project*;
 
-    /// Create a brand-new empty project: prompt for the `.fbp` save location,
-    /// write the empty project file, and open it in place of the project that is
-    /// already open, after asking about that. Returns the new project, or nullptr
-    /// when the user cancels at any step or the file can't be written; the open
-    /// project stays open then.
+    /// Let the user create a project from a template. When a project is open, they choose whether
+    /// the new one is opened in place of that or is used by it. Returns the project that was opened,
+    /// or nullptr; the open project stays open then.
     auto newProject() -> Project*;
+
+    /// Let the user create a project that `user` uses, and add it to the dependencies of that.
+    void addNewProject(Project& user);
+
+    /// Let the user create a project for `user`, without changing that. Returns the `.fbp`, or
+    /// `nullopt` when they cancel. `parent` is for the dialogs.
+    [[nodiscard]] auto createDependency(wxWindow* parent, const Project& user) -> std::optional<std::filesystem::path>;
 
     /// The currently open persistent project, or nullptr when none is open.
     [[nodiscard]] auto getProject() const -> Project* { return m_project.get(); }
@@ -250,6 +256,16 @@ private:
     /// Read the project file at `path` without opening the project. Tells the
     /// user why when that fails, and returns null.
     [[nodiscard]] auto readProject(const std::filesystem::path& path) const -> std::unique_ptr<Project>;
+
+    /// Create the project that the user has asked for in `dialog`, and return its `.fbp`. Tells the user when
+    /// that fails.
+    [[nodiscard]] auto createProject(const NewProjectDialog& dialog) const -> std::optional<std::filesystem::path>;
+
+    /// Have `user` use the new project whose `.fbp` is `file`, and open its main file.
+    void useNewProject(Project& user, const std::filesystem::path& file);
+
+    /// Open the main file of a new project, if it has one.
+    void openMainFile(const Project& project);
 
     /// Open `project`. Closes the one that is open without asking, so call
     /// `confirmCloseProject` for that first.

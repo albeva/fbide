@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Icons of the project templates in resources/ide/templates, 256 px high. The page is that of the .fbp
+     icon in fbide-doc-icons.svg. resources/scripts/make-doc-icons.py makes the .ico files from the groups
+     with an id. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1280" height="256" viewBox="0 0 1280 256">
+  <defs>
+    <path id="page" d="M 47,0 H 180 L 224,44 V 241 A 15,15 0 0 1 209,256 H 47 A 15,15 0 0 1 32,241 V 15 A 15,15 0 0 1 47,0 Z"/>
+    <path id="fold" d="M 224,44 L 180,0 V 29 A 15,15 0 0 0 195,44 Z"/>
+    <clipPath id="page-clip"><use xlink:href="#page"/></clipPath>
+    <filter id="blur" x="-0.3" y="-0.3" width="1.6" height="1.6"><feGaussianBlur stdDeviation="3.9"/></filter>
+    <g id="blue-page">
+      <use xlink:href="#page" fill="#316ec3"/>
+      <g clip-path="url(#page-clip)"><use xlink:href="#fold" fill="#00265a" filter="url(#blur)"/></g>
+      <use xlink:href="#fold" fill="#74a1db"/>
+    </g>
+    <g id="window">
+      <rect x="60" y="88" width="136" height="112" rx="10" fill="#ffffff"/>
+      <rect x="60" y="106" width="136" height="7" fill="#316ec3"/>
+    </g>
+  </defs>
+
+  <g id="console-app">
+    <use xlink:href="#blue-page"/>
+    <use xlink:href="#window"/>
+    <path d="M 78,130 L 98,149 L 78,168" fill="none" stroke="#316ec3" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 112,170 H 146" fill="none" stroke="#316ec3" stroke-width="13" stroke-linecap="round"/>
+  </g>
+
+  <g id="gui-app" transform="translate(256)">
+    <use xlink:href="#blue-page"/>
+    <use xlink:href="#window"/>
+    <circle cx="164" cy="136" r="11" fill="#316ec3"/>
+    <path d="M 70,190 L 104,136 L 130,176 L 146,156 L 186,190 Z" fill="#316ec3" stroke="#316ec3" stroke-width="4" stroke-linejoin="round"/>
+  </g>
+
+  <g id="static-library" transform="translate(512)">
+    <use xlink:href="#blue-page"/>
+    <g fill="#ffffff">
+      <rect x="58" y="96" width="25" height="92" rx="4"/>
+      <rect x="88" y="80" width="25" height="108" rx="4"/>
+      <rect x="118" y="96" width="25" height="92" rx="4"/>
+      <rect x="173" y="95" width="25" height="96" rx="4" transform="rotate(-15 198 191)"/>
+      <rect x="52" y="195" width="152" height="12" rx="4"/>
+    </g>
+    <g fill="#316ec3">
+      <rect x="58" y="110" width="25" height="7"/>
+      <rect x="88" y="96" width="25" height="7"/>
+      <rect x="88" y="164" width="25" height="7"/>
+      <rect x="118" y="110" width="25" height="7"/>
+      <rect x="173" y="109" width="25" height="7" transform="rotate(-15 198 191)"/>
+    </g>
+  </g>
+
+  <g id="dynamic-library" transform="translate(768)">
+    <use xlink:href="#blue-page"/>
+    <path d="M 128,120 V 180 M 75,180 V 152 H 181 V 180" fill="none" stroke="#ffffff" stroke-width="9" stroke-linejoin="round"/>
+    <g fill="#ffffff">
+      <rect x="98" y="82" width="60" height="48" rx="8"/>
+      <rect x="56" y="170" width="38" height="34" rx="6"/>
+      <rect x="109" y="170" width="38" height="34" rx="6"/>
+      <rect x="162" y="170" width="38" height="34" rx="6"/>
+    </g>
+  </g>
+
+  <g id="empty-project" transform="translate(1024)">
+    <use xlink:href="#page" fill="#e6e6e6"/>
+    <g clip-path="url(#page-clip)"><use xlink:href="#fold" fill="#4d4d4d" filter="url(#blur)"/></g>
+    <use xlink:href="#fold" fill="#b8b8b8"/>
+    <path d="M 128,102 V 190 M 84,146 H 172" fill="none" stroke="#316ec3" stroke-width="20" stroke-linecap="round"/>
+  </g>
+</svg>

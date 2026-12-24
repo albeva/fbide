@@ -6,6 +6,7 @@
 //
 #pragma once
 #include "pch.hpp"
+#include "BuildSettings.hpp"
 #include "document/TextEncoding.hpp"
 
 namespace fbide {
@@ -66,6 +67,17 @@ public:
     /// Write `text`, made by `format`, to `path`, replacing the file. False on
     /// an I/O error, which leaves the file as it was.
     [[nodiscard]] static auto write(const std::filesystem::path& path, const wxString& text) -> bool;
+
+    // For project templates, which name the settings as a project file does.
+
+    /// Take the output type, the method and the use of `#cmdline` from `[build]`. What isn't there, or isn't
+    /// valid, stays as it is.
+    static void readBuildSettings(const wxFileConfig& cfg, BuildSettings& settings);
+    /// The settings of a target in `section`, such as `/targets/q7Lm2Xc`.
+    [[nodiscard]] static auto readTargetSettings(const wxFileConfig& cfg, const wxString& section) -> TargetSettings;
+    /// The method that `method=` calls `name`, and the reverse.
+    [[nodiscard]] static auto parseMethod(const wxString& name) -> std::optional<BuildSettings::Method>;
+    [[nodiscard]] static auto getMethodName(BuildSettings::Method method) -> wxString;
 };
 
 /// The text to show for `error`, in the language of `locale`.

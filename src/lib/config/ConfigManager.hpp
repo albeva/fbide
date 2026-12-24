@@ -18,8 +18,16 @@ namespace fbide {
 /// `[filePatterns]` config section (globs) and the locale `[filetypes]`
 /// section (display names). Order is the menu order used by the file browser.
 inline constexpr std::array<std::string_view, 10> kEditorFileTypeKeys {
-    "freebasic", "html", "properties", "markdown", "batch",
-    "bash", "makefile", "json", "css", "text",
+    "freebasic",
+    "html",
+    "properties",
+    "markdown",
+    "batch",
+    "bash",
+    "makefile",
+    "json",
+    "css",
+    "text",
 };
 
 /**
@@ -99,6 +107,10 @@ public:
     /// `<ideDir>/themes/`. Always safe to call before a theme write —
     /// `wxFileName::Mkdir(..., wxPATH_MKDIR_FULL)` is idempotent.
     [[nodiscard]] auto themesWriteDir() const -> wxString;
+
+    /// The folders with the templates for new projects: each folder in `<ideDir>/templates`. Under
+    /// READONLY also those in `<UserDataDir>/templates`, which replace the ones with the same name.
+    [[nodiscard]] auto getTemplateFolders() const -> std::vector<std::filesystem::path>;
 
     /// Path to the recent-file-history INI, created parent dir if missing.
     /// Under READONLY this lives under `<UserDataDir>/`; otherwise next to

@@ -419,6 +419,8 @@ auto ProjectTreeView::labelFor(const Action action) const -> wxString {
         return m_ctx.tr("project.menu.setMainFile");
     case Action::ExcludeFromBuild:
         return m_ctx.tr("project.menu.excludeFromBuild");
+    case Action::AddNewProject:
+        return m_ctx.tr("project.menu.addNewProject");
     case Action::Settings:
         return m_ctx.tr("project.menu.settings");
     }
@@ -478,7 +480,7 @@ void ProjectTreeView::onItemMenu(wxTreeEvent& event) {
         menu.AppendSeparator();
     }
     if (node->isFolder()) {
-        append({ Action::AddFolder, Action::AddSourceFile, Action::AddHeaderFile, Action::AddExisting });
+        append({ Action::AddFolder, Action::AddSourceFile, Action::AddHeaderFile, Action::AddExisting, Action::AddNewProject });
         menu.AppendSeparator();
         m_actions.appendTerminalItem(menu);
     } else {
@@ -488,7 +490,7 @@ void ProjectTreeView::onItemMenu(wxTreeEvent& event) {
     menu.AppendSeparator();
     append({ Action::Rename, Action::Remove });
     menu.AppendSeparator();
-    m_actions.appendPathItems(menu, true);
+    m_actions.appendPathItems(menu, true); // without Properties, which looks like Settings
     if (node->parent == nullptr) {
         menu.AppendSeparator();
         if (&project != m_ctx.getWorkspaceManager().getProject()) {
@@ -605,6 +607,9 @@ void ProjectTreeView::runAction(const Action action, Node* node) {
         break;
     case Action::ExcludeFromBuild:
         project.setExcluded(node, !node->excluded);
+        break;
+    case Action::AddNewProject:
+        m_ctx.getWorkspaceManager().addNewProject(project);
         break;
     case Action::Settings:
         openSettings(project);

@@ -36,6 +36,7 @@ add_executable(tests
     unit/FbcAutoDetectTests.cpp
     unit/FBSciLexerTests.cpp
     unit/LineHistoryTests.cpp
+    unit/NewProjectTests.cpp
     unit/ProjectDependenciesTests.cpp
     unit/ProjectTests.cpp
     unit/MarkdownDocumentTests.cpp
@@ -100,6 +101,7 @@ add_executable(ui-tests
     ui/EditorPerfTests.cpp
     ui/ProjectSettingsTests.cpp
     ui/ProjectTreeTests.cpp
+    ui/ProjectWizardTests.cpp
     ui/StoredEncodingTests.cpp
 )
 

@@ -2,6 +2,7 @@
 
 - Added projects (`.fbp`): a tree in the sidebar to add, move, rename and delete files and folders. Each project remembers its open tabs.
 - Added building a project: only what changed is compiled, several files at once, in the background. A progress bar in the status bar shows how far it is.
+- Added a dialog for new projects: console or GUI app, static or dynamic library, built by FBIde, `fbc` or GNU make. It also creates projects for another one to use. Folders in `templates` add more kinds of projects.
 - Added project settings: main file, program or library, targets such as Debug and Release, compiler flags, defines, include folders and libraries.
 - Added other ways to build a project: one call of `fbc` with all files or with the main file only, where FBIde follows the `#cmdline` options in the source, or GNU make with a makefile.
 - Added projects that use other projects. They are built first, and the toolbar lets you choose which one to build.

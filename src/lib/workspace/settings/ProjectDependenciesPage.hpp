@@ -29,7 +29,11 @@ private:
     /// Append a row for `dependency`, which is loaded for that.
     void showRow(const BuildDependency& dependency);
     /// Let the user choose a project file, and add that.
-    void addDependency();
+    void chooseDependency();
+    /// Let the user create a project, and add that.
+    void createDependency();
+    /// Add the project whose `.fbp` is at `path`, and select it.
+    void addDependency(const wxString& path);
     void removeDependency();
     void updateRemoveButton();
 

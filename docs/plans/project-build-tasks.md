@@ -511,3 +511,16 @@ All in `src/lib/compiler/`.
 - A `.fbp` of a used project that another program changes is noticed with the next change here, like that of the
   open one. Until then the tree has the old one, and a build the new one.
 - When a file is taken out of a used project, its `[files/<id>]` stays in the session. It does no harm.
+
+### From the New Project dialog
+
+| What | Where |
+|---|---|
+| Reads a template; all of them | `ProjectTemplate::load`, `loadAll`; `ConfigManager::getTemplateFolders` |
+| Placeholders, copying, the `.fbp` | `NewProject::create`, without any UI |
+| The dialog, which creates nothing | `NewProjectDialog` |
+| Creating and opening, or adding to a project | `WorkspaceManager::newProject`, `addNewProject`, `createDependency` |
+| Tests | `NewProjectTests` (unit), `ProjectWizardTests` and `ProjectDependencyFbcTests.NewLibrariesFromTheTree` (`tests/ui`) |
+
+- `[build]` and `[targets/...]` of a template are read by the code for `.fbp` files, so a new key works in both.
+- `wxDialog::IsModal` stays true after `EndModal` until the loop has ended. In tests ask `IsShown`.

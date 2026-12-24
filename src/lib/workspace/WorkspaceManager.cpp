@@ -20,6 +20,8 @@
 #include "document/FileSession.hpp"
 #include "sidebar/SideBarManager.hpp"
 #include "ui/UIManager.hpp"
+#include "workspace/settings/SettingsText.hpp"
+#include "workspace/templates/NewProjectDialog.hpp"
 
 using namespace fbide;
 
@@ -236,57 +238,88 @@ auto WorkspaceManager::installProject(std::unique_ptr<Project> project) -> Proje
 }
 
 auto WorkspaceManager::newProject() -> Project* {
-    // Replacing an already-open project needs explicit confirmation.
-    if (m_project != nullptr) {
-        wxMessageDialog confirm(
-            m_ctx.getUIManager().getMainFrame(),
-            m_ctx.tr("project.new.message"),
-            m_ctx.tr("project.new.title"),
-            wxYES_NO | wxICON_QUESTION
-        );
-        if (confirm.ShowModal() != wxID_YES) {
+    using Purpose = NewProjectDialog::Purpose;
+    NewProjectDialog dialog(m_ctx.getUIManager().getMainFrame(), m_ctx, m_project.get(), Purpose::Open);
+    dialog.create();
+    // Again when something goes wrong, so that the user need not enter everything again.
+    while (dialog.ShowModal() == wxID_OK) {
+        // Everything that the user can cancel comes before the files are written.
+        const bool isOpened = dialog.getPurpose() == Purpose::Open;
+        if (isOpened && m_project != nullptr && !confirmCloseProject()) {
+            continue;
+        }
+        const auto file = createProject(dialog);
+        if (!file) {
+            continue;
+        }
+        if (!isOpened) {
+            useNewProject(*m_project, *file);
             return nullptr;
         }
+        auto created = readProject(*file);
+        if (created == nullptr) {
+            return nullptr;
+        }
+        auto* project = installProject(std::move(created));
+        openMainFile(*project);
+        return project;
     }
+    return nullptr;
+}
 
-    // Ask where to write the new project file.
-    wxFileDialog dlg(
-        m_ctx.getUIManager().getMainFrame(),
-        m_ctx.tr("project.new.dialogTitle"),
-        "",
-        "untitled.fbp",
-        m_ctx.getConfigManager().filePatterns({ "fbproject" }),
-        wxFD_SAVE | wxFD_OVERWRITE_PROMPT
+void WorkspaceManager::addNewProject(Project& user) {
+    if (const auto file = createDependency(m_ctx.getUIManager().getMainFrame(), user)) {
+        useNewProject(user, *file);
+    }
+}
+
+auto WorkspaceManager::createDependency(wxWindow* parent, const Project& user) -> std::optional<std::filesystem::path> {
+    NewProjectDialog dialog(parent, m_ctx, &user, NewProjectDialog::Purpose::Dependency);
+    dialog.create();
+    while (dialog.ShowModal() == wxID_OK) {
+        if (auto file = createProject(dialog)) {
+            return file;
+        }
+    }
+    return std::nullopt;
+}
+
+auto WorkspaceManager::createProject(const NewProjectDialog& dialog) const -> std::optional<std::filesystem::path> {
+    const wxBusyCursor busy;
+    auto file = dialog.getProject().create(m_ctx.getCompilerManager().catalog(), m_ctx.getConfigManager());
+    if (file) {
+        return std::move(*file);
+    }
+    // Files that are there already were checked by the dialog, so this is about one that has come since.
+    wxMessageBox(
+        wxString::Format(m_ctx.tr("project.new.failed"), toWxString(file.error().files.front())),
+        m_ctx.tr("project.error.title"),
+        wxICON_ERROR | wxOK,
+        dialog.GetParent()
     );
-    if (dlg.ShowModal() != wxID_OK) {
-        return nullptr;
-    }
-    const auto projectFile = canonicalizePath(toFsPath(dlg.GetPath()));
+    return std::nullopt;
+}
 
-    // Everything the user can cancel comes before the file is written, which may
-    // replace that of the current project.
-    if (m_project != nullptr && !confirmCloseProject()) {
-        return nullptr;
-    }
+void WorkspaceManager::useNewProject(Project& user, const std::filesystem::path& file) {
+    auto settings = user.getBuildSettings();
+    settings.addDependency(relativeFile(user.getRoot()->path, file));
+    user.setBuildSettings(std::move(settings));
 
-    // Write an empty project file, then open it like any other.
-    const auto name = toWxString(projectFile.stem());
-    Project draft(m_ctx.getCompilerManager().catalog(), m_ctx.getConfigManager(), name, projectFile.parent_path());
-    // Its own folder for the session and options, as other projects may be in the
-    // same folder. A name that can't be used for that leaves the default.
-    std::ignore = draft.setSessionFile(".fbide/" + name + "/session.ini");
-    draft.setBuildSettings(makeNewProjectSettings());
-    if (const auto saved = draft.saveTo(projectFile); !saved) {
-        wxMessageBox(
-            m_ctx.tr("project.error.saveFailed"),
-            m_ctx.tr("project.error.title"),
-            wxICON_ERROR | wxOK,
-            m_ctx.getUIManager().getMainFrame()
-        );
-        return nullptr;
+    const auto projects = getProjects();
+    const auto found = std::ranges::find_if(projects, [&](const Project* project) { return samePath(project->getProjectFile(), canonicalizePath(file)); });
+    if (found != projects.end()) {
+        openMainFile(**found);
     }
-    auto created = readProject(projectFile);
-    return created != nullptr ? installProject(std::move(created)) : nullptr;
+}
+
+void WorkspaceManager::openMainFile(const Project& project) {
+    const auto* file = project.getChosenMainFile();
+    if (file == nullptr) {
+        file = project.findMainFile(project.getBuildSettings());
+    }
+    if (file != nullptr) {
+        openFile(file->path);
+    }
 }
 
 auto WorkspaceManager::getProjects() const -> std::vector<Project*> {

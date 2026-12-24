@@ -10,12 +10,12 @@
 #include "config/ConfigManager.hpp"
 #include "document/DocumentPath.hpp"
 #include "workspace/ProjectDependencies.hpp"
+#include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
 
 namespace {
 /// Widths of the columns: path, name or reason, and type of the output.
 constexpr std::array kColumnWidths { 210, 210, 150 };
-constexpr int kNoteWidth = 540;
 constexpr unsigned long kProblemOnLight = 0x2828C8; // 0xBBGGRR, as for missing files in the tree
 constexpr unsigned long kProblemOnDark = 0x7878FF;
 } // namespace
@@ -47,12 +47,14 @@ void ProjectDependenciesPage::create() {
         hbox({ .margin = false }, [&] {
             const auto addButton = iconButton(wxART_NEW, tr("add"));
             addButton->SetName("dependencies.add");
-            addButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { addDependency(); });
+            addButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { chooseDependency(); });
             m_removeButton = iconButton(wxART_DELETE, tr("remove"));
             m_removeButton->SetName("dependencies.remove");
             m_removeButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { removeDependency(); });
+            const auto createButton = button(tr("create"));
+            createButton->SetName("dependencies.create");
+            createButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { createDependency(); });
         });
-        text(tr("note"))->Wrap(FromDIP(kNoteWidth));
     });
     for (const auto& dependency : m_settings.dependencies) {
         showRow(dependency);
@@ -92,7 +94,7 @@ void ProjectDependenciesPage::showRow(const BuildDependency& dependency) {
     }
 }
 
-void ProjectDependenciesPage::addDependency() {
+void ProjectDependenciesPage::chooseDependency() {
     const auto& root = m_project.getRoot()->path;
     auto& config = getContext().getConfigManager();
     wxFileDialog dlg(this, tr("choose"), toWxString(root), "", config.filePatterns({ "fbproject" }), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
@@ -119,23 +121,28 @@ void ProjectDependenciesPage::addDependency() {
         return;
     }
 
-    BuildDependency added { .id = BuildDependency::Id::generate(), .path = path };
-    // The ids are keys in an INI file, where case doesn't count.
-    while (std::ranges::any_of(dependencies, [&](const BuildDependency& other) { return EqualIgnoringCase {}(other.id, added.id); })) {
-        added.id = BuildDependency::Id::generate();
-    }
     // One that only has a problem further down can be added, and the list says so.
-    const auto loaded = ProjectDependencies::load(m_project, { added });
+    const auto loaded = ProjectDependencies::load(m_project, { BuildDependency { .id = BuildDependency::Id::generate(), .path = path } });
     const auto problem = std::ranges::find_if(loaded.problems, [&](const DependencyProblem& other) { return !other.error || loaded.used.empty(); });
     if (problem != loaded.problems.end()) {
         refuse(describeProblem(*problem, config.locale()));
         return;
     }
-    dependencies.push_back(std::move(added));
-    showRow(dependencies.back());
+    addDependency(path);
+}
+
+void ProjectDependenciesPage::addDependency(const wxString& path) {
+    m_settings.addDependency(path);
+    showRow(m_settings.dependencies.back());
     const auto row = m_list->GetItemCount() - 1;
     m_list->Select(row);
     m_list->Focus(row);
+}
+
+void ProjectDependenciesPage::createDependency() {
+    if (const auto file = getContext().getWorkspaceManager().createDependency(wxGetTopLevelParent(this), m_project)) {
+        addDependency(relativeFile(m_project.getRoot()->path, *file));
+    }
 }
 
 void ProjectDependenciesPage::removeDependency() {

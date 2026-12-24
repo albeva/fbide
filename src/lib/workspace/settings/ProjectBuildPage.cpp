@@ -20,9 +20,16 @@ constexpr int kTargetListWidth = 120;
 constexpr int kNameWidth = 120;
 constexpr int kConfigurationWidth = 160; ///< At least. The names of configurations can be long.
 constexpr int kFlagListWidth = 380;
-constexpr int kNoteWidth = 440; ///< Of a text that would make the dialog wider.
 constexpr int kFlagListHeight = 190;
 constexpr int kListHeight = 50; ///< Of a field for a list, three lines.
+
+/// What is replaced in every field, see `resolveSettings`.
+constexpr auto kTags = "<$target>  <$system>  <$name>";
+
+/// The tooltip of a field. `tip` is what else can be in it.
+auto makeTip(const wxString& tip) -> wxString {
+    return tip.empty() ? wxString(kTags) : tip + "\n" + kTags;
+}
 
 auto trimmed(const wxString& text) -> wxString {
     return text.Strip(wxString::both);
@@ -120,11 +127,10 @@ void ProjectBuildPage::createMakefileTab() {
     addTab(Tab::Makefile, "make", [&] {
         const auto file = textRow("make.makefile", { .value = &TargetSettings::makefile, .isFile = true, .unset = tr("make.foundByMake") });
         const auto build = textRow("make.build", { .value = &TargetSettings::makeBuild, .unset = tr("make.firstRule") });
-        const auto run = textRow("make.run", { .value = &TargetSettings::makeRun, .unset = tr("make.noRunRule") });
+        const auto run = textRow("make.run", { .value = &TargetSettings::makeRun, .unset = tr("make.noRunRule"), .tip = "make run ARGS=..." });
         const auto clean = textRow("make.clean", { .value = &TargetSettings::makeClean, .unset = kDefaultCleanRule });
         alignLabels({ file, build, run, clean });
-        listField("make.arguments", { .value = &TargetSettings::makeArguments });
-        text(tr("make.note"))->Wrap(FromDIP(kNoteWidth));
+        listField("make.arguments", { .value = &TargetSettings::makeArguments, .tip = "DEBUG=1\n-j4\nFBC=<$fbc>" });
     });
 }
 
@@ -152,7 +158,7 @@ void ProjectBuildPage::createCompilerTab() {
             return m_otherFlags;
         });
         alignLabels({ others });
-        listField("compiler.defines", { .value = &TargetSettings::defines }, 0); // a larger dialog shows more flags
+        listField("compiler.defines", { .value = &TargetSettings::defines, .tip = "LOG_LEVEL=2\nTITLE=\"My app\"" }, 0); // a larger dialog shows more flags
         m_compilerOnly.insert(m_compilerOnly.end(), { m_otherFlags, m_lists.back().control });
     });
 }
@@ -200,13 +206,12 @@ void ProjectBuildPage::createFoldersTab() {
     addTab(Tab::Folders, "folders", [&] {
         listField("folders.includes", { .value = &TargetSettings::includes, .isFolders = true });
         listField("folders.libraryPaths", { .value = &TargetSettings::libraryPaths, .isFolders = true });
-        text(tr("folders.note"))->Wrap(FromDIP(kNoteWidth));
     });
 }
 
 void ProjectBuildPage::createLinkerTab() {
     addTab(Tab::Linker, "linker", [&] {
-        listField("linker.libraries", { .value = &TargetSettings::libraries });
+        listField("linker.libraries", { .value = &TargetSettings::libraries, .tip = "#inclib \"...\"" });
         const auto linker = textRow("linker.linkerFlags", { .value = &TargetSettings::linkerFlags });
         const auto assembler = textRow("linker.assemblerFlags", { .value = &TargetSettings::assemblerFlags });
         const auto compiler = textRow("linker.cFlags", { .value = &TargetSettings::cFlags });
@@ -235,9 +240,9 @@ void ProjectBuildPage::createOutputTab() {
         m_outputPath = { m_outputName, m_texts.back().control, m_texts.back().control->GetNextSibling() };
         const auto runDir = textRow("output.runDir", { .value = &TargetSettings::runDir, .isFolder = true, .unset = tr("output.programFolder") });
         alignLabels({ name, folder, runDir });
-        m_outputNote = text(tr("output.note"));
-        m_outputNote->SetName("output.note");
-        m_outputNote->Wrap(FromDIP(kNoteWidth));
+        m_sourceOptions = text("", {}, wxID_ANY, wxST_ELLIPSIZE_END | wxST_NO_AUTORESIZE);
+        m_sourceOptions->SetMinSize(wxSize(1, -1)); // as on the page General
+        m_sourceOptions->SetName("output.sourceOptions");
         m_libraryOnly = {
             listField("output.publicIncludes", { .value = &TargetSettings::publicIncludes, .isFolders = true }),
             listField("output.publicDefines", { .value = &TargetSettings::publicDefines }),
@@ -247,12 +252,10 @@ void ProjectBuildPage::createOutputTab() {
 
 void ProjectBuildPage::createCommandsTab() {
     addTab(Tab::Commands, "commands", [&] {
-        const auto before = textRow("commands.before", { .value = &TargetSettings::before });
-        const auto after = textRow("commands.after", { .value = &TargetSettings::after });
+        const wxString variables = "FBIDE_PROJECT_DIR\nFBIDE_OUTPUT\nFBIDE_TARGET\nFBIDE_SYSTEM\nFBIDE_FBC";
+        const auto before = textRow("commands.before", { .value = &TargetSettings::before, .tip = variables });
+        const auto after = textRow("commands.after", { .value = &TargetSettings::after, .tip = variables });
         alignLabels({ before, after });
-        for (const auto* key : { "commands.note", "commands.variables" }) {
-            text(tr(key))->Wrap(FromDIP(kNoteWidth));
-        }
     });
 }
 
@@ -280,6 +283,7 @@ auto ProjectBuildPage::textRow(const wxString& key, TextField field) -> Unowned<
             });
         }
         control->SetHint(field.unset);
+        control->SetToolTip(makeTip(field.tip));
         field.control = control;
         return control;
     });
@@ -296,6 +300,7 @@ auto ProjectBuildPage::listField(const wxString& key, ListField field, const int
             const auto control = textField({ .proportion = 1 }, wxID_ANY, wxTE_MULTILINE);
             control->SetName(key);
             control->SetMinSize(FromDIP(wxSize(-1, kListHeight)));
+            control->SetToolTip(makeTip(field.tip));
 #ifdef __WXOSX__
             control->OSXDisableAllSmartSubstitutions(); // the compiler needs straight quotes
 #endif
@@ -359,11 +364,10 @@ void ProjectBuildPage::updateVisibility() {
     for (auto* field : m_outputPath) {
         field->Enable(!isFixed);
     }
-    if (const auto note = isFixed ? describeSourceOptions(getContext(), m_project) : tr("output.note"); note != m_shownNote) {
-        m_shownNote = note;
-        m_outputNote->SetLabelText(note);
-        m_outputNote->Wrap(FromDIP(kNoteWidth));
-    }
+    const auto shown = isFixed ? describeSourceOptions(getContext(), m_project) : wxString {};
+    m_sourceOptions->SetLabelText(shown);
+    m_sourceOptions->SetToolTip(shown);
+    m_sourceOptions->Show(isFixed);
     showSubsystems();
     for (auto* sizer : m_libraryOnly) {
         sizer->ShowItems(m_settings.type != BuildSettings::OutputType::Executable);

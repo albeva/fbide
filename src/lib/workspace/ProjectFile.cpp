@@ -191,33 +191,12 @@ private:
     /// Values that are not valid are left at their default, like the options of a
     /// file.
     void readBuildSettings() {
-        auto& settings = m_project.m_buildSettings;
         if (const auto id = Node::Id::parse(m_cfg.Read(kBuild + wxString("main"), wxEmptyString))) {
             if (const auto* file = m_project.findNode(*id); file != nullptr && file->isFile()) {
                 m_project.m_mainFile = file;
             }
         }
-        const auto type = m_cfg.Read(kBuild + wxString("type"), wxEmptyString);
-        settings.type = parseName<BuildSettings::OutputType>(kOutputTypes, type).value_or(settings.type);
-        const auto method = m_cfg.Read(kBuild + wxString("method"), wxEmptyString);
-        // From before there were other methods.
-        const bool isOneCall = m_cfg.Read(kBuild + wxString("oneCall"), wxEmptyString) == "yes";
-        settings.method = parseName<BuildSettings::Method>(kMethods, method).value_or(isOneCall ? BuildSettings::Method::OneCall : settings.method);
-        settings.useCmdline = m_cfg.Read(kBuild + wxString("cmdline"), wxEmptyString) != "no";
-    }
-
-    auto readSettings(const wxString& section) const -> TargetSettings {
-        TargetSettings settings;
-        const auto read = [&](const char* key) { return m_cfg.Read(section + key, wxEmptyString); };
-        const auto visitor = Visitor {
-            [&](const char* key, wxString& value) { value = read(key); },
-            [&](const char* key, std::vector<wxString>& value) { value = CompileCommand::tokenizeTemplate(read(key)); },
-            [&](const char* key, std::optional<TargetSettings::Subsystem>& value) {
-                value = parseName<TargetSettings::Subsystem>(kSubsystems, read(key));
-            },
-        };
-        visitSettings(settings, visitor);
-        return settings;
+        ProjectFile::readBuildSettings(m_cfg, m_project.m_buildSettings);
     }
 
     /// Unlike a setting, a target or dependency that can't be read has no default.
@@ -243,7 +222,7 @@ private:
             }
             // The same target may have been added on two merged branches.
             if (std::ranges::none_of(targets, [&](const BuildTarget& other) { return other.name.IsSameAs(name, false); })) {
-                targets.push_back({ .id = *id, .name = name, .settings = readSettings(kTargets + ("/" + key) + "/") });
+                targets.push_back({ .id = *id, .name = name, .settings = ProjectFile::readTargetSettings(m_cfg, kTargets + ("/" + key)) });
             }
         }
         if (!targets.empty()) {
@@ -337,6 +316,37 @@ auto checkLines(const wxString& text) -> std::expected<void, Error> {
     return {};
 }
 } // namespace
+
+void ProjectFile::readBuildSettings(const wxFileConfig& cfg, BuildSettings& settings) {
+    const auto read = [&](const char* key) { return cfg.Read(kBuild + wxString(key), wxEmptyString); };
+    settings.type = parseName<BuildSettings::OutputType>(kOutputTypes, read("type")).value_or(settings.type);
+    // From before there were other methods.
+    const auto method = read("oneCall") == "yes" ? BuildSettings::Method::OneCall : settings.method;
+    settings.method = parseMethod(read("method")).value_or(method);
+    settings.useCmdline = read("cmdline") != "no";
+}
+
+auto ProjectFile::readTargetSettings(const wxFileConfig& cfg, const wxString& section) -> TargetSettings {
+    TargetSettings settings;
+    const auto read = [&](const char* key) { return cfg.Read(section + "/" + key, wxEmptyString); };
+    const auto visitor = Visitor {
+        [&](const char* key, wxString& value) { value = read(key); },
+        [&](const char* key, std::vector<wxString>& value) { value = CompileCommand::tokenizeTemplate(read(key)); },
+        [&](const char* key, std::optional<TargetSettings::Subsystem>& value) {
+            value = parseName<TargetSettings::Subsystem>(kSubsystems, read(key));
+        },
+    };
+    visitSettings(settings, visitor);
+    return settings;
+}
+
+auto ProjectFile::parseMethod(const wxString& name) -> std::optional<BuildSettings::Method> {
+    return parseName<BuildSettings::Method>(kMethods, name);
+}
+
+auto ProjectFile::getMethodName(const BuildSettings::Method method) -> wxString {
+    return kMethods.at(std::to_underlying(method));
+}
 
 auto ProjectFile::readText(const std::filesystem::path& path) -> std::optional<wxString> {
     wxString text;

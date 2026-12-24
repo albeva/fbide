@@ -50,9 +50,11 @@ public:
     void appendOpenItems(wxMenu& menu, const wxString& path) const;
     /// Open a terminal in a folder.
     void appendTerminalItem(wxMenu& menu) const;
-    /// Copy Path, Show in Explorer and Properties. `showInBrowser` adds an entry
-    /// that locates the path in the file browser.
+    /// Copy Path and Show in Explorer. `showInBrowser` adds an entry that locates
+    /// the path in the file browser.
     void appendPathItems(wxMenu& menu, bool showInBrowser) const;
+    /// Properties, the dialog of the system for the path. Only where there is one.
+    void appendPropertiesItem(wxMenu& menu) const;
     /// Run the entry `id` on `path`. False when it isn't one of ours.
     auto run(int id, const wxString& path) const -> bool;
 

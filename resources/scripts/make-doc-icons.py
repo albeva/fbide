@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Generate FBIde application, document, and installer icons from the Inkscape
-SVGs in resources/svg.
+"""Generate FBIde application, document, project template, and installer icons
+from the SVGs in resources/svg.
 
 For each square icon this renders the matching SVG group at every target size,
 centers it on a transparent square canvas, losslessly optimizes the PNGs with
@@ -19,6 +19,7 @@ after it; standalone images sit in the root:
   - appicon.xpm                 Linux/wx window icon (#include'd C-array image)
   - ../ide/logo.svg             about-dialog logo (square, NanoSVG-friendly);
                                 lands in resources/ide, not resources/images
+  - ../ide/templates/<id>/template.ico   icons of the project templates; no png set
 
 Sizes: square icons carry 16/24/32/48/64/256 .ico frames; 128/512/1024 are
 emitted as PNGs only (a Windows .ico tops out at 256) to cover the macOS .icns
@@ -33,7 +34,7 @@ The SVGs live in resources/svg. Override with --art or the FBIDE_ART_DIR env var
 Inkscape is found on PATH, via INKSCAPE, or at its default Windows install path.
 
 Usage:
-    python resources/scripts/make-doc-icons.py [--art <svg-dir>] [--inkscape <exe>] [--oxipng <exe>]
+    python resources/scripts/make-doc-icons.py [--art <svg-dir>] [--inkscape <exe>] [--oxipng <exe>] [--templates]
 
 Requires: Inkscape 1.x, Pillow. Optional: oxipng (for optimal size).
 """
@@ -49,6 +50,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import Image
@@ -81,6 +83,13 @@ DOC_ICONS = {
     "fbp": ("g4", "g4"),
     "fbs": ("g5-9", "g5"),
 }
+
+# Project template icons: the group id is the name of the folder of the template.
+# FBIde shows them larger than file icons, so there are frames for scaled displays.
+TEMPLATE_SVG = "fbide-template-icons.svg"
+TEMPLATE_DIR = REPO_ROOT / "resources" / "ide" / "templates"
+TEMPLATE_ICONS = ["console-app", "gui-app", "static-library", "dynamic-library", "empty-project"]
+TEMPLATE_SIZES = SMALL_SIZES + [48, 64, 96, 128, 256]
 
 # Application icon. The full logo is used at 48px+; a simpler logo (its own SVG)
 # is used for the small frames (<= APP_SIMPLE_MAX px) where detail is lost.
@@ -307,6 +316,25 @@ def write_app_logo_svg(app_svg: Path, dst: Path) -> None:
     )
 
 
+def make_template_icons(inkscape: str, oxipng: str | None, svg: Path) -> None:
+    """Write the template.ico of every project template that comes with FBIde."""
+    if not svg.exists():
+        sys.exit(f"SVG not found: {svg}\nPass --art <dir> or set FBIDE_ART_DIR.")
+    with tempfile.TemporaryDirectory() as tmp_name:
+        tmp = Path(tmp_name)
+        jobs = [(name, [(size, tmp / f"{name}-{size}.png") for size in TEMPLATE_SIZES]) for name in TEMPLATE_ICONS]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for done in [pool.submit(square_png, inkscape, svg, name, size, tmp, dst)
+                         for name, frames in jobs for size, dst in frames]:
+                done.result()
+        optimize(oxipng, [png for _, frames in jobs for _, png in frames])
+        for name, frames in jobs:
+            dst = TEMPLATE_DIR / name / "template.ico"
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            write_ico(frames, dst)
+            print(f"  {dst.relative_to(REPO_ROOT)}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate FBIde app, document, and installer icons.")
     parser.add_argument(
@@ -316,6 +344,7 @@ def main() -> int:
     )
     parser.add_argument("--inkscape", help="Path to the Inkscape executable.")
     parser.add_argument("--oxipng", help="Path to the oxipng executable (optional).")
+    parser.add_argument("--templates", action="store_true", help="Only make the icons of the project templates.")
     args = parser.parse_args()
 
     inkscape = find_tool(
@@ -331,6 +360,10 @@ def main() -> int:
     )
 
     art = Path(args.art)
+    make_template_icons(inkscape, oxipng, art / TEMPLATE_SVG)
+    if args.templates:
+        return 0
+
     large_svg = art / "fbide-doc-icons.svg"
     small_svg = art / "fbide-doc-icons-small.svg"
     app_svg = art / APP_SVG

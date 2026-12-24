@@ -22,6 +22,8 @@ namespace {
 class UiTestApp final : public wxApp {
 public:
     auto OnInit() -> bool override {
+        wxImage::AddHandler(new wxPNGHandler); // as App does
+        wxImage::AddHandler(new wxICOHandler);
         return true;
     }
 

@@ -206,6 +206,24 @@ auto ConfigManager::themesWriteDir() const -> wxString {
     return toWxString(dir);
 }
 
+auto ConfigManager::getTemplateFolders() const -> std::vector<fs::path> {
+    std::unordered_map<std::string, fs::path> byName;
+    const auto collect = [&](const fs::path& folder) {
+        std::error_code ec;
+        for (fs::directory_iterator it { folder, ec }, end; !ec && it != end; it.increment(ec)) {
+            if (std::error_code failed; it->is_directory(failed)) {
+                byName[toUtf8(it->path().filename())] = it->path();
+            }
+        }
+    };
+    collect(m_ideDir / "templates");
+    if (m_readOnlyIde) {
+        collect(m_userDataDir / "templates");
+    }
+    const auto folders = byName | std::views::values;
+    return { folders.begin(), folders.end() };
+}
+
 auto ConfigManager::historyPath() const -> fs::path {
     const auto& dir = m_readOnlyIde ? m_userDataDir : m_ideDir;
     std::error_code ec;

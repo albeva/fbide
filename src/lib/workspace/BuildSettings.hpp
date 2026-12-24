@@ -131,6 +131,9 @@ struct BuildSettings final {
     /// The id of the target that is called `name`, ignoring case. Invalid when there is none.
     [[nodiscard]] auto findTargetId(const wxString& name) const -> BuildTarget::Id;
 
+    /// Add the project whose `.fbp` is at `path`, as the last one.
+    void addDependency(const wxString& path);
+
     /// Whoever changes the dependencies of a project calls this. The file has them in the
     /// order of their ids, which mean nothing, so the order has to come from the paths.
     void sortDependencies();
@@ -141,6 +144,9 @@ struct BuildSettings final {
 
 /// The settings of a new project, with the targets Debug and Release.
 [[nodiscard]] auto makeNewProjectSettings() -> BuildSettings;
+
+/// Call `change` for every text in `settings`, and for every item of the lists.
+void changeTexts(TargetSettings& settings, const std::function<void(wxString&)>& change);
 
 /// What a build of `target` uses for a `system`: its settings with the tags `<$target>`, `<$system>`
 /// and `<$name>` replaced. The result has always a name, which is `defaultName` when none is set.
