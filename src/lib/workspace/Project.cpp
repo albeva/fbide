@@ -838,6 +838,14 @@ auto Project::getOutputPath(const BuildTarget& target) const -> fs::path {
     return (m_root->path / toFsPath(layer.output) / file).lexically_normal();
 }
 
+auto Project::getImportLibraryPath(const BuildTarget& target) const -> fs::path {
+    if (m_buildSettings.type != BuildSettings::OutputType::DynamicLibrary || target.platform != BuildPlatform::Windows) {
+        return {};
+    }
+    const auto library = getOutputPath(target);
+    return library.parent_path() / toFsPath("lib" + toWxString(library.stem()) + ".dll.a");
+}
+
 auto Project::getBuildFolder() const -> fs::path {
     const auto name = getCompilerConfig(nullptr).slug + "-" + kBuildProfileNames.at(std::to_underlying(m_options.profile));
     return getStateFolder() / "build" / toFsPath(name);
@@ -933,10 +941,11 @@ auto Project::getMenuConfigurations(const wxString& alwaysInclude) const -> std:
 }
 
 auto Project::getCapabilities() const -> std::uint8_t {
+    constexpr std::uint8_t always = +Capability::Compile | +Capability::Rebuild | +Capability::CompileFile;
     if (m_buildSettings.type != BuildSettings::OutputType::Executable) {
-        return +Capability::Compile;
+        return always;
     }
-    return +Capability::Compile | +Capability::CompileAndRun | +Capability::Run;
+    return always | +Capability::CompileAndRun | +Capability::Run;
 }
 
 // --- Persistence -----------------------------------------------------------

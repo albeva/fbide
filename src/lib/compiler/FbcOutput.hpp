@@ -31,6 +31,13 @@ struct FbcIncludes final {
     wxArrayString other;                      ///< Lines that are not part of the include tree, such as messages.
 };
 
+/// Where the objects come from that are linked.
+struct LinkedObjects final {
+    std::string folder {}; ///< What the name of each object starts with, as the linker gets it, in UTF-8. Ends with a separator.
+    /// The source of each object, by the rest of that name. Also by the `spellingKey` of the source.
+    std::unordered_map<wxString, std::filesystem::path> sources {};
+};
+
 /// Parse a line such as `src\a.bas(3) warning 4(2): text`. A relative file name
 /// starts at `directory`, the one `fbc` was started in. Doesn't access the disk.
 [[nodiscard]] auto parseFbcLine(const wxString& line, const std::filesystem::path& directory) -> FbcMessage;
@@ -43,5 +50,14 @@ struct FbcIncludes final {
     const std::filesystem::path& directory,
     const std::filesystem::path& source
 ) -> FbcIncludes;
+
+/// Parse a line that the linker wrote. Where it names one of `objects` the message
+/// has the source instead. The line in the source is only known for a program with
+/// debug information. Relative names start at `directory`. Doesn't access the disk.
+[[nodiscard]] auto parseLinkerLine(
+    const wxString& line,
+    const std::filesystem::path& directory,
+    const LinkedObjects& objects
+) -> FbcMessage;
 
 } // namespace fbide

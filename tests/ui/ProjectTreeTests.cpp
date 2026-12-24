@@ -20,6 +20,7 @@
 #include "IdeTest.hpp"
 #include "command/CommandEntry.hpp"
 #include "command/CommandManager.hpp"
+#include "compiler/BuildPlan.hpp"
 #include "compiler/CompilerConfigCatalog.hpp"
 #include "compiler/CompilerManager.hpp"
 #include "compiler/FbcDefines.hpp"
@@ -30,6 +31,8 @@
 #include "sidebar/FileActions.hpp"
 #include "sidebar/FileIcons.hpp"
 #include "sidebar/ProjectTreeView.hpp"
+#include "ui/OutputConsole.hpp"
+#include "ui/UIManager.hpp"
 #include "utils/PathConversions.hpp"
 #include "utils/PlatformTrash.hpp"
 #include "workspace/Project.hpp"
@@ -1225,6 +1228,39 @@ protected:
         return nullptr;
     }
     [[nodiscard]] auto profileCombo() const -> wxComboBox* { return findProfileCombo(m_ctx->getUIManager().getMainFrame()); }
+
+    /// The general text of the status bar.
+    [[nodiscard]] auto status() const -> wxString { return m_ctx->getUIManager().getMainFrame()->GetStatusBar()->GetStatusText(); }
+
+    /// The same without the time, for the end of a build.
+    [[nodiscard]] auto outcome() const -> wxString { return status().BeforeLast('(').Trim(); }
+
+    /// Build with `command`, and return the outcome.
+    auto build(void (CompilerManager::*command)() = &CompilerManager::compile) -> wxString {
+        (compiler().*command)();
+        EXPECT_TRUE(finish());
+        return status() == "Up to date" ? status() : outcome();
+    }
+
+    /// The messages in the output list, one per line.
+    [[nodiscard]] auto messages() const -> wxString {
+        const auto& console = m_ctx->getUIManager().getOutputConsole();
+        wxString result;
+        for (int row = 0; row < console.GetItemCount(); row++) {
+            const auto file = toFsPath(console.GetItemText(row, 1)).filename();
+            result += console.GetItemText(row, 0) + "|" + toWxString(file) + "|" + console.GetItemText(row, 3) + "\n";
+        }
+        return result;
+    }
+
+    /// Wait until the compiler for a source with 'wait in it runs.
+    auto waitFor(const char* source) -> bool {
+        return pumpUntil([&] { return fs::exists(m_root / (std::string(source) + ".started")); });
+    }
+    void letGo(const char* source) const { write((std::string(source) + ".go").c_str(), ""); }
+
+    /// Where the program goes.
+    [[nodiscard]] auto program() const -> fs::path { return m_project->getOutputPath({ .name = "win64", .platform = BuildPlatform::Windows }); }
 };
 
 TEST_F(ProjectBuildTests, TreeShowsWhatIsCompiled) {
@@ -1457,8 +1493,11 @@ TEST_F(ProjectBuildTests, NothingIsRecordedWhenTheProfileChangesDuringTheBuild) 
     compiler().compile();
     ASSERT_TRUE(finish());
     EXPECT_FALSE(m_project->getArtefact(nullptr).empty());
-    compiler().compile(); // the target is known, so this one runs now
+    write("main.bas", "'wait");
+    compiler().compile();
+    ASSERT_TRUE(waitFor("main.bas"));
     chooseProfile(BuildProfile::Release);
+    letGo("main.bas");
     ASSERT_TRUE(finish());
     EXPECT_TRUE(m_project->getArtefact(nullptr).empty());
     chooseProfile(BuildProfile::Debug); // its program may be overwritten
@@ -1649,13 +1688,16 @@ TEST_F(ProjectBuildTests, MainFileIsAskedForOnce) {
 }
 
 TEST_F(ProjectBuildTests, SaysWhyItCannotBeBuilt) {
+    auto oneCall = m_project->getBuildSettings();
+    oneCall.oneCall = true; // else the names don't matter
+    m_project->setBuildSettings(oneCall);
     const auto first = [](const wxString& log) { return log.BeforeFirst('\n'); };
     write("src/net/main.BAS", "print 1\n");
     ASSERT_TRUE(m_project->addExisting(m_root / "src" / "net" / "main.BAS").has_value());
     {
         const BuildAnswers answers;
         compiler().compile();
-        EXPECT_TRUE(first(answers.log()).Contains(toWxString(fs::path("src") / "net" / "main.BAS"))) << answers.log();
+        EXPECT_TRUE(first(answers.log()).Contains("src/net/main.BAS")) << answers.log();
         EXPECT_EQ(answers.log().Freq('\n'), 1);
     }
     const auto unchanged = m_project->getBuildSettings();
@@ -1688,8 +1730,307 @@ TEST_F(ProjectBuildTests, SaysWhyItCannotBeBuilt) {
     EXPECT_EQ(answers.log().Freq('\n'), 1);
 }
 
+TEST_F(ProjectBuildTests, CompilesWhatChanged) {
+    useFakeCompiler();
+    write("src/util.bi", "");
+    write("src/util.bas", "#include \"src/util.bi\"\n");
+    EXPECT_EQ(build(), "Build done: 3 files compiled");
+    EXPECT_FALSE(m_project->getArtefact(nullptr).empty());
+    EXPECT_EQ(build(), "Up to date");
+    EXPECT_FALSE(m_project->getArtefact(nullptr).empty()); // can be run
+    write("src/util.bi", "'changed");
+    EXPECT_EQ(build(), "Build done: 1 file compiled");
+    EXPECT_EQ(messages(), "");
+    EXPECT_EQ(build(&CompilerManager::rebuild), "Build done: 3 files compiled");
+}
+
+TEST_F(ProjectBuildTests, CompilesModulesAtTheSameTime) {
+    useFakeCompiler();
+    write("main.bas", "'wait");
+    write("src/util.bas", "'wait");
+    compiler().compile();
+    ASSERT_TRUE(waitFor("main.bas") && waitFor("src/util.bas"));
+    EXPECT_EQ(commands(), "");
+    // The third one is done, or will be.
+    ASSERT_TRUE(pumpUntil([&] { return status().StartsWith("Compiling 2 of 3: "); })) << status();
+    EXPECT_EQ(status(), "Compiling 2 of 3: main.bas"); // the one that runs longest
+    letGo("main.bas");
+    letGo("src/util.bas");
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(outcome(), "Build done: 3 files compiled");
+}
+
+TEST_F(ProjectBuildTests, CompilesOneByOneIfWanted) {
+    useFakeCompiler();
+    m_ctx->getConfigManager().config()["build"]["processes"] = 1;
+    write("main.bas", "'wait");
+    write("src/util.bas", "'wait");
+    write("src/net/socket.bas", "'wait");
+    compiler().compile();
+    ASSERT_TRUE(waitFor("main.bas"));
+    pump(200);
+    EXPECT_FALSE(fs::exists(m_root / "src/util.bas.started") || fs::exists(m_root / "src/net/socket.bas.started"));
+    compiler().killProcess();
+    ASSERT_TRUE(finish());
+}
+
+TEST_F(ProjectBuildTests, ShowsTheErrorsOfAllModules) {
+    useFakeCompiler();
+    write("src/util.bas", "'x\n'error\n'warning\n'error\n");
+    write("src/net/socket.bas", "'error\n");
+    EXPECT_EQ(build(), "Build failed: 3 errors, 1 warning");
+    auto shown = messages();
+    EXPECT_EQ(shown.Replace("2|util.bas|broken\n3|util.bas|doubtful\n4|util.bas|broken\n", ""), 1U) << shown; // together
+    EXPECT_EQ(shown, "1|socket.bas|broken\n");
+    EXPECT_EQ(documents().getCount(), 1U); // the first one is shown
+    EXPECT_TRUE(m_project->getArtefact(nullptr).empty());
+
+    ASSERT_TRUE(documents().closeAllFiles());
+    write("src/util.bas", "'warning\n");
+    write("src/net/socket.bas", "'gone\n");
+    EXPECT_EQ(build(), "Build failed: 1 error, 1 warning"); // of the linker
+    EXPECT_TRUE(messages().Contains("|socket.bas|undefined reference to `gone'")) << messages();
+    EXPECT_EQ(documents().getCount(), 0U); // no line to go to
+    write("src/net/socket.bas", "");
+    EXPECT_EQ(build(), "Build done: 1 file compiled");
+}
+
+TEST_F(ProjectBuildTests, ErrorDoesNotMoveSomeoneWhoTypes) {
+    useFakeCompiler();
+    write("src/util.bas", "'wait\n'error\n");
+    auto* main = m_ctx->getWorkspaceManager().openFile(m_root / "main.bas");
+    compiler().compile();
+    ASSERT_TRUE(waitFor("src/util.bas"));
+    main->getEditor()->AppendText("'x");
+    letGo("src/util.bas");
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(messages(), "2|util.bas|broken\n");
+    EXPECT_EQ(documents().getActive(), main);
+    main->markSaved();
+}
+
+TEST_F(ProjectBuildTests, StopEndsAllCompilers) {
+    useFakeCompiler();
+    write("main.bas", "'wait");
+    write("src/util.bas", "");
+    write("src/net/socket.bas", "'wait");
+    compiler().compile();
+    ASSERT_TRUE(waitFor("main.bas") && waitFor("src/net/socket.bas"));
+    ASSERT_TRUE(pumpUntil([&] { return status().StartsWith("Compiling 2 of 3: "); }));
+    EXPECT_TRUE(m_ctx->getCommandManager().find(+CommandId::KillProcess)->enabled);
+    compiler().killProcess();
+    ASSERT_TRUE(pumpUntil([&] { return !commands().empty(); }, 2000));
+    EXPECT_EQ(outcome(), "Build stopped: 1 file compiled");
+    EXPECT_EQ(messages(), "");
+    EXPECT_TRUE(m_project->getArtefact(nullptr).empty());
+    write("main.bas", "");
+    write("src/net/socket.bas", "");
+    EXPECT_EQ(build(), "Build done: 2 files compiled"); // the other one is kept
+}
+
+TEST_F(ProjectBuildTests, FileIsChangedDuringTheBuild) {
+    useFakeCompiler();
+    write("src/util.bas", "'wait");
+    compiler().compile();
+    ASSERT_TRUE(waitFor("src/util.bas"));
+    write("src/util.bas", "'changed");
+    letGo("src/util.bas");
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(outcome(), "Build done: 3 files compiled");
+    EXPECT_EQ(build(), "Build done: 1 file compiled");
+    EXPECT_EQ(build(), "Up to date");
+}
+
+TEST_F(ProjectBuildTests, ProjectIsClosedDuringTheBuild) {
+    useFakeCompiler();
+    write("src/util.bas", "'wait");
+    compiler().compileAndRun();
+    ASSERT_TRUE(waitFor("src/util.bas"));
+    ASSERT_TRUE(pumpUntil([&] { return status().StartsWith("Compiling 3 of 3: "); }));
+    ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
+    open();
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(lastRun(), "");
+    EXPECT_FALSE(fs::exists(program()));
+    write("src/util.bas", "");
+    EXPECT_EQ(build(), "Build done: 1 file compiled"); // what was done is kept
+}
+
+TEST_F(ProjectBuildTests, RunNeedsABuildThatSucceeded) {
+    useFakeCompiler();
+    build();
+    write("main.bas", "'error\n");
+    build();
+    EXPECT_TRUE(fs::exists(program()));
+    {
+        const DialogAnswer no(wxID_NO);
+        compiler().run(); // asks to compile first
+        ASSERT_TRUE(finish());
+        EXPECT_EQ(no.count(), 1);
+        EXPECT_EQ(lastRun(), "");
+    }
+    write("main.bas", "");
+    build(&CompilerManager::compileAndRun);
+    EXPECT_NE(lastRun(), "");
+}
+
+TEST_F(ProjectBuildTests, StandaloneFileThatCannotBeCompiledIsNotRun) {
+    useFakeCompiler();
+    m_ctx->getConfigManager().config()["compiler"]["compileCommand"] = R"("<$fbc>" -fails "<$file>")";
+    compiler().catalog().reload();
+    std::ofstream(m_dir / "alone.bas") << "print 1\n";
+    auto* alone = m_ctx->getWorkspaceManager().openFile(m_dir / "alone.bas");
+    alone->getProject()->setArtefact(alone, m_dir / "alone.bas"); // anything that exists
+    compiler().compile();
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(status(), "");
+    EXPECT_EQ(messages(), "||fake fbc\n");
+    const DialogAnswer no(wxID_NO);
+    compiler().run();
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(no.count(), 1);
+    EXPECT_EQ(lastRun(), "");
+}
+
+TEST_F(ProjectBuildTests, CleanDeletesOnlyWhatABuildHasMade) {
+    useFakeCompiler();
+    for (const bool oneCall : { false, true }) {
+        auto settings = m_project->getBuildSettings();
+        settings.oneCall = oneCall;
+        m_project->setBuildSettings(settings);
+        EXPECT_EQ(build(), oneCall ? "Build done" : "Build done: 3 files compiled");
+        const auto folder = m_project->getBuildFolder();
+        ASSERT_TRUE(fs::exists(program()) && fs::exists(folder));
+        compiler().clean();
+        EXPECT_EQ(status(), "Cleaned");
+        EXPECT_FALSE(fs::exists(program()) || fs::exists(folder));
+        EXPECT_TRUE(m_project->getArtefact(nullptr).empty());
+
+        // A file of the user that has the name of the output.
+        std::ofstream(program()) << "mine";
+        compiler().clean();
+        EXPECT_TRUE(status().StartsWith("Cleaned, except ")) << status();
+        EXPECT_TRUE(fs::exists(program()));
+        fs::remove(program());
+    }
+    EXPECT_EQ(read("main.bas"), "print 1\n");
+}
+
+TEST_F(ProjectBuildTests, OutputWasNotMade) {
+    useFakeCompiler("-x other.exe"); // like a #cmdline in a source
+    for (const bool oneCall : { false, true }) {
+        auto settings = m_project->getBuildSettings();
+        settings.oneCall = oneCall;
+        m_project->setBuildSettings(settings);
+        fs::create_directories(program().parent_path());
+        std::ofstream(program()) << "mine";
+        fs::last_write_time(program(), fs::last_write_time(program()) - std::chrono::hours(1));
+        const auto expected = oneCall ? "Build done" : "Build failed: 1 error";
+        EXPECT_EQ(build(), expected);
+        EXPECT_TRUE(fs::exists(m_root / "other.exe"));
+        EXPECT_TRUE(m_project->getArtefact(nullptr).empty()); // nothing for Run
+        compiler().clean();
+        EXPECT_TRUE(status().StartsWith("Cleaned, except ")) << status();
+        EXPECT_TRUE(fs::exists(program()));
+        fs::remove(m_root / "other.exe");
+    }
+}
+
+TEST_F(ProjectBuildTests, NamesInTheCodePageOfTheSystem) {
+    const auto name = wxString::FromUTF8("\xE2\x82\xAC q"); // the euro sign differs from Latin-1
+    const auto bytes = name.mb_str(wxCSConv(wxFONTENCODING_SYSTEM));
+    if (bytes.length() == 0) {
+        GTEST_SKIP() << "The code page of the system doesn't have the character.";
+    }
+    useFakeCompiler();
+    std::ofstream(m_root / toFsPath(name + ".bi")) << "1";
+    write("main.bas", (std::string("'warning\n#include \"") + bytes.data() + ".bi\"\n").c_str());
+    const auto module = m_root / toFsPath(name + ".bas");
+    std::ofstream(module, std::ios::binary) << "'warning\n";
+    ASSERT_TRUE(m_project->addExisting(module).has_value());
+    EXPECT_EQ(build(), "Build done: 4 files compiled, 2 warnings");
+    EXPECT_TRUE(messages().Contains("|" + name + ".bas|doubtful\n")) << messages();
+    EXPECT_EQ(build(), "Up to date");
+}
+
+TEST_F(ProjectBuildTests, OneCallKeepsTheLock) {
+    useFakeCompiler();
+    auto settings = m_project->getBuildSettings();
+    settings.oneCall = true;
+    m_project->setBuildSettings(settings);
+    build(); // knows the target now
+    compiler().compile();
+    ASSERT_TRUE(commands().empty()); // it runs
+#ifdef __WXMSW__
+    // Elsewhere it needs another process.
+    EXPECT_EQ(lockBuildFolder(m_project->getBuildFolder()), nullptr);
+#endif
+    ASSERT_TRUE(finish());
+    EXPECT_NE(lockBuildFolder(m_project->getBuildFolder()), nullptr);
+}
+
+TEST_F(ProjectBuildTests, QuickRunKeepsTheProgramForRun) {
+    useFakeCompiler();
+    auto& command = m_ctx->getConfigManager().config()["compiler"]["compileCommand"];
+    std::ofstream(m_dir / "alone.bas") << "print 1\n";
+    auto* alone = m_ctx->getWorkspaceManager().openFile(m_dir / "alone.bas");
+    const auto before = m_dir / "alone.bas"; // anything that exists
+    alone->getProject()->setArtefact(alone, before);
+    const auto output = CompileJob::forFile(toWxString(m_dir / BuildTask::TEMPNAME)).output;
+    for (const bool succeeds : { false, true }) {
+        command = R"("<$fbc>" )" + (succeeds ? "-x \"" + output + "\"" : wxString("-fails")) + R"( "<$file>")";
+        compiler().catalog().reload();
+        compiler().quickRun();
+        ASSERT_TRUE(finish());
+        EXPECT_EQ(alone->getProject()->getArtefact(alone), before);
+        EXPECT_EQ(lastRun().empty(), !succeeds);
+    }
+}
+
+TEST_F(ProjectBuildTests, OtherFbideBuildsTheProject) {
+    useFakeCompiler();
+    build();
+    const auto lock = lockBuildFolder(m_project->getBuildFolder());
+    ASSERT_NE(lock, nullptr);
+    const BuildAnswers answers;
+    compiler().compile();
+    compiler().clean();
+    const auto message = m_ctx->tr("project.build.locked") + "\n";
+    EXPECT_EQ(answers.log(), message + message);
+    EXPECT_EQ(commands(), "cbr");
+    EXPECT_TRUE(fs::exists(program()));
+}
+
+TEST_F(ProjectBuildTests, CompileFileLooksForErrors) {
+    useFakeCompiler();
+    auto& workspace = m_ctx->getWorkspaceManager();
+    const auto enabled = [&] { return m_ctx->getCommandManager().find(+CommandId::CompileFile)->enabled; };
+    EXPECT_FALSE(enabled());
+    build();
+    auto* util = workspace.openFile(m_root / "src" / "util.bas");
+    EXPECT_TRUE(enabled());
+    EXPECT_EQ(build(&CompilerManager::compileFile), "File compiled");
+    EXPECT_FALSE(m_project->getArtefact(nullptr).empty()); // the program is as it was
+    EXPECT_EQ(build(), "Up to date");
+    util->getEditor()->SetText("'error\n");
+    const BuildAnswers save;
+    EXPECT_EQ(build(&CompilerManager::compileFile), "Build failed: 1 error");
+    EXPECT_EQ(messages(), "1|util.bas|broken\n");
+
+    write("util.bi", "");
+    ASSERT_TRUE(m_project->addExisting(m_root / "util.bi").has_value());
+    workspace.openFile(m_root / "util.bi");
+    EXPECT_FALSE(enabled());
+    std::ofstream(m_dir / "alone.bas") << "";
+    workspace.openFile(m_dir / "alone.bas");
+    EXPECT_FALSE(enabled());
+}
+
 #ifdef __WXMSW__
 TEST_F(ProjectBuildTests, ProjectIsReplacedWhileItIsCompiled) {
+    auto settings = m_project->getBuildSettings();
+    settings.oneCall = true;
+    m_project->setBuildSettings(settings);
     // Takes the place of fbc: a program that ends at once when asked for a version,
     // and a command that takes a second and writes a message.
     auto& config = m_ctx->getConfigManager().config();
@@ -1701,8 +2042,8 @@ TEST_F(ProjectBuildTests, ProjectIsReplacedWhileItIsCompiled) {
     compiler().compile();
     EXPECT_EQ(commands(), ""); // runs
     EXPECT_TRUE(pumpUntil([&] { return !commands().empty(); }));
-    EXPECT_FALSE(m_project->getArtefact(nullptr).empty());
-    EXPECT_EQ(documents().getCount(), 1U); // the error is shown in its file
+    EXPECT_TRUE(m_project->getArtefact(nullptr).empty()); // nothing was made
+    EXPECT_EQ(documents().getCount(), 1U);                // the error is shown in its file
     ASSERT_NE(documents().getActive(), nullptr);
     EXPECT_EQ(documents().getActive()->getProject(), m_project);
     ASSERT_TRUE(documents().closeAllFiles());
@@ -1710,8 +2051,7 @@ TEST_F(ProjectBuildTests, ProjectIsReplacedWhileItIsCompiled) {
     compiler().compileAndRun();
     ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
     open();
-    EXPECT_EQ(commands(), "");
-    EXPECT_TRUE(pumpUntil([&] { return !commands().empty(); }));
+    EXPECT_TRUE(finish());                                // the compiler was ended
     EXPECT_TRUE(m_project->getArtefact(nullptr).empty()); // what was built is not its own
     EXPECT_EQ(documents().getCount(), 0U);
     EXPECT_EQ(answers.log(), "");

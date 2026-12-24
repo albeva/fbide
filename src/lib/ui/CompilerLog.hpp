@@ -36,6 +36,8 @@ public:
 
     /// Set a section's literal content (no markup).
     void add(CompilerLogSection section, const wxString& text);
+    /// The same with a title of its own, for a step of a build.
+    void add(const wxString& title, const wxString& text);
 
     /// Clear every section.
     void clear();
@@ -44,16 +46,18 @@ public:
     void onShow(wxShowEvent& event);
 
 private:
+    /// Move `m_sections` to the control.
     void render();
-    void render(CompilerLogSection section, const wxString& text) const;
+    void render(const wxString& title, const wxString& text) const;
 
-    using Container = std::vector<std::pair<CompilerLogSection, wxString>>;
+    using Container = std::vector<std::pair<wxString, wxString>>;
 
     Context* m_ctx = nullptr;     ///< For localized section titles (tr is non-const).
     Unowned<wxTextCtrl> m_output; ///< Read-only fixed-width log view.
     wxTextAttr m_normal;          ///< Section content style.
     wxTextAttr m_bold;            ///< Section title style.
-    Container m_sections;         ///< Per-section content, rendered by render().
+    Container m_sections;         ///< Title and content of the sections that aren't in the control yet.
+    wxTimer m_renderTimer;        ///< Calls `render` while the log is shown.
 
     wxDECLARE_EVENT_TABLE();
 };

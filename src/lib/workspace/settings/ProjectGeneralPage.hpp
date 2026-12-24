@@ -18,13 +18,13 @@ public:
     NO_COPY_AND_MOVE(ProjectGeneralPage)
 
     /// Construct without populating widgets; `create()` builds the UI. Changes
-    /// the output type in `settings` at once, which belong to the dialog.
+    /// `settings` at once, which belong to the dialog.
     ProjectGeneralPage(Context& ctx, wxWindow* parent, Project& project, BuildSettings& settings);
     /// Build the page widgets.
     void create() override;
     /// Reject an empty name; focuses the field and surfaces a warning.
     auto validate() -> bool override;
-    /// Store everything but the output type with the project. Called after a
+    /// Store everything but the build settings with the project. Called after a
     /// successful validate() from every panel in the dialog.
     void apply() override;
 

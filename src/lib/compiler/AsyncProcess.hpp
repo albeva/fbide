@@ -46,7 +46,8 @@ public:
     /// Launch the command asynchronously.
     /// @param command    The command line to execute.
     /// @param workingDir Working directory for the process. Empty = inherit.
-    /// @param redirect   If true, capture stdout/stderr into ProcessResult::output.
+    /// @param redirect   If true, capture stdout/stderr into ProcessResult::output. That is a compiler
+    ///                   and no program of the user, so it has a lower priority on Windows.
     /// @param callback Called exactly once when the process terminates (or fails to launch).
     /// @return The running process, or nullptr if it failed to launch (in
     ///         which case the callback has already fired and the object is
@@ -58,7 +59,7 @@ public:
         Callback&& callback
     ) -> AsyncProcess*;
 
-    /// Kill the process
+    /// End the process and all processes that it has started, without waiting for that.
     void kill();
 
     /// Sever the termination callback. Call this when the callback's owner
@@ -100,6 +101,9 @@ private:
     wxTimer m_readTimer;  ///< Calls `readPipes` while the process runs.
     std::string m_stdout; ///< What it wrote so far. Raw, as a block may end inside a character.
     std::string m_stderr; ///< The same for the error stream.
+#ifdef __WXMSW__
+    std::shared_ptr<void> m_job; ///< Job object with the process and all that it starts.
+#endif
 };
 
 } // namespace fbide

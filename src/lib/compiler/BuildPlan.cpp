@@ -6,7 +6,6 @@
 //
 #include "BuildPlan.hpp"
 #include <limits>
-#include "BuildTask.hpp"
 #include "CompileCommand.hpp"
 #include "CompilerConfigCatalog.hpp"
 #include "config/ConfigManager.hpp"
@@ -17,14 +16,28 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// What is in the build folder besides the record.
+constexpr auto kObjectFolder = "obj";
+constexpr auto kStartedFile = "started";
+
+// The folder that fbc runs in, among those with libraries.
+constexpr auto kRoot = ".";
+
 // The time now, as the file system has it for files in `folder`. That can differ from the
 // clock of the system, and has a coarser unit. A file that is written later never has an
 // earlier time, but may have the same. Without an answer, no file is older.
 auto startTime(const fs::path& folder) -> std::int64_t {
-    const auto marker = folder / "started";
+    const auto marker = folder / kStartedFile;
     std::ofstream(marker, std::ios::binary) << "1";
     const auto state = FileState::of(marker);
     return state ? state.time : std::numeric_limits<std::int64_t>::min();
+}
+
+// The state of `path` if it was written after `started`. Else the build hasn't made it, although it
+// may be there: fbc can write to another place, for example with `-x` in a `#cmdline`.
+auto findMade(const fs::path& path, const std::int64_t started) -> FileState {
+    const auto state = FileState::of(path);
+    return state && state.time >= started ? state : FileState {};
 }
 
 // Describe `file` as it is now. The hash first: what is written after that has a later time.
@@ -36,24 +49,29 @@ void readFile(RecordedFile& file, const std::int64_t started) {
     }
 }
 
-// The index of the file `path` in `record`, where it is added if necessary.
+// The index of the file `path` in `record`, where it is added if necessary. Then nobody knew it so far.
 auto indexOf(const fs::path& path, BuildPlan& plan, BuildRecord& record) -> std::size_t {
     const auto [it, isNew] = plan.fileIndex.try_emplace(spellingKey(path), record.files.size());
     if (isNew) {
         record.files.push_back({ .path = path });
+        plan.fileStates.push_back(FileState::of(path));
     }
     return it->second;
 }
 
 // Whether `file` had the content that `record` describes from the start of the build until now.
-auto isUnchanged(RecordedFile& file, const std::int64_t started) -> bool {
+// `planned` is its state when that content was read.
+auto isUnchanged(RecordedFile& file, FileState& planned, const std::int64_t started) -> bool {
     if (file.hash != 0) {
+        // The same content isn't enough, as there could have been another one meanwhile. It has to be
+        // compared when the time doesn't say enough: right after a save, or when it is in the future.
         const auto state = FileState::of(file.path);
-        return state && (state == file.state || hashFile(file.path) == file.hash);
+        return state && state == planned && (state == file.state || hashFile(file.path) == file.hash);
     }
     // Nobody knew that it would be included. So only its time can tell.
     readFile(file, started);
     if (file.state) {
+        planned = file.state;
         return true;
     }
     file.hash = 0;
@@ -74,7 +92,7 @@ auto findLibraries(const wxString& compileTemplate, const std::vector<wxString>&
     if (const auto fbc = std::ranges::find(tokens, wxString("<$fbc>")); fbc != tokens.end()) {
         tokens.erase(tokens.begin(), std::next(fbc));
     }
-    std::vector<wxString> found { "." }; // fbc searches the folder that it runs in, too
+    std::vector<wxString> found { kRoot }; // fbc searches the folder that it runs in, too
     for (std::size_t index = 0; index < tokens.size(); index++) {
         if (isFile(tokens, index) || (index > 0 && tokens[index - 1] == "-p")) {
             found.push_back(tokens[index]);
@@ -121,7 +139,7 @@ auto describeLibraries(const wxString& name, const LinkStep& link, const BuildPl
 
 // Why the output has to be linked although no module is compiled.
 auto findLinkReason(const LinkStep& link, const std::optional<RecordedOutput>& last) -> std::optional<BuildReason> {
-    if (!last) {
+    if (!last || last->command == 0) {
         return BuildReason { "unknown" };
     }
     if (hashBytes(link.command.utf8_string()) != last->command) {
@@ -132,10 +150,35 @@ auto findLinkReason(const LinkStep& link, const std::optional<RecordedOutput>& l
     }
     for (const auto& [name, value] : link.libraries) {
         if (const auto it = last->libraries.find(name); value == 0 || it == last->libraries.end() || it->second != value) {
-            return BuildReason { "library", name };
+            return name == kRoot ? BuildReason { "libraryInRoot" } : BuildReason { "library", name };
         }
     }
     return std::nullopt;
+}
+
+// The options for compiling a module: the flags, without files such as libraries.
+auto compileOptions(const Project& project, const BuildTarget& target) -> std::vector<wxString> {
+    auto options = makeArguments(project.getBuildLayer(target), target.platform);
+    for (auto index = options.size(); index-- > 0;) {
+        if (isFile(options, index)) {
+            options.erase(options.begin() + static_cast<std::ptrdiff_t>(index));
+        }
+    }
+    return options;
+}
+
+// The arguments for compiling `module` with these `options` to `object`.
+auto compileArguments(
+    const Project& project, const std::vector<wxString>& options, const Project::Node& module, const Project::Node* main, const wxString& object
+) -> std::vector<wxString> {
+    std::vector<wxString> arguments { "-c" };
+    if (&module == main && project.getBuildSettings().type == BuildSettings::OutputType::Executable) {
+        // Not for a dynamic library: its code outside of procedures would never run.
+        arguments.insert(arguments.end(), { "-m", toWxString(module.path.stem()) });
+    }
+    arguments.insert(arguments.end(), options.begin(), options.end());
+    arguments.insert(arguments.end(), { "-o", object, makePathArgument(module.path, project.getRoot()->path) });
+    return arguments;
 }
 
 } // namespace
@@ -148,8 +191,7 @@ auto fbide::planBuild(
         std::rotate(modules.begin(), it, std::next(it)); // the order of the objects is that of one call
     }
     const auto& compiler = project.getCompilerConfig(nullptr);
-    const auto type = project.getBuildSettings().type;
-    const auto objects = project.getBuildFolder() / "obj";
+    const auto objects = project.getBuildFolder() / kObjectFolder;
     createStateFolder(objects);
 
     BuildPlan plan;
@@ -167,7 +209,8 @@ auto fbide::planBuild(
     std::vector<const char*> changes;
     for (auto& file : record.files) {
         plan.fileIndex.emplace(spellingKey(file.path), changes.size());
-        const auto state = FileState::of(file.path);
+        const auto state = FileState::of(file.path); // before its content is read
+        plan.fileStates.push_back(state);
         const char* change = nullptr;
         if (!state || state != file.state) {
             const auto hash = file.hash;
@@ -185,14 +228,8 @@ auto fbide::planBuild(
     const bool sameCompiler = compilerState && compilerState == record.compiler;
     record.compiler = compilerState;
 
-    // Linking gets these arguments, too, and in addition files such as libraries.
-    auto options = makeArguments(project.getBuildLayer(target), target.platform);
-    for (auto index = options.size(); index-- > 0;) {
-        if (isFile(options, index)) {
-            options.erase(options.begin() + static_cast<std::ptrdiff_t>(index));
-        }
-    }
-
+    const auto options = compileOptions(project, target);
+    LinkedObjects linked { .folder = (makePathArgument(objects, plan.directory) + wxFileName::GetPathSeparator()).utf8_string() };
     auto linkArguments = makeOutputArguments(project, target);
     const auto libraries = findLibraries(compiler.compileCommand, linkArguments);
     const auto last = std::exchange(record.modules, {}); // those that are no module any more go
@@ -203,13 +240,11 @@ auto fbide::planBuild(
         const auto object = makePathArgument(step.object, plan.directory);
         linkArguments.push_back(object);
 
-        std::vector<wxString> arguments { "-c" };
-        if (module == main && type == BuildSettings::OutputType::Executable) {
-            // Not for a dynamic library: its code outside of procedures would never run.
-            arguments.insert(arguments.end(), { "-m", toWxString(module->path.stem()) });
-        }
-        arguments.insert(arguments.end(), options.begin(), options.end());
-        arguments.insert(arguments.end(), { "-showincludes", "-o", object, makePathArgument(module->path, plan.directory) });
+        linked.sources.emplace(toWxString(step.object.filename()), module->path);
+        linked.sources.emplace(spellingKey(module->path), module->path);
+
+        auto arguments = compileArguments(project, options, *module, main, object);
+        arguments.insert(arguments.begin(), "-showincludes");
         step.command = makeCommand(std::move(arguments));
 
         const auto it = last.find(module->id);
@@ -244,10 +279,12 @@ auto fbide::planBuild(
         plan.compile.push_back(std::move(step));
     }
 
-    LinkStep link { .output = project.getOutputPath(target), .command = makeCommand(std::move(linkArguments)) };
-    if (type == BuildSettings::OutputType::DynamicLibrary && target.platform == BuildPlatform::Windows) {
-        link.importLibrary = link.output.parent_path() / toFsPath("lib" + toWxString(link.output.stem()) + ".dll.a");
-    }
+    LinkStep link {
+        .output = project.getOutputPath(target),
+        .importLibrary = project.getImportLibraryPath(target),
+        .command = makeCommand(std::move(linkArguments)),
+        .objects = std::move(linked),
+    };
     for (const auto& name : libraries) {
         link.libraries.emplace(name, describeLibraries(name, link, plan));
     }
@@ -257,7 +294,9 @@ auto fbide::planBuild(
     }
     if (reason) {
         link.reason = *reason;
-        record.output.reset();
+        if (record.output) {
+            record.output->command = 0; // out of date, but still what we have made
+        }
         plan.link = std::move(link);
     }
 
@@ -276,15 +315,16 @@ auto fbide::planBuild(
 auto fbide::finishCompile(
     BuildPlan& plan, const CompileStep& step, const std::vector<fs::path>& includes, BuildRecord& record
 ) -> bool {
-    const auto object = FileState::of(step.object);
-    if (!object || object.time < plan.started) {
+    const auto object = findMade(step.object, plan.started);
+    if (!object) {
         return false;
     }
     RecordedModule module { .command = hashBytes(step.command.utf8_string()), .object = object };
     bool certain = true;
     const auto add = [&](const fs::path& path) {
-        module.files.push_back(indexOf(path, plan, record));
-        certain = isUnchanged(record.files[module.files.back()], plan.started) && certain;
+        const auto index = indexOf(path, plan, record);
+        module.files.push_back(index);
+        certain = isUnchanged(record.files[index], plan.fileStates[index], plan.started) && certain;
     };
     add(step.source);
     std::ranges::for_each(includes, add);
@@ -296,16 +336,84 @@ auto fbide::finishCompile(
 
 auto fbide::finishLink(const BuildPlan& plan, BuildRecord& record) -> bool {
     const auto& link = *plan.link;
-    const auto file = FileState::of(link.output);
+    const auto file = findMade(link.output, plan.started);
     if (!file) {
         return false;
     }
     auto& output = record.output.emplace();
     output.command = hashBytes(link.command.utf8_string());
     output.file = file;
-    output.importLibrary = FileState::of(link.importLibrary);
+    output.importLibrary = findMade(link.importLibrary, plan.started);
     output.libraries = link.libraries; // from before linking, so a change meanwhile is noticed
     return true;
+}
+
+auto fbide::startOneCall(const fs::path& folder) -> std::int64_t {
+    createStateFolder(folder);
+    return startTime(folder);
+}
+
+auto fbide::recordOutput(const CompileJob& job) -> bool {
+    const auto file = findMade(toFsPath(job.output), job.started);
+    if (!file) {
+        return false;
+    }
+    const auto root = toFsPath(job.directory);
+    const auto path = job.buildFolder / BuildRecord::kFileName;
+    auto record = BuildRecord::load(path, root);
+    record.output = RecordedOutput { .file = file, .importLibrary = findMade(job.importLibrary, job.started) };
+    std::ignore = record.save(path, root); // else Clean leaves the output, nothing worse
+    return true;
+}
+
+auto fbide::makeCheck(
+    const Project& project, const Project::Node& module, const Project::Node* main, const BuildTarget& target
+) -> CompileJob {
+    const auto folder = project.getBuildFolder() / kObjectFolder;
+    createStateFolder(folder);
+    const auto& root = project.getRoot()->path;
+    const auto object = makePathArgument(folder / "check.o", root); // no name of a module, as it has no id
+    return {
+        .command = CompileCommand::makeProject(compileArguments(project, compileOptions(project, target), module, main, object)),
+        .directory = toWxString(root),
+    };
+}
+
+auto fbide::cleanBuild(const Project& project, const BuildTarget& target) -> CleanResult {
+    CleanResult result;
+    const auto check = [&](const fs::path& path, const std::error_code& ec) {
+        if (ec && result.failed.empty()) {
+            result.failed = path;
+        }
+    };
+    const auto remove = [&](const fs::path& path) {
+        std::error_code ec;
+        fs::remove(path, ec);
+        check(path, ec);
+    };
+    const auto folder = project.getBuildFolder();
+    const auto made = BuildRecord::load(folder / BuildRecord::kFileName, project.getRoot()->path).output.value_or(RecordedOutput {});
+    const std::array outputs {
+        std::pair { project.getOutputPath(target), made.file },
+        std::pair { project.getImportLibraryPath(target), made.importLibrary },
+    };
+    for (const auto& [path, state] : outputs) {
+        const auto now = FileState::of(path);
+        if (now && now == state) {
+            remove(path);
+        } else if (now && result.kept.empty()) {
+            result.kept = path;
+        }
+    }
+    std::error_code ec;
+    fs::remove_all(folder / kObjectFolder, ec);
+    check(folder / kObjectFolder, ec);
+    if (result.failed.empty()) {
+        remove(folder / BuildRecord::kFileName);
+        remove(folder / kStartedFile);
+        fs::remove(folder, ec); // unless something else is in it
+    }
+    return result;
 }
 
 auto fbide::lockBuildFolder(const fs::path& folder) -> std::unique_ptr<wxSingleInstanceChecker> {

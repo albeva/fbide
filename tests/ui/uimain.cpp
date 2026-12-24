@@ -5,7 +5,10 @@
 // https://github.com/albeva/fbide
 //
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
+#include <sstream>
+#include <thread>
 #include <wx/app.h>
 #include <wx/frame.h>
 #include <wx/log.h>
@@ -61,19 +64,72 @@ auto writeOutput(const int count, const char* done) -> int {
     return 7;
 }
 
-// Plays the part of fbc for the tests of builds: tells a target, and creates the
-// output of a build with its own arguments in it, one per line. Accepts nothing else.
+auto readFile(const std::string& path) -> std::string {
+    std::ifstream in(path, std::ios::binary);
+    return { std::istreambuf_iterator(in), {} };
+}
+
+// Plays the part of fbc for one module. The object is a copy of the source, so that the
+// linker knows it, too. The source says what happens:
+//   #include "file"  is listed for -showincludes
+//   'error           fails with a message for that line
+//   'warning         only gives a message
+//   'wait            creates "<source>.started", and goes on when "<source>.go" is there
+auto compileModule(const std::vector<std::string>& arguments, const std::string& object) -> int {
+    const auto& source = arguments.back();
+    const auto text = readFile(source);
+    std::istringstream in(text);
+    std::string line;
+    int result = 0;
+    for (int number = 1; std::getline(in, line); number++) {
+        if (line.starts_with("#include ") && std::ranges::find(arguments, "-showincludes") != arguments.end()) {
+            std::printf(" |  %s\n", line.substr(10, line.size() - 11).c_str());
+        } else if (line == "'error") {
+            std::printf("%s(%d) error 1: broken\n", source.c_str(), number);
+            result = 1;
+        } else if (line == "'warning") {
+            std::printf("%s(%d) warning 1(0): doubtful\n", source.c_str(), number);
+        } else if (line == "'wait") {
+            std::ofstream { source + ".started" };
+            while (!std::filesystem::exists(source + ".go")) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
+    }
+    if (result == 0) {
+        std::ofstream(object, std::ios::binary) << text;
+    }
+    return result;
+}
+
+// Plays the part of fbc for the tests of builds: tells a target, compiles modules, and
+// creates the output of a build with its own arguments in it, one per line. An object with
+// 'gone in it can't be linked. Accepts nothing else.
 auto compile(const std::vector<std::string>& arguments) -> int {
-    const auto valueOf = [&](const std::string_view option, const std::string& otherwise) {
-        const auto it = std::ranges::find(arguments, option);
-        return it != arguments.end() && std::next(it) != arguments.end() ? *std::next(it) : otherwise;
+    const auto valueOf = [&](const std::string_view option, std::string value) { // the last one counts
+        for (std::size_t index = 1; index < arguments.size(); index++) {
+            if (arguments[index - 1] == option) {
+                value = arguments[index];
+            }
+        }
+        return value;
     };
     if (std::ranges::find(arguments, "-v") != arguments.end()) {
         const auto target = valueOf("-target", "win64");
+        std::puts("FreeBASIC Compiler - Version 1.2.3 (fake)");
         std::printf("target:       %s, x86-64, 64bit\nFBDEF __FB_%s__\n", target.c_str(), target == "win64" ? "WIN32" : "LINUX");
         return 0;
     }
+    if (std::ranges::find(arguments, "-c") != arguments.end()) {
+        return compileModule(arguments, valueOf("-o", ""));
+    }
     if (const auto output = valueOf("-x", ""); !output.empty()) {
+        for (const auto& argument : arguments) {
+            if (argument.ends_with(".o") && readFile(argument).contains("'gone")) {
+                std::printf("C:\\fb\\bin\\ld.exe: %s:fake:(.text+0x9): undefined reference to `gone'\n", argument.c_str());
+                return 1;
+            }
+        }
         std::ofstream out(output, std::ios::binary);
         for (const auto& argument : arguments) {
             out << argument << "\n";

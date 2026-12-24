@@ -54,9 +54,15 @@ e8Tz3kP=util.bi
 f2Yh7Qm=socket.bas
 [build]
 main=d4Rb9nW
-output=bin/<$profile>
+output=bin/<$target>
 includes=inc "third party/inc"
-[build/windows]
+[targets]
+a4Tn8Rw=Debug
+q7Lm2Xc=Release
+[targets/a4Tn8Rw]
+flags=-g -exx
+[targets/q7Lm2Xc]
+flags=-O 2
 subsystem=gui
 [dependencies]
 h3Vn5Qs=../engine/engine.fbp
@@ -113,12 +119,12 @@ as on Windows, items whose names differ in case only are read as one item.
 | Move a file | its line moves to another section |
 | Move a folder | its line moves; its contents stay as they are |
 
-### `[build]` and `[build/<layer>]`
+### `[build]`, `[targets]` and `[targets/<id>]`
 
 How to build the project. What the settings mean is described in
 [project-build.md](./project-build.md#build-settings). Only values that differ from
 the default are written, in the order of this table. A project with default settings
-has no `[build]`.
+has no `[build]`, and one without targets no `[targets]`.
 
 | Key | Value | Default |
 |---|---|---|
@@ -128,22 +134,23 @@ has no `[build]`.
 | `name`, `output` | text | empty |
 | `subsystem` | `console`, `gui` | not set |
 | `includes`, `defines` | list | empty |
-| `flags` | text | empty; `-g -exx` in `debug`, `-O 2` in `release` |
+| `flags` | text | empty |
+| `flagsOff` | text: flags of `[build]` that the target turns off. Only in a target | empty |
 | `libraries`, `libraryPaths` | list | empty |
 | `linkerFlags`, `assemblerFlags`, `cFlags`, `runDir`, `before`, `after` | text | empty |
 | `publicIncludes`, `publicDefines` | list | empty |
 
-- `main`, `type` and `oneCall` are only in `[build]`. The others can also be in a layer:
-  `[build/debug]`, `[build/release]`, `[build/windows]`, `[build/linux]`,
-  `[build/macos]`, `[build/dos]`, `[build/freebsd]`, written in this order.
-- An empty text is the same as none, except that `flags=` in `debug` or `release`
-  replaces the default.
+- `[targets]` has the name of each target by its id, in the order in which the user sees them. An
+  id is made like that of a file. Two targets never have the same name, ignoring case; of those that
+  do in a file, the later one is ignored.
+- `main`, `type` and `oneCall` are only in `[build]`. The others can also be in a target.
+- An empty text is the same as none: a target has then what `[build]` has.
 - **Lists** are separated by spaces. An item with a space, a tab or a quote is in double
   quotes, and a quote inside of these is doubled: `"TITLE=My app" "SAY=""hi"""`.
 - wxFileConfig writes a backslash as `\\`. A value that starts with a quote or a space is
   put in quotes as a whole, with `\"` for those inside. This matters for editing the file
   by hand: a single backslash is dropped, so use `/` in paths.
-- Unknown keys, layers and values are ignored and gone with the next save. So is `main`
+- Unknown keys and values are ignored and gone with the next save. So is `main`
   when the id is not a file of the project.
 
 Read and written into `BuildSettings` (`src/lib/workspace/BuildSettings.hpp`).
@@ -246,14 +253,17 @@ one.
 ### `options.ini` — choices of the user
 
 ```ini
-configuration=cfg-2
-profile=release
+target=q7Lm2Xc
 parameters=--level 3
+[configurations]
+default=cfg-1
+q7Lm2Xc=cfg-2
 ```
 
-- `configuration` — slug of the compiler configuration; empty for the active one.
-- `profile` — `debug` (default) or `release`.
+- `target` — id of the chosen target; missing for *Default*.
 - `parameters` — command line parameters for the program.
+- `[configurations]` — slug of the compiler configuration by the id of the target. A target
+  that isn't there has that of `default`, and without that it is the active one of FBIde.
 
 Written at once when a value changes, never otherwise. Read when the project is opened.
 Missing or invalid values have their default. The file is written as a whole, so the
@@ -292,8 +302,8 @@ folds=12,34                ; collapsed lines, only when the fold margin is on
 Per-file content here is **only** per-user runtime UI state (scroll, caret,
 folds). Project-meaningful state — encoding, line endings, type override —
 lives in the `.fbp`. So deleting `session.ini` loses only tabs and cursor
-positions. Without `options.ini` the user has to choose the compiler configuration
-and profile again.
+positions. Without `options.ini` the user has to choose the target and the
+compiler configurations again.
 
 - Keyed by `Project::Node::Id` (a short base-62 string). No paths; the
   project file is the source of truth for tree structure.

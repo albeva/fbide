@@ -70,6 +70,9 @@ struct RecordedOutput final {
  * compiled with the content of `files` as it is described here.
  */
 struct BuildRecord final {
+    /// Name of the file in the build folder.
+    static constexpr auto kFileName = "record.txt";
+
     FileState compiler {};
     std::vector<RecordedFile> files {};
     std::map<Project::Node::Id, RecordedModule> modules {};

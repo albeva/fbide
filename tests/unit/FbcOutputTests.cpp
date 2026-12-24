@@ -8,7 +8,7 @@
 //
 #include <gtest/gtest.h>
 #include "compiler/FbcOutput.hpp"
-#include "utils/PathConversions.hpp"
+#include "document/DocumentPath.hpp"
 
 using namespace fbide;
 namespace fs = std::filesystem;
@@ -229,4 +229,68 @@ TEST(FbcOutputTests, NoIncludes) {
     const auto includes = parseFbcIncludes(lines({ "src/a.bas" }), kRoot, "src/a.bas");
     EXPECT_TRUE(includes.files.empty());
     EXPECT_TRUE(includes.other.empty());
+}
+
+// ---------------------------------------------------------------------------
+// The linker
+// ---------------------------------------------------------------------------
+
+namespace {
+auto parseLink(const wxString& line) -> FbcMessage {
+    const LinkedObjects objects {
+        .folder = ".fbide/build/x/obj/",
+        .sources = {
+            { "main-a1.o", at("main.bas") },
+            { "my.obj-b2.o", at("src/my.obj.bas") },
+            { spellingKey(at("main.bas")), at("main.bas") },
+        },
+    };
+    return parseLinkerLine(line, kRoot, objects);
+}
+} // namespace
+
+TEST(FbcOutputTests, LinkerErrorNamesTheSource) {
+    auto msg = parseLink(R"(C:\my fb\bin\win64\ld.exe: .fbide/build/x/obj/my.obj-b2.o:fake:(.text+0x9): undefined reference to `gone')");
+    EXPECT_EQ(msg.severity, FbcSeverity::Error);
+    EXPECT_EQ(msg.file, at("src/my.obj.bas"));
+    EXPECT_EQ(msg.line, -1);
+    EXPECT_EQ(msg.text, "undefined reference to `gone'");
+
+    msg = parseLink(".fbide/build/x/obj/main-a1.o:fake:(.text+0x0): multiple definition of `DUP'; .fbide/build/x/obj/my.obj-b2.o:fake:(.text+0x14): first defined here");
+    EXPECT_EQ(msg.severity, FbcSeverity::Error);
+    EXPECT_EQ(msg.file, at("main.bas"));
+    EXPECT_EQ(msg.text.BeforeFirst(';'), "multiple definition of `DUP'");
+    EXPECT_TRUE(msg.text.Contains("my.obj.bas:fake") && !msg.text.Contains(".fbide")) << msg.text;
+}
+
+TEST(FbcOutputTests, LinkerErrorWithDebugInformation) {
+    auto msg = parseLink("/usr/bin/ld: .fbide/build/x/obj/main-a1.o: in function `HELLO':");
+    EXPECT_EQ(msg.severity, FbcSeverity::None); // the next line has the error
+    EXPECT_EQ(msg.file, at("main.bas"));
+    EXPECT_EQ(msg.text, "in function `HELLO':");
+
+#ifdef __WXMSW__
+    msg = parseLink(R"(C:\proj/MAIN.BAS:3: undefined reference to `gone')");
+#else
+    msg = parseLink("/proj/main.bas:3: undefined reference to `gone'");
+#endif
+    EXPECT_EQ(msg.severity, FbcSeverity::Error);
+    EXPECT_EQ(msg.file, at("main.bas"));
+    EXPECT_EQ(msg.line, 3);
+    EXPECT_EQ(msg.text, "undefined reference to `gone'");
+}
+
+TEST(FbcOutputTests, OtherLinesOfTheLinker) {
+    auto msg = parseLink(R"(C:\fb\bin\win64\ld.exe: cannot find -lnolib)");
+    EXPECT_EQ(msg.severity, FbcSeverity::Error);
+    EXPECT_TRUE(msg.file.empty());
+    EXPECT_EQ(msg.text, "cannot find -lnolib");
+    msg = parseLink("ld.exe: cannot find .fbide/build/x/obj/main-a1.o: No such file or directory");
+    EXPECT_EQ(msg.text, "cannot find main.bas: No such file or directory");
+    msg = parseLink(".fbide/build/x/obj/other.o: text"); // none of ours
+    EXPECT_TRUE(msg.file.empty());
+    EXPECT_EQ(msg.text, ".fbide/build/x/obj/other.o: text");
+    msg = parseLink("linking failed: 12");
+    EXPECT_EQ(msg.severity, FbcSeverity::None);
+    EXPECT_EQ(msg.text, "linking failed: 12");
 }

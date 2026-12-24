@@ -105,6 +105,20 @@ TEST_F(AsyncProcessTests, KilledWhileItWrites) {
 }
 
 #ifdef __WXMSW__
+TEST_F(AsyncProcessTests, KillEndsTheChildrenToo) {
+    // The child would create the file after two seconds.
+    auto* process = start("cmd /C \"cmd /C \"ping -n 3 127.0.0.1 >nul & echo x >" + m_done + "\"\"");
+    ASSERT_NE(process, nullptr);
+    pump(500);
+    const auto started = std::chrono::steady_clock::now();
+    process->kill();
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(100)); // doesn't wait
+    ASSERT_TRUE(pumpUntil([&] { return m_calls > 0; }, 1000));
+    EXPECT_NE(m_result.exitCode, 0);
+    pump(2500);
+    EXPECT_FALSE(wxFileExists(m_done));
+}
+
 TEST_F(AsyncProcessTests, DescendantThatKeepsThePipeOpenIsNotAwaited) {
     ASSERT_NE(start(R"(cmd /C "echo first& start /B ping -n 5 127.0.0.1")"), nullptr);
     ASSERT_TRUE(pumpUntil([&] { return m_calls > 0; }, 2500));

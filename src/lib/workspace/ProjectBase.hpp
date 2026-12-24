@@ -48,6 +48,8 @@ public:
         CompileAndRun = 1U << 1,
         Run = 1U << 2,
         QuickRun = 1U << 3,
+        Rebuild = 1U << 4,     ///< Also Clean.
+        CompileFile = 1U << 5, ///< When the active document is a source file.
     };
 
     /// Opaque strong-typed handle for a project instance, unique across the

@@ -7,6 +7,7 @@
 #pragma once
 #include "pch.hpp"
 #include "AsyncProcess.hpp"
+#include "BuildReport.hpp"
 #include "CompileCommand.hpp"
 #include "CompilerConfigCatalog.hpp"
 #include "workspace/Project.hpp"
@@ -20,9 +21,13 @@ enum class CompilerLogSection : std::size_t;
 /// One call of fbc.
 struct CompileJob final {
     CompileCommand command;
-    wxString directory;    ///< Folder to run fbc in. Its messages are relative to it.
-    wxString output;       ///< The file that it makes.
-    wxString runDirectory; ///< Folder to run the output in.
+    wxString directory;       ///< Folder to run fbc in. Its messages are relative to it.
+    wxString output {};       ///< The file that it makes. Empty when it only looks for errors.
+    wxString runDirectory {}; ///< Folder to run the output in.
+    /// Of a project: where to note that this has made the output, see `recordOutput`.
+    std::filesystem::path buildFolder {};
+    std::filesystem::path importLibrary {}; ///< See `Project::getImportLibraryPath`.
+    std::int64_t started = 0;               ///< See `startOneCall`. An older output isn't from this.
 
     /// Compile the standalone file `source` to an executable next to it.
     [[nodiscard]] static auto forFile(const wxString& source) -> CompileJob;
@@ -49,7 +54,9 @@ struct CompileJob final {
 /// Handles the compile-and-run lifecycle for a single project.
 ///
 /// All compilation and execution is asynchronous via AsyncProcess.
-/// Created by CompilerManager for each compile/run operation.
+/// Created by CompilerManager for each compile/run operation. Compiles with one
+/// call of fbc. When a project is built in steps, `BuildRunner` does that between
+/// `prepare` and `finishBuild`.
 class BuildTask final {
 public:
     NO_COPY_AND_MOVE(BuildTask)
@@ -70,6 +77,16 @@ public:
     /// via `CompilerManager::killProcess`).
     ~BuildTask();
 
+    /// Remember what is going to be built, and in which folder to `run` it after that. There is
+    /// nothing to run for the user until `finishBuild`.
+    void prepare(const wxString& output, const wxString& runDirectory, bool run);
+
+    /// The output was made: have the user's next Run start it, and run it now if that is wanted.
+    void finishBuild();
+
+    /// Keep `lock` until the compiler has ended.
+    void hold(std::unique_ptr<wxSingleInstanceChecker> lock) { m_lock = std::move(lock); }
+
     /// Do `job` asynchronously.
     void compile(const CompileJob& job);
 
@@ -81,6 +98,9 @@ public:
 
     /// Whether an async process is currently running.
     [[nodiscard]] auto isRunning() const -> bool { return m_running; }
+
+    /// Whether that is the compiler, not the program of the user.
+    [[nodiscard]] auto isCompiling() const -> bool { return m_compiling; }
 
     /// Is this a quickrun task?
     [[nodiscard]] auto isQuickRun() const -> bool { return m_isQuickRun; }
@@ -110,14 +130,8 @@ private:
     /// Handle run process completion.
     void onRunFinished(const ProcessResult& result);
 
-    /// Show compiler output in the console and jump to the first error.
-    void showErrors(const wxArrayString& output);
-
     /// Build the run command from config template and executable path.
     [[nodiscard]] auto buildRunCommand(const wxString& executablePath) const -> wxString;
-
-    /// Set the system-info section (FBIde version, fbc version, OS).
-    void appendSystemInfo();
 
     /// The compiler-log window — owns the section content and rendering.
     [[nodiscard]] auto compilerLog() const -> CompilerLog&;
@@ -128,6 +142,9 @@ private:
     /// Set status bar text from a locale path.
     void setStatus(const wxString& path) const;
 
+    /// Show how the build of a project ended, `path` in the locale, with what it reported.
+    void showOutcome(const wxString& path) const;
+
     /// Clear the status bar text (compile / run finished).
     void clearStatus() const;
 
@@ -136,15 +153,19 @@ private:
     ProjectBase::Id m_projectId;       ///< Tells `m_project` from a later one at the same address.
     Document* m_document;              ///< Document being built (validated via DocumentManager); null for a project.
     ResolvedCompilerConfig m_config;   ///< Snapshot captured at construction — stable across compile + run.
+    BuildReport m_report;              ///< Output list and log.
+    CompileJob m_job;                  ///< What is compiled.
     bool m_running = false;            ///< True while a process is in flight.
+    bool m_compiling = false;          ///< True while that is the compiler.
+    bool m_stopped = false;            ///< True when the user ended it.
     bool m_shouldRun = false;          ///< True when a successful compile should chain into run.
     bool m_isQuickRun = false;         ///< True for QuickRun (compile to temp file + run).
-    wxString m_buildDir;               ///< Working directory of the compiler.
     wxString m_compiledFile;           ///< Path of the file that is compiled or run.
     wxString m_runDirectory;           ///< Folder to run the compiled file in.
     Project::BuildInputs m_inputs;     ///< What a project is built with, to notice when that changes meanwhile.
-    wxString m_fbcVersion;             ///< Active config's fbc version, probed before the async compile.
     AsyncProcess* m_process = nullptr; ///< In-flight async process (self-deleting).
+    /// Keeps other FBIdes from building the project.
+    std::unique_ptr<wxSingleInstanceChecker> m_lock;
 };
 
 } // namespace fbide

@@ -51,6 +51,9 @@ TEST(FbcDefinesTests, Target) {
     lines.Add("target:       linux-x86_64, x86-64, 64bit");
     lines.Add("backend:      gcc");
     EXPECT_EQ(parseFbcTarget(lines), (BuildTarget { .name = "linux-x86_64", .platform = BuildPlatform::Linux }));
+    EXPECT_EQ(parseFbcVersion(lines), lines[0]);
+    lines.RemoveAt(0);
+    EXPECT_EQ(parseFbcVersion(lines), "");
 }
 
 TEST(FbcDefinesTests, PlatformOfTheTarget) {

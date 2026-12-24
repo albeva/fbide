@@ -14,7 +14,8 @@ its state and adds what the next one needs to know under [Notes](#notes).
 | [2A](#2a-layers-profile-and-intellisense) | Layers, profile, IntelliSense | done |
 | [2B](#2b-settings-dialog) | Settings dialog | done |
 | [3A](#3a-build-plan) | Build plan and record | done |
-| [3B](#3b-build-runner) | Build runner, progress, new commands | open |
+| [3B](#3b-build-runner) | Build runner, progress, new commands | done |
+| [3C](#3c-targets) | Targets instead of platforms and profiles | open |
 | [4](#4-commands-and-resources) | Commands and resources | open |
 | [5A](#5a-build-dependencies) | Build dependencies | open |
 | [5B](#5b-dependencies-in-the-tree) | Dependencies in the tree | open |
@@ -145,14 +146,28 @@ build.
 - `BuildRunner` runs the plan with several processes. Progress, messages per module and log
   as described under *Feedback*. Stop ends everything.
 - Rebuild, Clean and Compile File in menu, shortcuts and layout.
-- `BuildTask::startCompiler` asks `fbc` for its version synchronously at the start of each
-  build. That has to go when the build runner replaces it.
+- No synchronous question for the version of `fbc` at the start of a build.
 - Setting for the number of processes, next to the other compiler settings of FBIde.
 - Checkbox *Build in one call* on the page General of Project Settings.
 
 *Accepted when* a change to a `.bi` compiles exactly the modules that include it, a second
 build starts no compiler, all errors of several broken modules are shown, and Stop during a
 large build leaves a state from which the next build is correct.
+
+### 3C Targets
+
+Replaces the fixed platforms and profiles of 2A and 2B, before anything else builds on them.
+
+- `BuildSettings` has *Default* and a list of targets. Inheritance, tags, storage in `.fbp` and
+  `options.ini`, build folder and compiler configuration per target as in the design. No reading of
+  the old sections, as no released version has written them.
+- Page *Build*: list with its buttons, and what is inherited or changed.
+- One dropdown in the toolbar, and the same in the status bar.
+- A new project gets Debug and Release.
+
+*Accepted when* targets can be added, copied, renamed, removed and sorted; every kind of setting shows
+where it comes from and goes back to *Default*; a target can turn off `-g`; and nothing is left in the
+code of platforms as layers or of profiles.
 
 ## Phase 4: commands and resources
 
@@ -260,14 +275,12 @@ src/multi.bas
 - A message about an included file is printed between the lines of the tree.
 - `parseFbcIncludes` is for a call with one source. Its files go to
   `finishCompile`.
-- `BuildTask::showErrors` resolves against `m_buildDir`, so that has to be the folder `fbc`
-  runs in (1C: the project root). It jumps to the first error that has a line and a file.
 
 ### From 1C: build and run a project
 
 | What | Where |
 |---|---|
-| Start a build: which project or file, saving, questions, checks | `CompilerManager::build`, `prepareProject` |
+| Start a build: which project or file, saving, questions, checks | `CompilerManager::build`, `buildProject`, `prepareProject` |
 | Command, folder and output of one `fbc` call | `CompileJob::forProject`, `forFile` (`compiler/BuildTask.hpp`) |
 | Arguments in place of `<$file>`, with quotes | `CompileCommand::makeProject` |
 | What the commands can do | `Project::getCapabilities`; `UIManager::syncBuildCommands` shows it |
@@ -285,13 +298,6 @@ For all packages:
   project (`InstanceHandler` refuses that only for a modal `wxDialog`). Use nothing of the
   project after a question before `CompilerManager::isOpen` says it is still there.
 - `BuildTask::getProject` compares the id too, as a new project can get the same address.
-- After a failed build the previous program is still there, and Run starts it.
-
-For 3B:
-
-- `CompilerManager::prepareProject` has all that has to happen before `fbc` starts. The check
-  for a second file named like the main file is needed for one call only.
-
 - `AsyncProcess` has the output of a process only at its end, stdout before stderr. Each
   running process looks at its pipes every 10 ms, on the UI thread.
 - The tree looks at the files once after several were saved: not at once, but as soon as the
@@ -312,7 +318,7 @@ For 5A: `-dll` also makes the import library `lib<name>.dll.a` next to the `.dll
 | What a build depends on besides the files | `Project::getBuildInputs`; `getArtefact` is empty when it differs from the last build |
 | Include folders and defines of a document | `DocumentManager::compilerInputs` |
 | Profile dropdown, and its part of the status bar menu | `CompilerManager::createProfileCombo`, `setProfile`, `buildConfigurationMenu` |
-| A compiler for tests | `compile` in `tests/ui/uimain.cpp`: `ui-tests` plays `fbc` and writes its arguments to the output. `ProjectBuildTests::useFakeCompiler` turns it on |
+| A compiler for tests | `compile` in `tests/ui/uimain.cpp`: `ui-tests` plays `fbc` and writes its arguments to the output. Comments in a source make it fail, warn or wait, see `compileModule`. `ProjectBuildTests::useFakeCompiler` turns it on |
 
 For all packages:
 
@@ -322,8 +328,6 @@ For all packages:
   Include and library folders must not have quotes around them.
 - Only the dialog checks that `BuildLayer::name` can be a file name (`isValidOutputName`). A
   `.fbp` edited by hand can have anything there.
-
-For 3B:
 
 - `CompilerManager::waitForTarget` delays a build until the target is known. The UI is in the
   state `Compiling` meanwhile, and `m_task` is null or an old one.
@@ -353,11 +357,7 @@ For all packages:
 
 - A new flag with a checkbox is one line in `kKnownFlags` and a text in
   `[project/settings/flags]`.
-- `BuildSettings` is assigned once, on OK. What has no field, such as `oneCall`, `before`,
-  `after` and the dependencies, keeps its value.
-
-For 3B: *Build in one call* is a checkbox on `ProjectGeneralPage`, bound to
-`m_settings.oneCall`.
+- `BuildSettings` is assigned once, on OK. What has no field, such as `before`, `after` and the dependencies, keeps its value.
 
 For 4: a tab is a value in `ProjectBuildPage::Tab`, in the order of the tabs, and a function
 that calls `page()`. In it, `textRow` with `&BuildLayer::before` makes a field that is loaded,
@@ -380,40 +380,19 @@ All in `src/lib/compiler/`, without processes and UI.
 | Arguments that both ways to build share | `makeOutputArguments`, `makePathArgument` (`BuildTask.hpp`) |
 | Tests with a real compiler | `BuildPlanFbcTests`, with its path in `FBIDE_TEST_FBC` |
 
-For 3B, a build in this order:
-
-1. Save files, run the checks of `CompilerManager::prepareProject`, and create the output folder.
-   With one module, or `oneCall`, build with `CompileJob::forProject` and stop here.
-2. `lockBuildFolder(project.getBuildFolder())`, kept until the end of the build. Null: another
-   FBIde builds this project now.
-3. `BuildRecord::load(getBuildFolder() / "record.txt", root)`. Load it for each build, don't keep it.
-4. `planBuild`. When `unreadable` has a name, say so and stop. No `link` means *Up to date*;
-   then `compile` is empty too.
-5. Start the steps of `compile`, in any order, in the folder `directory`. When one ends with exit
-   code 0: `parseFbcIncludes`, then `finishCompile` with all its files, also those that aren't
-   there. False means that no object was made: treat it as an error. After an error call nothing.
-6. When all have succeeded, run `link->command`, then `finishLink`, also with false as an error.
-7. `record.save`, however the build ended: done, failed or stopped. Without it the next build is
-   correct, but does the work again.
-
 - `planBuild` and the two `finish` functions change the record, so call them on the UI thread and use
   the same plan and record for the whole build. `planBuild` also writes to the build folder.
 - The project may be closed or changed while the steps run: they need only the plan and the record.
-- A `finishCompile` takes 4 ms with 140 included files, more for the first one.
-- *Clean* deletes the folder `getBuildFolder` with the lock held, and the output with
-  `importLibrary`. The next `planBuild` creates the folder.
+- A `finishCompile` takes 4 ms with 80 to 140 included files. The first one of a build, which hashes
+  them all, takes 11 ms in a release build: `fbc` has just read the files, so they are in the cache of
+  the system. Only a debug build is slow at it.
 - After a build in one call the record of an earlier build in steps still fits its objects, but not
   the output. So going back links again.
-- The linker names objects, such as `main-d4Rb9nW.o`. `CompileStep::object` has the path for the
-  source of each step, but only of those that are compiled now. The id is that of the node.
-- With about 500 modules linking fails on Windows with "error 91: Executable not found". The user needs
-  another explanation than that.
-- Compile File needs a step of its own: without the record, and with the object in another place.
-- `BuildTask` has the folder and the inputs of a build in `m_inputs`, for Run. The new runner needs
-  the same.
 
 For 4:
 
+- Icons, manifests and other files that a `.rc` names are not in the output of `-showincludes`. So
+  phase 4 has to notice itself when they change.
 - Call `finishLink` after the command *after*, as that may change the output, for example by
   packing it. Else the next build links again.
 - Objects of resource files go to `linkArguments` in `planBuild`. A `.rc` in the flags is passed to
@@ -426,3 +405,52 @@ For 5A:
 - Build a dependency before calling `planBuild` for the project that uses it.
 - Each project has its own build folder, lock and record. The folder has the name of the profile
   that is chosen in that project, see `getBuildLayer` above.
+
+### From 3B: build runner
+
+All in `src/lib/compiler/`.
+
+| What | Where |
+|---|---|
+| Order of a build: questions, lock, Clean for Rebuild, then one call or steps | `CompilerManager::buildProject` |
+| Run the steps of a plan | `BuildRunner`. `next` starts what can be started, `onDone` gets each result, `finish` is the end of every build |
+| What Run starts after the build | `BuildTask::prepare` forgets the last program, `finishBuild` sets the new one and runs it. `m_task` exists for a build in steps, too |
+| Output list, jump to the first error, summary | `BuildReport` |
+| Messages of the linker, with sources in place of objects | `parseLinkerLine`, with `LinkStep::objects` |
+| Clean, Compile File, record of a build in one call | `cleanBuild`, `makeCheck`, `recordOutput` (`BuildPlan.hpp`) |
+| Closing the project, closing FBIde | `CompilerManager::stopBuild`, `shutDown` |
+
+For all packages:
+
+- The callback of `AsyncProcess` runs before `exec` returns when the process can't be started.
+- A message box or a file that is opened runs an event loop, in which other compilers can end. So
+  `BuildRunner` records a result before it shows its messages, and `next` checks that the build
+  still runs.
+- `AsyncProcess` with `redirect` is for compilers: it has a lower priority on Windows, and `kill`
+  ends the children by a job object. `kill` returns at once; the callback comes later.
+- After a jump into an include that isn't in the project, that file is active and counts as a standalone
+  one, so Compile builds it and not the project.
+- Not tested on Linux and macOS: that Stop ends the children there. wxWidgets kills the process group,
+  which `fbc` and its children share.
+
+For 4:
+
+- The command *before* belongs in front of `planBuild` in `buildProject`, as it may write sources. The
+  lock has to be held already. It is asynchronous, so the rest has to go on in its callback, where the
+  project may be gone or changed.
+- The command *after* belongs between a successful link and `finishLink`, in `BuildRunner::onLinked`.
+  *Up to date* has no link, so nothing runs then.
+- For a project in one call `BuildTask` needs both, too. Its `recordOutput` has to come after the
+  command *after*, else Clean doesn't recognise the output.
+- The command for the linker is limited on Windows: with names like `src/mod001.bas` it worked for 601
+  modules, and not for 901. Resource files count as well. `BuildRunner::onLinked` explains the failure.
+
+For 5A:
+
+- `BuildRunner` builds one project and calls `onSuccess` at its end. A dependency can be built by one
+  runner after another: `onSuccess` is the last thing a runner does, but the runner is still on the
+  stack, so it must not be destroyed there. `BuildReport::start` empties the list and the log, which
+  must happen only once then.
+- `CompilerManager::prepareProject`, `lockBuild` and `clean` take a project, but `stopBuild` compares
+  with the project of `m_task`.
+- Clean and Rebuild act on the open project only.

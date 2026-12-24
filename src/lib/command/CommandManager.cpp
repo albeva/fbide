@@ -82,6 +82,9 @@ wxBEGIN_EVENT_TABLE(CommandManager, wxEvtHandler)
     EVT_MENU(+CommandId::CompileAndRun, CommandManager::onCompileAndRun)
     EVT_MENU(+CommandId::Run,           CommandManager::onRun)
     EVT_MENU(+CommandId::QuickRun,      CommandManager::onQuickRun)
+    EVT_MENU(+CommandId::CompileFile,   CommandManager::onCompileFile)
+    EVT_MENU(+CommandId::Rebuild,       CommandManager::onRebuild)
+    EVT_MENU(+CommandId::Clean,         CommandManager::onClean)
     EVT_MENU(+CommandId::KillProcess,   CommandManager::onKillProcess)
     EVT_MENU(+CommandId::CmdPrompt,     CommandManager::onCmdPrompt)
     EVT_MENU(+CommandId::Parameters,    CommandManager::onParameters)
@@ -107,6 +110,7 @@ CommandManager::CommandManager(Context& ctx)
         CommandEntry { .name="menus.help",   .kind = wxITEM_DROPDOWN },
         // commands
         CommandEntry { .id = +CommandId::About,            .name="about" },
+        CommandEntry { .id = +CommandId::Clean,            .name="clean" },
         CommandEntry { .id = +CommandId::Close,            .name="close" },
         CommandEntry { .id = +CommandId::CloseAll,         .name="closeAll" },
         CommandEntry { .id = +CommandId::CloseProject,     .name="closeProject", .enabled = false },
@@ -114,6 +118,7 @@ CommandManager::CommandManager(Context& ctx)
         CommandEntry { .id = +CommandId::Comment,          .name="comment" },
         CommandEntry { .id = +CommandId::Compile,          .name="compile" },
         CommandEntry { .id = +CommandId::CompileAndRun,    .name="compileAndRun" },
+        CommandEntry { .id = +CommandId::CompileFile,      .name="compileFile" },
         CommandEntry { .id = +CommandId::CompilerLog,      .name="compilerLog" },
         CommandEntry { .id = +CommandId::Configuration,    .name="configuration", .kind = wxITEM_DROPDOWN },
         CommandEntry { .id = +CommandId::Copy,             .name="copy" },
@@ -139,6 +144,7 @@ CommandManager::CommandManager(Context& ctx)
         CommandEntry { .id = +CommandId::QuickRun,         .name="quickRun" },
         CommandEntry { .id = +CommandId::KillProcess,      .name="killProcess" },
         CommandEntry { .id = +CommandId::Quit,             .name="quit"  },
+        CommandEntry { .id = +CommandId::Rebuild,          .name="rebuild" },
         CommandEntry { .id = +CommandId::RecentFiles,      .name="recentFiles", .kind = wxITEM_DROPDOWN },
         CommandEntry { .id = +CommandId::ClearRecentFiles, .name="clearRecentFiles" },
         CommandEntry { .id = +CommandId::Redo,             .name="redo" },
@@ -436,6 +442,18 @@ void CommandManager::onRun(wxCommandEvent&) {
 
 void CommandManager::onQuickRun(wxCommandEvent&) {
     m_ctx.getCompilerManager().quickRun();
+}
+
+void CommandManager::onCompileFile(wxCommandEvent&) {
+    m_ctx.getCompilerManager().compileFile();
+}
+
+void CommandManager::onRebuild(wxCommandEvent&) {
+    m_ctx.getCompilerManager().rebuild();
+}
+
+void CommandManager::onClean(wxCommandEvent&) {
+    m_ctx.getCompilerManager().clean();
 }
 
 void CommandManager::onKillProcess(wxCommandEvent&) {

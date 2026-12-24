@@ -175,6 +175,12 @@ private:
     void onRun(wxCommandEvent& event);
     /// `Quick Run` — compile to a temp file and run.
     void onQuickRun(wxCommandEvent& event);
+    /// `Compile File` — look for errors in the active file of the project.
+    void onCompileFile(wxCommandEvent& event);
+    /// `Rebuild` — clean the project, then compile it.
+    void onRebuild(wxCommandEvent& event);
+    /// `Clean` — delete what builds of the project have made.
+    void onClean(wxCommandEvent& event);
     /// `Kill Process` — abort the running build or program.
     void onKillProcess(wxCommandEvent& event);
     /// `Command Prompt` — open a terminal in the active doc's directory.

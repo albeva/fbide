@@ -5,18 +5,15 @@
 // https://github.com/albeva/fbide
 //
 #include "BuildTask.hpp"
-#include <cmake/config.hpp>
+#include "BuildPlan.hpp"
 #include "CompilerManager.hpp"
-#include "FbcOutput.hpp"
 #include "RunCommand.hpp"
 #include "app/Context.hpp"
 #include "config/ConfigManager.hpp"
 #include "document/Document.hpp"
 #include "document/DocumentManager.hpp"
 #include "document/DocumentPath.hpp"
-#include "editor/Editor.hpp"
 #include "ui/CompilerLog.hpp"
-#include "ui/OutputConsole.hpp"
 #include "ui/UIManager.hpp"
 #include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
@@ -83,6 +80,8 @@ auto CompileJob::forProject(
         .directory = toWxString(root),
         .output = toWxString(project.getOutputPath(target)),
         .runDirectory = toWxString(project.getRunDirectory(target)),
+        .buildFolder = project.getBuildFolder(),
+        .importLibrary = project.getImportLibraryPath(target),
     };
 }
 
@@ -106,7 +105,8 @@ BuildTask::BuildTask(Context& ctx, ProjectBase& project, Document* source)
 , m_project(&project)
 , m_projectId(project.getId())
 , m_document(source)
-, m_config(project.getCompilerConfig(source)) {}
+, m_config(project.getCompilerConfig(source))
+, m_report(ctx) {}
 
 BuildTask::~BuildTask() {
     if (m_process != nullptr) {
@@ -119,15 +119,59 @@ BuildTask::~BuildTask() {
 // ---------------------------------------------------------------------------
 
 void BuildTask::compile(const CompileJob& job) {
-    m_shouldRun = false;
-    m_isQuickRun = false;
+    prepare(job.output, job.runDirectory, false);
     startCompiler(job);
 }
 
 void BuildTask::compileAndRun(const CompileJob& job, const bool quickRun) {
-    m_shouldRun = true;
     m_isQuickRun = quickRun;
+    prepare(job.output, job.runDirectory, true);
     startCompiler(job);
+}
+
+void BuildTask::prepare(const wxString& output, const wxString& runDirectory, const bool run) {
+    m_compiledFile = output;
+    m_runDirectory = runDirectory;
+    m_shouldRun = run;
+    auto* project = getProject();
+    if (project == nullptr || output.empty() || m_isQuickRun) {
+        return; // a quick run makes another program than the one for Run
+    }
+    if (!project->isEphemeral()) {
+        m_inputs = static_cast<const Project*>(project)->getBuildInputs();
+    }
+    // Else Run after a failed build would start an older program without a word.
+    project->setArtefact(getDocument(), {});
+}
+
+void BuildTask::finishBuild() {
+    // Record the output with the project it was built for, so that `CompilerManager::run`
+    // can find it. The user may have switched to another document while the compiler ran, or
+    // to another profile: then this isn't what Run should start.
+    auto* project = getProject();
+    if (project == nullptr) {
+        clearStatus(); // closed since: nothing more runs
+        return;
+    }
+    if (!m_isQuickRun && (project->isEphemeral() || static_cast<const Project*>(project)->getBuildInputs() == m_inputs)) {
+        project->setArtefact(getDocument(), toFsPath(m_compiledFile));
+    }
+    if (!m_shouldRun) {
+        return;
+    }
+
+    // A successful compile does not guarantee a runnable executable: a library
+    // build (e.g. #cmdline "-dll") produces no exe at the expected path. Alert
+    // instead of trying to run a file that was never created.
+    if (!wxFileExists(m_compiledFile)) {
+        compilerLog().add(CompilerLogSection::RunResult, m_ctx.tr("messages.noExecutable"));
+        clearStatus();
+        cleanupTempFiles();
+        wxMessageBox(m_ctx.tr("messages.noExecutable"), m_ctx.tr("common.message"), wxICON_EXCLAMATION);
+        return;
+    }
+
+    run(m_compiledFile, m_runDirectory, m_isQuickRun);
 }
 
 void BuildTask::run(const wxString& executablePath, const wxString& directory, const bool quickRun) {
@@ -147,11 +191,6 @@ void BuildTask::run(const wxString& executablePath, const wxString& directory, c
     }
 
     const auto cmdStr = buildRunCommand(executablePath);
-
-    // A standalone run (not chained from a compile) starts a fresh log.
-    if (!m_shouldRun) {
-        compilerLog().clear();
-    }
     compilerLog().add(CompilerLogSection::RunCommand, cmdStr);
 
     m_running = true;
@@ -172,21 +211,8 @@ void BuildTask::run(const wxString& executablePath, const wxString& directory, c
 // ---------------------------------------------------------------------------
 
 void BuildTask::startCompiler(const CompileJob& job) {
-    auto* project = getProject();
-    if (project == nullptr) {
-        return;
-    }
-
-    m_buildDir = job.directory;
-    m_compiledFile = job.output;
-    m_runDirectory = job.runDirectory;
-    if (!project->isEphemeral()) {
-        m_inputs = static_cast<const Project*>(project)->getBuildInputs();
-    }
-
-    // Prepare UI
-    auto& ui = m_ctx.getUIManager();
-    ui.getOutputConsole().clear();
+    m_job = job;
+    m_report.start();
 
     // Build command. The resolved config is captured at task construction
     // so a mid-build catalog change (e.g. user editing settings) cannot
@@ -195,33 +221,27 @@ void BuildTask::startCompiler(const CompileJob& job) {
     // ensureCompilable before this task is created.
     const auto cmdStr = job.command.build(m_config, m_ctx.getConfigManager());
 
-    compilerLog().clear();
     compilerLog().add(CompilerLogSection::CompilerCommand, cmdStr);
 
-    // Arm the running state *before* the synchronous probe below. The probe
-    // pumps a nested event loop, so a Compile/Run command dispatched inside it
-    // would otherwise see isRunning() == false, pass CompilerManager's re-entry
-    // guard, and replace m_task — freeing the BuildTask whose startCompiler is
-    // still on the stack. Setting it here makes that re-entry a no-op.
     m_running = true;
+    m_compiling = true;
     m_ctx.getUIManager().setCompilerState(UIState::Compiling);
     setStatus("status.compiling");
 
-    // Probe the active config's compiler version *before* launching the async
-    // compile. probeCompilerVersion runs a synchronous wxExecute (with its own
-    // nested event loop); calling it from onCompileFinished would re-enter wx's
-    // child-process machinery inside the compile process's OnTerminate handler
-    // and deadlock. appendSystemInfo() reads the cached value instead.
-    m_fbcVersion = m_ctx.getCompilerManager().probeCompilerVersion(m_config.path);
-    m_process = AsyncProcess::exec(cmdStr, m_buildDir, true, [&](const ProcessResult& result) {
+    // The log has the version of the compiler. It is known already, or soon.
+    m_ctx.getCompilerManager().askTarget(m_config, [] {});
+    m_process = AsyncProcess::exec(cmdStr, job.directory, true, [&](const ProcessResult& result) {
         m_process = nullptr;
         m_ctx.getUIManager().setCompilerState(UIState::None);
         m_running = false;
+        m_compiling = false;
         onCompileFinished(result);
     });
 }
 
 void BuildTask::onCompileFinished(const ProcessResult& result) {
+    auto lock = std::move(m_lock); // until the output is recorded
+
     // Capture the compiler output verbatim and route it to the console.
     if (!result.output.empty()) {
         wxString outputText;
@@ -235,54 +255,36 @@ void BuildTask::onCompileFinished(const ProcessResult& result) {
             outputText << line;
         }
         compilerLog().add(CompilerLogSection::CompilerOutput, outputText);
-        showErrors(result.output);
+        m_report.addMessages(readMessages(result.output, toFsPath(m_job.directory)), getProject() != nullptr);
     }
 
     if (!result) {
         compilerLog().add(CompilerLogSection::CompileResult, m_ctx.tr("dialogs.log.failureMessage"));
-        appendSystemInfo();
-        clearStatus();
+        m_report.addSystemInfo(m_config);
+        showOutcome(m_stopped ? "project.build.stopped" : "project.build.failed");
         cleanupTempFiles();
         return;
     }
 
-    auto generatedLine = m_ctx.tr("dialogs.log.generatedExecutable");
-    generatedLine.Replace("{path}", m_compiledFile);
-    compilerLog().add(
-        CompilerLogSection::CompileResult,
-        m_ctx.tr("dialogs.log.successMessage") + "\n" + generatedLine
-    );
-
-    appendSystemInfo();
-
-    // Record the produced executable with the project it was built for, so
-    // subsequent run() invocations (without a fresh compile) can find it. The
-    // user may have switched to another document while the compiler ran, or to
-    // another profile: then this isn't what Run should start. Neither is what was
-    // built before, as this may have overwritten it.
-    auto* project = getProject();
-    if (project != nullptr) {
-        const bool isCurrent = project->isEphemeral() || static_cast<const Project*>(project)->getBuildInputs() == m_inputs;
-        project->setArtefact(getDocument(), isCurrent ? toFsPath(m_compiledFile) : std::filesystem::path {});
-    }
-
-    if (!m_shouldRun || project == nullptr) {
-        clearStatus(); // compile-only, or closed since: nothing more runs
+    if (m_job.output.empty()) {
+        compilerLog().add(CompilerLogSection::CompileResult, m_ctx.tr("dialogs.log.successMessage"));
+        m_report.addSystemInfo(m_config);
+        showOutcome("project.build.checked");
         return;
     }
-
-    // A successful compile does not guarantee a runnable executable: a library
-    // build (e.g. #cmdline "-dll") produces no exe at the expected path. Alert
-    // instead of trying to run a file that was never created.
-    if (!wxFileExists(m_compiledFile)) {
-        compilerLog().add(CompilerLogSection::RunResult, m_ctx.tr("messages.noExecutable"));
-        clearStatus();
-        cleanupTempFiles();
-        wxMessageBox(m_ctx.tr("messages.noExecutable"), m_ctx.tr("common.message"), wxICON_EXCLAMATION);
-        return;
+    auto outcome = m_ctx.tr("dialogs.log.successMessage");
+    if (m_job.buildFolder.empty() || recordOutput(m_job)) {
+        auto generatedLine = m_ctx.tr("dialogs.log.generatedExecutable");
+        generatedLine.Replace("{path}", m_compiledFile);
+        outcome += "\n" + generatedLine;
+    } else {
+        m_compiledFile.clear(); // what has its name is not from this build
     }
-
-    run(m_compiledFile, m_runDirectory, m_isQuickRun);
+    lock.reset();
+    compilerLog().add(CompilerLogSection::CompileResult, outcome);
+    m_report.addSystemInfo(m_config);
+    showOutcome("project.build.done");
+    finishBuild();
 }
 
 void BuildTask::onRunFinished(const ProcessResult& result) {
@@ -318,41 +320,6 @@ void BuildTask::onRunFinished(const ProcessResult& result) {
 }
 
 // ---------------------------------------------------------------------------
-// Compiler output
-// ---------------------------------------------------------------------------
-
-void BuildTask::showErrors(const wxArrayString& output) {
-    auto& console = m_ctx.getUIManager().getOutputConsole();
-
-    // show console first, then populate it, otherwise glitches happen
-    m_ctx.getUIManager().showConsole(true);
-    const auto thaw = FreezeLock(&console);
-
-    const auto directory = toFsPath(m_buildDir);
-    bool navigated = getProject() == nullptr; // closed since: leave its files closed
-
-    for (const auto& line : output) {
-        if (line.empty()) {
-            continue;
-        }
-
-        auto message = parseFbcLine(line, directory);
-        const bool hasFile = !message.file.empty() && wxFileExists(toWxString(message.file));
-        if (!hasFile) {
-            // Show the whole line, with nothing to click on.
-            message = { .severity = message.severity, .text = line };
-            message.text.Replace("\t", "  ");
-        }
-        console.addItem(message);
-
-        if (!navigated && hasFile && message.severity == FbcSeverity::Error && message.line != -1) {
-            m_ctx.getCompilerManager().goToError(message.line, toWxString(message.file));
-            navigated = true;
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
@@ -363,23 +330,14 @@ auto BuildTask::buildRunCommand(const wxString& executablePath) const -> wxStrin
     return RunCommand::makeDefault(executablePath).build(m_config, project != nullptr ? project->getParameters() : wxString {});
 }
 
-void BuildTask::appendSystemInfo() {
-    wxString info = m_ctx.tr("dialogs.log.fbidePrefix") + wxString(cmake::project.version);
-    if (!m_fbcVersion.empty()) {
-        info << "\n" << m_ctx.tr("dialogs.log.fbcPrefix") + m_fbcVersion;
-    }
-    info << "\n" << m_ctx.tr("dialogs.log.osPrefix") + wxGetOsDescription();
-    compilerLog().add(CompilerLogSection::SystemInfo, info);
-}
-
 void BuildTask::cleanupTempFiles() {
-    if (not m_isQuickRun || not wxDirExists(m_buildDir)) {
+    if (not m_isQuickRun || not wxDirExists(m_job.directory)) {
         return;
     }
 
     wxFileName file { TEMPNAME };
     file.ClearExt();
-    const auto base = m_buildDir + wxFileName::GetPathSeparator() + file.GetFullName();
+    const auto base = m_job.directory + wxFileName::GetPathSeparator() + file.GetFullName();
     constexpr std::array exts {
         ".BAS",
         ".exe",
@@ -395,7 +353,7 @@ void BuildTask::cleanupTempFiles() {
             wxRemoveFile(path);
         }
     }
-    m_buildDir.clear();
+    m_job.directory.clear();
 }
 
 auto BuildTask::getProject() const -> ProjectBase* {
@@ -408,12 +366,19 @@ auto BuildTask::getDocument() const -> Document* {
 
 void BuildTask::kill() {
     if (m_process != nullptr) {
+        m_stopped = true;
         m_process->kill();
     }
 }
 
 void BuildTask::setStatus(const wxString& path) const {
     m_ctx.getUIManager().getMainFrame()->SetStatusText(m_ctx.tr(path));
+}
+
+void BuildTask::showOutcome(const wxString& path) const {
+    // Nothing for a standalone file.
+    const bool isProject = m_document == nullptr;
+    m_ctx.getUIManager().getMainFrame()->SetStatusText(isProject ? m_report.summary(m_ctx.tr(path)) : wxString {});
 }
 
 void BuildTask::clearStatus() const {

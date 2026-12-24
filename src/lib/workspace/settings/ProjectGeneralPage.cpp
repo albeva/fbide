@@ -52,6 +52,9 @@ void ProjectGeneralPage::create() {
             });
             return type;
         }));
+        const auto oneCall = checkBox(m_settings.oneCall, tr("oneCall"));
+        oneCall->SetName("oneCall");
+        oneCall->SetToolTip(tr("oneCallNote"));
     });
     vbox(tr("computer"), { .margin = false }, [&] {
         labels.push_back(row("configuration", [&] {

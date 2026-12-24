@@ -372,6 +372,7 @@ auto WorkspaceManager::confirmCloseProject() -> bool {
 }
 
 void WorkspaceManager::dropProject() {
+    m_ctx.getCompilerManager().stopBuild(*m_project);
     pauseProjectSave(true); // not while only some of the documents are open
     // This keeps a persistent-project document alive (editor-less) under its node;
     // the documents are destroyed with the project below.

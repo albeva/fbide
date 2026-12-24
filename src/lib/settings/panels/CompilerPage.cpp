@@ -92,7 +92,11 @@ void CompilerPage::create() {
     // user bails.
     m_compilerSnapshot = getContext().getConfigManager().config().at("compiler").clone();
 
+    m_processes = getContext().getConfigManager().config().get_or(CompilerManager::kProcessesKey, 0);
+
     buildConfigurationsGroup();
+    const auto count = wxString::Format(tr("processes"), CompilerManager::defaultProcessCount());
+    spinCtrl(m_processes, count, 0, 256)->SetName("processes");
     SetSizerAndFit(currentSizer());
 
     refreshList();
@@ -141,6 +145,7 @@ void CompilerPage::apply() {
     // so `apply()` stands on its own. `commitFieldOverrides()` is
     // idempotent, so the repeat is harmless.
     commitFieldOverrides();
+    getContext().getConfigManager().config()["build"]["processes"] = m_processes;
     getContext().getCompilerManager().refreshConfigurationCombo();
 }
 

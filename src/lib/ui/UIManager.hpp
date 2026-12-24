@@ -210,8 +210,7 @@ private:
     // applies the fine-grained mask (CanUndo, has selection, clipboard,
     // etc.) via `CommandEntry::setForceDisabled`.
     //
-    // Build commands (Compile / CompileAndRun / Run / QuickRun /
-    // KillProcess) are intentionally NOT here — they are driven by
+    // Build commands (`kBuildCommandIds` and KillProcess) are intentionally NOT here — they are driven by
     // `syncBuildCommands` from the active `ProjectBase`'s capabilities
     // plus `m_compilerState`. FB-only edit operations (Comment /
     // Uncomment / Format / Subs) live in `kFreeBasicEditCommandIds`
@@ -263,6 +262,9 @@ private:
         CommandId::CompileAndRun,
         CommandId::Run,
         CommandId::QuickRun,
+        CommandId::CompileFile,
+        CommandId::Rebuild,
+        CommandId::Clean,
     };
 
     /// What goes along with building, whatever the capabilities and also during

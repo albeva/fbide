@@ -901,12 +901,13 @@ TEST_F(ProjectTest, IsUnderRootEphemeralAcceptsEverything) {
 TEST_F(ProjectTest, PersistentCapabilitiesFollowTheOutputType) {
     using Capability = ProjectBase::Capability;
     auto project = makePersistent();
-    EXPECT_EQ(project.getCapabilities(), +Capability::Compile | +Capability::CompileAndRun | +Capability::Run);
+    constexpr auto always = +Capability::Compile | +Capability::Rebuild | +Capability::CompileFile;
+    EXPECT_EQ(project.getCapabilities(), always | +Capability::CompileAndRun | +Capability::Run);
     for (const auto type : { BuildSettings::OutputType::StaticLibrary, BuildSettings::OutputType::DynamicLibrary }) {
         BuildSettings settings;
         settings.type = type;
         project.setBuildSettings(settings);
-        EXPECT_EQ(project.getCapabilities(), +Capability::Compile);
+        EXPECT_EQ(project.getCapabilities(), always);
     }
 }
 

@@ -11,6 +11,9 @@
 using namespace fbide;
 
 namespace {
+/// A build adds a section for each file. Showing one takes several ms, whatever its size.
+constexpr int kRenderDelayMs = 250;
+
 /// Localized title key per section, indexed by `CompilerLogSection`.
 /// CompileResult and RunResult intentionally share the "Results:" key.
 constexpr auto getTitle(const CompilerLogSection section) -> std::string_view {
@@ -60,6 +63,8 @@ void CompilerLog::create(Context& ctx) {
     m_bold = wxTextAttr(fg, bg, wxFont(font).Bold());
     m_output->SetDefaultStyle(m_normal);
 
+    m_renderTimer.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { render(); });
+
     const auto sizer = make_unowned<wxBoxSizer>(wxVERTICAL);
     sizer->Add(m_output, 1, wxEXPAND);
     SetSizer(sizer);
@@ -72,12 +77,13 @@ void CompilerLog::onShow(wxShowEvent& event) {
 }
 
 void CompilerLog::add(const CompilerLogSection section, const wxString& text) {
-    if (IsShown()) {
-        const FreezeLock freeze { this };
-        render(section, text);
-        m_output->SetSelection(0, 0);
-    } else {
-        m_sections.emplace_back(section, text);
+    add(m_ctx->tr(wxString(getTitle(section))), text);
+}
+
+void CompilerLog::add(const wxString& title, const wxString& text) {
+    m_sections.emplace_back(title, text);
+    if (IsShown() && !m_renderTimer.IsRunning()) {
+        m_renderTimer.StartOnce(kRenderDelayMs);
     }
 }
 
@@ -88,22 +94,25 @@ void CompilerLog::clear() {
 
 void CompilerLog::render() {
     const FreezeLock freeze { this };
+    long from = 0;
+    long to = 0;
+    m_output->GetSelection(&from, &to);
 
-    for (const auto& [section, text] : m_sections) {
-        render(section, text);
+    for (const auto& [title, text] : m_sections) {
+        render(title, text);
     }
 
     m_sections.clear();
-    m_output->SetSelection(0, 0);
+    m_output->SetSelection(from, to); // appending text has moved it to the end
 }
 
-void CompilerLog::render(const CompilerLogSection section, const wxString& text) const {
+void CompilerLog::render(const wxString& title, const wxString& text) const {
     if (not m_output->IsEmpty()) {
         m_output->AppendText('\n');
     }
 
     m_output->SetDefaultStyle(m_bold);
-    m_output->AppendText(m_ctx->tr(wxString(getTitle(section))) + "\n");
+    m_output->AppendText(title + "\n");
     m_output->SetDefaultStyle(m_normal);
     m_output->AppendText(text + "\n");
 }

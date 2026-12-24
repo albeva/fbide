@@ -9,8 +9,8 @@
 #include "workspace/Project.hpp"
 
 namespace fbide {
+class BuildRunner;
 class BuildTask;
-struct CompileJob;
 class CompilerConfigCatalog;
 struct ResolvedCompilerConfig;
 class Document;
@@ -23,9 +23,10 @@ class FbcAsyncDetect;
 
 /**
  * Owns FBIde's relationship with `fbc`: the compile / run / quickrun
- * commands, the compiler probe, and the single in-flight `BuildTask`.
+ * commands, the compiler probe, and the single in-flight `BuildTask`. For a
+ * project that is built in steps there is a `BuildRunner` as well.
  *
- * **Owns:** the current `m_task` (`unique_ptr<BuildTask>`).
+ * **Owns:** the current `m_task` and `m_runner`.
  * **Owned by:** `Context`.
  * **Threading:** UI thread only. `BuildTask` spawns `AsyncProcess`,
  * which is async with a UI-thread callback — there is no
@@ -35,7 +36,7 @@ class FbcAsyncDetect;
  * **Single in-flight:** while a task is running, the active-project
  * guard reports none, so a new build can't start and `m_task` is only
  * ever replaced when idle. Two builds cannot race. Shutdown kills an
- * in-flight build explicitly (`UIManager::onClose` → `killProcess`);
+ * in-flight build explicitly (`UIManager::onClose` → `shutDown`);
  * `~BuildTask` then severs the async callback so a late `OnTerminate`
  * can't touch the freed task.
  *
@@ -56,6 +57,20 @@ public:
     /// Compile and run the active document or project.
     void compileAndRun();
 
+    /// Delete what earlier builds of the project have made, then compile it.
+    void rebuild();
+
+    /// Delete what earlier builds of the project have made, for the compiler
+    /// configuration and the profile that are chosen.
+    void clean();
+
+    /// Look for errors in the active source file of the project: compile it with
+    /// the settings of the project, without linking.
+    void compileFile();
+
+    /// The active document as a file that `compileFile` can compile, or null.
+    [[nodiscard]] auto getActiveSource() const -> const Project::Node*;
+
     /// Run the previously compiled executable (or offer to compile first).
     void run();
 
@@ -65,21 +80,26 @@ public:
     /// Kill active compile or run task
     void killProcess();
 
+    /// `project` is about to be closed: end the compilers that build it. A program
+    /// that runs goes on.
+    void stopBuild(const Project& project);
+
+    /// FBIde is about to close: end whatever runs, and don't hear of it any more.
+    void shutDown();
+
+    /// Where the settings of FBIde have how many compilers may run at once. 0 is
+    /// for as many as the processor has threads.
+    static constexpr auto kProcessesKey = "build.processes";
+    [[nodiscard]] static auto defaultProcessCount() -> unsigned;
+
     /// Show compiler log dialog with full output.
     void showCompilerLog() const;
 
     /// Navigate to an error by line number and file name.
     void goToError(int line, const wxString& fileName) const;
 
-    /// Run `<compiler> --version` for the given compiler path (resolved
-    /// against the IDE appDir) and return the first output line. Empty
-    /// when the path is unset, not executable, or produced no output.
-    /// Not cached — each build probes the compiler of its own resolved
-    /// configuration, so the log reflects the active configuration.
-    [[nodiscard]] auto probeCompilerVersion(const std::filesystem::path& compilerPath) const -> wxString;
-
     /// What the compiler of `cfg` makes programs for: the target, and the symbols
-    /// it defines for that. Null until `askTarget` has the answer. This is kept
+    /// it defines for that. And its version. Null until `askTarget` has the answer. This is kept
     /// per compiler and the `-target` and `-arch` in the template of `cfg`.
     [[nodiscard]] auto findTarget(const ResolvedCompilerConfig& cfg) const -> const FbcTargetInfo*;
 
@@ -117,8 +137,7 @@ public:
     void detectCompilerOnFirstRunAsync(std::function<void(bool)> onDone);
 
     /// After auto-detecting fbc, wire up the bundled FreeBASIC manual: look
-    /// for `FB-manual-<version>.chm` next to the detected compiler (the
-    /// version comes from `probeCompilerVersion`) and store it as
+    /// for `FB-manual-<version>.chm` next to the detected compiler and store it as
     /// `paths.helpFile`. Only fills an empty help path — never overwrites a
     /// user-set one. Called by both the first-run and Settings-dialog
     /// auto-detect paths. Windows-only; a no-op elsewhere.
@@ -197,8 +216,29 @@ private:
     /// (no active project, or a build is already in-flight).
     [[nodiscard]] auto getActiveProject(ProjectBase::Capability action) const -> ProjectBase*;
 
-    /// Compile what is active, and run it if wanted.
-    void build(bool run);
+    /// The files of a project that are compiled.
+    struct ProjectSources final {
+        std::vector<const Project::Node*> modules;
+        const Project::Node* main = nullptr; ///< One of them; null for a static library.
+    };
+
+    /// Compile what is active. `action` is Compile, CompileAndRun or Rebuild.
+    void build(ProjectBase::Capability action);
+    void buildProject(Project& project, ProjectBase::Capability action);
+
+    /// Whether `project` is built with a single call of fbc.
+    [[nodiscard]] static auto isOneCall(const Project& project, const ProjectSources& sources) -> bool;
+
+    /// Delete what builds of `project` have made, and say so. The caller has the
+    /// lock. False when a file could not be deleted.
+    auto clean(Project& project, const BuildTarget& target) const -> bool;
+
+    /// The lock for a build of `project`, see `lockBuildFolder`. Null after telling
+    /// the user that another FBIde has it.
+    [[nodiscard]] auto lockBuild(const Project& project) const -> std::unique_ptr<wxSingleInstanceChecker>;
+
+    /// How many compilers may run at once.
+    [[nodiscard]] auto getProcessCount() const -> std::size_t;
 
     /// Whether the target of `project` is known. When not, ask for it, show that a
     /// build is starting, and call `then` once it is known. That doesn't happen
@@ -208,10 +248,19 @@ private:
     /// Leave the state that `waitForTarget` shows. False when it isn't waiting.
     auto endWaiting() -> bool;
 
-    /// The job of building `project` with one call of fbc, once its files are
-    /// saved. Asks for the main file when there is no telling. Returns nullopt
-    /// when the user cancelled, or was told why it can't be built.
-    [[nodiscard]] auto prepareProject(Project& project) const -> std::optional<CompileJob>;
+    /// Do what has to happen before `project` is built: check it, save its files,
+    /// create the folder for the output. Asks for the main file when there is no
+    /// telling. Returns nullopt when the user cancelled, or was told why it can't
+    /// be built.
+    [[nodiscard]] auto prepareProject(Project& project) const -> std::optional<ProjectSources>;
+
+    /// Whether the settings of `project` have no flag that breaks a build. Tells
+    /// the user about one.
+    [[nodiscard]] auto checkFlags(const Project& project) const -> bool;
+
+    /// Whether `unreadable`, from `CompileCommand::findUnreadable`, is empty. Tells
+    /// the user about the name in it.
+    [[nodiscard]] auto isReadable(const wxString& unreadable) const -> bool;
 
     /// Let the user choose the main file of `project` from its `modules`, and
     /// store the answer. Null when cancelled.
@@ -290,6 +339,7 @@ private:
     Context& m_ctx;                                   ///< Application context.
     std::unique_ptr<CompilerConfigCatalog> m_catalog; ///< Resolved view of `[compiler]` + `[compiler/*]`.
     std::unique_ptr<BuildTask> m_task;                ///< In-flight task (`nullptr` when idle).
+    std::unique_ptr<BuildRunner> m_runner;            ///< Compiles for `m_task` when a project is built in steps.
     std::optional<ProjectBase::Id> m_waitingToBuild;  ///< Project of `waitForTarget`, while it waits.
 #ifdef __WXMSW__
     std::unique_ptr<FbcAsyncDetect> m_detect;         ///< In-flight first-run async fbc detection (detached on teardown).

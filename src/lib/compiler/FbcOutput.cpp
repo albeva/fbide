@@ -36,6 +36,38 @@ auto resolve(const std::filesystem::path& directory, const std::string_view name
     return (directory / toFsPath(wxString::FromUTF8(name.data(), name.size()))).lexically_normal();
 }
 
+/// Remove the name of the linker from the start of `text`, such as `C:\fb\bin\ld.exe: `.
+auto takeLinker(std::string_view& text) -> bool {
+    for (const std::string_view tool : { "ld.exe:", "ar.exe:", "ld:", "ar:" }) {
+        const auto pos = text.find(tool);
+        if (pos == std::string_view::npos || (pos > 0 && std::string_view("/\\-").find(text[pos - 1]) == std::string_view::npos)) {
+            continue;
+        }
+        text.remove_prefix(pos + tool.size());
+        take(text, " ");
+        return true;
+    }
+    return false;
+}
+
+/// Remove the name of one of `objects` from the start of `text`. Returns its source, or null.
+auto takeObject(std::string_view& text, const LinkedObjects& objects) -> const std::filesystem::path* {
+    constexpr std::string_view extension = ".o";
+    auto rest = text;
+    if (objects.folder.empty() || !take(rest, objects.folder)) {
+        return nullptr;
+    }
+    // The name can have such an extension in the middle, too.
+    for (auto end = rest.find(extension); end != std::string_view::npos; end = rest.find(extension, end + 1)) {
+        const auto name = rest.substr(0, end + extension.size());
+        if (const auto it = objects.sources.find(wxString::FromUTF8(name.data(), name.size())); it != objects.sources.end()) {
+            text = rest.substr(name.size());
+            return &it->second;
+        }
+    }
+    return nullptr;
+}
+
 } // namespace
 
 auto fbide::parseFbcLine(const wxString& line, const std::filesystem::path& directory) -> FbcMessage {
@@ -114,4 +146,53 @@ auto fbide::parseFbcIncludes(
         }
     }
     return result;
+}
+
+auto fbide::parseLinkerLine(const wxString& line, const std::filesystem::path& directory, const LinkedObjects& objects) -> FbcMessage {
+    const auto utf8 = line.utf8_string();
+    std::string_view view { utf8 };
+    FbcMessage message;
+    if (takeLinker(view)) {
+        message.severity = FbcSeverity::Error;
+    }
+    if (const auto* source = takeObject(view, objects)) {
+        // "main.o: in function `X':", "main.o:fake:(.text+0x9): text", or "main.o: text"
+        message.file = *source;
+        const auto section = view.find(":(");
+        if (const auto end = view.find("): "); section < end && end != std::string_view::npos) {
+            view.remove_prefix(end + 1);
+        }
+        take(view, ":");
+        take(view, " ");
+        // With "in function" it only says where the next line belongs.
+        message.severity = view.starts_with("in function") ? FbcSeverity::None : FbcSeverity::Error;
+    } else {
+        // "C:\project/SRC/MAIN.BAS:4: text"
+        for (auto colon = view.find(':'); colon != std::string_view::npos; colon = view.find(':', colon + 1)) {
+            auto text = view.substr(colon + 1);
+            const int number = takeNumber(text);
+            if (colon == 0 || number < 0 || !take(text, ": ")) {
+                continue;
+            }
+            message = { .file = resolve(directory, view.substr(0, colon)), .line = number, .severity = FbcSeverity::Error };
+            if (const auto it = objects.sources.find(spellingKey(message.file)); it != objects.sources.end()) {
+                message.file = it->second; // the linker has the name in upper case
+            }
+            view = text;
+            break;
+        }
+    }
+
+    // It can name other objects, such as in "multiple definition of `X'; util.o: first defined here".
+    std::string text;
+    while (!view.empty()) {
+        if (const auto* source = takeObject(view, objects)) {
+            text += toWxString(source->lexically_relative(directory)).utf8_string();
+        } else {
+            text += view.front();
+            view.remove_prefix(1);
+        }
+    }
+    message.text = wxString::FromUTF8(text);
+    return message;
 }

@@ -7,6 +7,8 @@
 #pragma once
 #include "pch.hpp"
 #include "BuildRecord.hpp"
+#include "BuildTask.hpp"
+#include "FbcOutput.hpp"
 
 namespace fbide {
 class ConfigManager;
@@ -33,6 +35,7 @@ struct LinkStep final {
     wxString command {};
     BuildReason reason {};
     std::map<wxString, std::uint64_t> libraries {}; ///< As in `RecordedOutput`.
+    LinkedObjects objects {};                       ///< For `parseLinkerLine`.
 };
 
 /// What a build has to do.
@@ -43,6 +46,7 @@ struct BuildPlan final {
     wxString unreadable;                                 ///< See `CompileCommand::findUnreadable`. When there is one, don't build.
     std::int64_t started = 0;                            ///< Files with a time before this one did not change since.
     std::unordered_map<wxString, std::size_t> fileIndex; ///< `spellingKey` of each of `BuildRecord::files`.
+    std::vector<FileState> fileStates;                   ///< What each of them was like when its hash was made.
 };
 
 /// Find out what has to be made to bring the output of `project` for `target` up to date,
@@ -57,16 +61,42 @@ struct BuildPlan final {
 ) -> BuildPlan;
 
 /// Add the object that `step` has made to `record`. `includes` are the files that the compiler
-/// has read, see `parseFbcIncludes`. When a file could have changed since the build was
-/// planned, the module is left out and so compiled again the next time.
+/// has read, see `parseFbcIncludes`. When a file was written since the build was planned, also
+/// with the same content, the module is left out and so compiled again the next time.
 ///
 /// False when there is no new object, which is an error although fbc reported none.
 [[nodiscard]] auto finishCompile(
     BuildPlan& plan, const CompileStep& step, const std::vector<std::filesystem::path>& includes, BuildRecord& record
 ) -> bool;
 
-/// Add the output that the link step of `plan` has made to `record`. False when there is none.
+/// Add the output that the link step of `plan` has made to `record`. False when there is no new one.
 [[nodiscard]] auto finishLink(const BuildPlan& plan, BuildRecord& record) -> bool;
+
+/// The time for `CompileJob::started` when a build in one call starts now. Creates the build folder
+/// `folder`.
+[[nodiscard]] auto startOneCall(const std::filesystem::path& folder) -> std::int64_t;
+
+/// Add the output of `job`, which built a project with one call, to its record. So `cleanBuild`
+/// knows it. What the record says about modules stays. False when there is no new output.
+[[nodiscard]] auto recordOutput(const CompileJob& job) -> bool;
+
+/// Compile only `module` of `project`, to see its errors. Doesn't touch what a build has made. `main`
+/// is the main file, or null.
+[[nodiscard]] auto makeCheck(
+    const Project& project, const Project::Node& module, const Project::Node* main, const BuildTarget& target
+) -> CompileJob;
+
+/// What `cleanBuild` has left.
+struct CleanResult final {
+    std::filesystem::path failed {}; ///< Could not be deleted. Then the record stays, so that it can be tried again.
+    std::filesystem::path kept {};   ///< Has the name of the output, but isn't what the last build has made.
+};
+
+/// Delete what builds of `project` for `target` have made with the chosen compiler configuration
+/// and profile: objects, record and output. Nothing else: a file that has the name of the output
+/// only goes when its time and size are those in the record, as the name comes from the `.fbp`,
+/// which may be from someone else. The caller has the lock.
+[[nodiscard]] auto cleanBuild(const Project& project, const BuildTarget& target) -> CleanResult;
 
 /// Keep every other FBIde from building in `folder`, as long as the result exists. Null when
 /// one does that now. Two compilers would write the same objects.

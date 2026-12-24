@@ -5,15 +5,19 @@
 // https://github.com/albeva/fbide
 //
 #include "CompilerManager.hpp"
+#include <thread>
 #include <wx/choicdlg.h>
 #include <wx/dir.h>
 #include <wx/richmsgdlg.h>
 #include "AsyncProcess.hpp"
+#include "BuildPlan.hpp"
+#include "BuildRunner.hpp"
 #include "BuildTask.hpp"
 #include "CompileCommand.hpp"
 #include "CompilerConfigCatalog.hpp"
 #include "FbcAutoDetect.hpp"
 #include "FbcDefines.hpp"
+#include "FbcOutput.hpp"
 #include "app/Context.hpp"
 #include "config/ConfigManager.hpp"
 #include "document/Document.hpp"
@@ -54,49 +58,155 @@ CompilerManager::~CompilerManager() {
 // ---------------------------------------------------------------------------
 
 void CompilerManager::compile() {
-    build(false);
+    build(ProjectBase::Capability::Compile);
 }
 
 void CompilerManager::compileAndRun() {
-    build(true);
+    build(ProjectBase::Capability::CompileAndRun);
 }
 
-void CompilerManager::build(const bool run) {
-    const auto action = run ? ProjectBase::Capability::CompileAndRun : ProjectBase::Capability::Compile;
+void CompilerManager::rebuild() {
+    build(ProjectBase::Capability::Rebuild);
+}
+
+void CompilerManager::build(const ProjectBase::Capability action) {
     auto* project = getActiveProject(action);
     if (project == nullptr) {
         return;
     }
-
-    // Null when the project is built as a whole.
-    auto* doc = project->isEphemeral() ? m_ctx.getDocumentManager().getActive() : nullptr;
-    std::optional<CompileJob> job;
-    if (doc == nullptr) {
-        auto& whole = static_cast<Project&>(*project);
-        if (!waitForTarget(whole, [this, run] { build(run); })) {
-            return;
-        }
-        job = prepareProject(whole);
-    } else if (ensureSaved(*doc) && getActiveProject(action) == project) {
-        // Saved under another name it may be no source any more, or belong to
-        // the open project.
-        job = CompileJob::forFile(toWxString(doc->getFilePath()));
-    }
-    if (!job.has_value()) {
+    if (!project->isEphemeral()) {
+        buildProject(static_cast<Project&>(*project), action);
         return;
     }
-
+    auto* doc = m_ctx.getDocumentManager().getActive();
+    if (!ensureSaved(*doc) || getActiveProject(action) != project) {
+        // Saved under another name it may be no source any more, or belong to
+        // the open project.
+        return;
+    }
+    const bool run = action == ProjectBase::Capability::CompileAndRun;
     const auto& cfg = project->getCompilerConfig(doc);
     if (!ensureCompilable(cfg) || (run && !ensureRunnable(cfg))) {
         return;
     }
 
     m_task = std::make_unique<BuildTask>(m_ctx, *project, doc);
+    const auto job = CompileJob::forFile(toWxString(doc->getFilePath()));
     if (run) {
-        m_task->compileAndRun(*job, false);
+        m_task->compileAndRun(job, false);
     } else {
-        m_task->compile(*job);
+        m_task->compile(job);
     }
+}
+
+void CompilerManager::buildProject(Project& project, const ProjectBase::Capability action) {
+    if (!waitForTarget(project, [this, action] { build(action); })) {
+        return;
+    }
+    const auto sources = prepareProject(project);
+    const auto& cfg = project.getCompilerConfig(nullptr);
+    const bool run = action == ProjectBase::Capability::CompileAndRun;
+    if (!sources || !ensureCompilable(cfg) || (run && !ensureRunnable(cfg))) {
+        return;
+    }
+    const auto target = getTarget(cfg);
+    auto lock = lockBuild(project);
+    if (lock == nullptr || (action == ProjectBase::Capability::Rebuild && !clean(project, target))) {
+        return;
+    }
+
+    if (isOneCall(project, *sources)) {
+        auto job = CompileJob::forProject(project, sources->modules, sources->main, target);
+        if (!isReadable(job.command.findUnreadable())) {
+            return;
+        }
+        job.started = startOneCall(job.buildFolder);
+        m_task = std::make_unique<BuildTask>(m_ctx, project, nullptr);
+        m_task->hold(std::move(lock));
+        if (run) {
+            m_task->compileAndRun(job, false);
+        } else {
+            m_task->compile(job);
+        }
+        return;
+    }
+
+    const auto recordFile = project.getBuildFolder() / BuildRecord::kFileName;
+    auto record = BuildRecord::load(recordFile, project.getRoot()->path);
+    auto plan = planBuild(project, sources->modules, sources->main, target, m_ctx.getConfigManager(), record);
+    if (!isReadable(plan.unreadable)) {
+        return;
+    }
+    m_task = std::make_unique<BuildTask>(m_ctx, project, nullptr);
+    m_task->prepare(toWxString(project.getOutputPath(target)), toWxString(project.getRunDirectory(target)), run);
+    m_runner = std::make_unique<BuildRunner>(
+        m_ctx,
+        BuildRunner::Job {
+            .plan = std::move(plan),
+            .record = std::move(record),
+            .recordFile = recordFile,
+            .lock = std::move(lock),
+            .config = cfg,
+            .processes = getProcessCount(),
+        },
+        [this] { m_task->finishBuild(); }
+    );
+    m_runner->start();
+}
+
+void CompilerManager::clean() {
+    auto* active = getActiveProject(ProjectBase::Capability::Rebuild);
+    if (active == nullptr) {
+        return;
+    }
+    auto& project = static_cast<Project&>(*active);
+    if (!waitForTarget(project, [this] { clean(); })) { // the name of the output depends on it
+        return;
+    }
+    if (const auto lock = lockBuild(project)) {
+        clean(project, getTarget(project.getCompilerConfig(nullptr)));
+    }
+}
+
+auto CompilerManager::clean(Project& project, const BuildTarget& target) const -> bool {
+    project.setArtefact(nullptr, {});
+    const auto result = cleanBuild(project, target);
+    const auto name = [&](const std::filesystem::path& path) { return wxString::FromUTF8(shortName(path, project.getRoot()->path)); };
+    if (!result.failed.empty()) {
+        showBuildProblem(wxString::Format(m_ctx.tr("project.build.notDeleted"), name(result.failed)));
+        return false;
+    }
+    m_ctx.getUIManager().getMainFrame()->SetStatusText(
+        result.kept.empty() ? m_ctx.tr("project.build.cleaned") : wxString::Format(m_ctx.tr("project.build.cleanedExcept"), name(result.kept))
+    );
+    return true;
+}
+
+void CompilerManager::compileFile() {
+    auto* active = getActiveProject(ProjectBase::Capability::CompileFile);
+    if (active == nullptr || getActiveSource() == nullptr) {
+        return;
+    }
+    auto& project = static_cast<Project&>(*active);
+    if (!waitForTarget(project, [this] { compileFile(); }) || !checkFlags(project) || !ensureSaved(project)) {
+        return;
+    }
+    const auto* source = getActiveSource(); // may have been saved under another name
+    const auto& cfg = project.getCompilerConfig(nullptr);
+    if (source == nullptr || !ensureCompilable(cfg)) {
+        return;
+    }
+    const auto job = makeCheck(project, *source, project.getMainFile(project.getModules()), getTarget(cfg));
+    if (isReadable(job.command.findUnreadable())) {
+        m_task = std::make_unique<BuildTask>(m_ctx, project, nullptr);
+        m_task->compile(job);
+    }
+}
+
+auto CompilerManager::getActiveSource() const -> const Project::Node* {
+    const auto* doc = m_ctx.getDocumentManager().getActive();
+    const auto* node = doc != nullptr ? doc->getNode() : nullptr;
+    return node != nullptr && Project::isSource(*node) ? node : nullptr;
 }
 
 void CompilerManager::run() {
@@ -126,6 +236,7 @@ void CompilerManager::run() {
     }
 
     const auto directory = doc != nullptr ? artefact.parent_path() : static_cast<const Project*>(project)->getRunDirectory(getTarget(cfg));
+    m_ctx.getUIManager().getCompilerLog().clear();
     m_task = std::make_unique<BuildTask>(m_ctx, *project, doc);
     m_task->run(toWxString(artefact), toWxString(directory), false);
 }
@@ -168,9 +279,29 @@ void CompilerManager::killProcess() {
     if (endWaiting()) {
         return;
     }
-    if (m_task != nullptr && m_task->isRunning()) {
+    if (m_runner != nullptr && m_runner->isRunning()) {
+        m_runner->stop();
+    } else if (m_task != nullptr && m_task->isRunning()) {
         m_task->kill();
     }
+}
+
+void CompilerManager::stopBuild(const Project& project) {
+    if (m_waitingToBuild == project.getId()) {
+        endWaiting();
+    }
+    if (m_task == nullptr || m_task->getProject() != &project) {
+        return;
+    }
+    if (m_task->isCompiling() || (m_runner != nullptr && m_runner->isRunning())) {
+        killProcess();
+    }
+}
+
+void CompilerManager::shutDown() {
+    killProcess();
+    m_runner.reset();
+    m_task.reset();
 }
 
 // ---------------------------------------------------------------------------
@@ -184,7 +315,7 @@ void CompilerManager::showCompilerLog() const {
 }
 
 // ---------------------------------------------------------------------------
-// Compiler version
+// Compiler and target
 // ---------------------------------------------------------------------------
 
 auto CompilerManager::resolveCompilerBinary() const -> wxString {
@@ -199,18 +330,6 @@ auto CompilerManager::resolveCompilerBinary() const -> wxString {
         return {};
     }
     return resolved;
-}
-
-auto CompilerManager::probeCompilerVersion(const std::filesystem::path& compilerPath) const -> wxString {
-    wxFileName path(toWxString(compilerPath));
-    path.MakeAbsolute(toWxString(m_ctx.getConfigManager().getAppDir()));
-    const auto resolved = path.GetFullPath();
-    if (resolved.IsEmpty() || !wxIsExecutable(resolved)) {
-        return {};
-    }
-    wxArrayString output;
-    wxExecute("\"" + resolved + "\" --version", output);
-    return output.empty() ? wxString {} : output[0];
 }
 
 auto CompilerManager::targetCommand(const ResolvedCompilerConfig& cfg) const -> wxString {
@@ -259,6 +378,7 @@ auto CompilerManager::askTarget(const ResolvedCompilerConfig& cfg, std::function
             m_targets[command] = {
                 .target = parseFbcTarget(result.output).value_or(hostTarget()),
                 .defines = parseFbcDefines(result.output),
+                .version = parseFbcVersion(result.output),
             };
             // Later, as those who wait may start another process, or show a dialog.
             m_ctx.getUIManager().CallAfter([this, command] {
@@ -454,7 +574,7 @@ void CompilerManager::goToError(const int line, const wxString& fileName) const 
 // ---------------------------------------------------------------------------
 
 auto CompilerManager::getActiveProject(const ProjectBase::Capability action) const -> ProjectBase* {
-    if (m_waitingToBuild || (m_task && m_task->isRunning())) {
+    if (m_waitingToBuild || (m_task && m_task->isRunning()) || (m_runner && m_runner->isRunning())) {
         return nullptr;
     }
     auto* project = m_ctx.getWorkspaceManager().getActiveProject();
@@ -489,7 +609,7 @@ auto CompilerManager::endWaiting() -> bool {
     return true;
 }
 
-auto CompilerManager::prepareProject(Project& project) const -> std::optional<CompileJob> {
+auto CompilerManager::checkFlags(const Project& project) const -> bool {
     const auto& settings = project.getBuildSettings();
     std::vector layers { &settings.all };
     std::ranges::transform(settings.platforms, std::back_inserter(layers), [](const auto& layer) { return &layer; });
@@ -497,20 +617,37 @@ auto CompilerManager::prepareProject(Project& project) const -> std::optional<Co
     for (const auto* layer : layers) {
         if (const auto problem = describeRefusedFlag(layer->flags, m_ctx.getConfigManager().locale()); !problem.empty()) {
             showBuildProblem(problem);
-            return std::nullopt;
+            return false;
         }
     }
-    if (!ensureSaved(project)) {
+    return true;
+}
+
+auto CompilerManager::isReadable(const wxString& unreadable) const -> bool {
+    if (!unreadable.empty()) {
+        showBuildProblem(wxString::Format(m_ctx.tr("project.build.unreadable"), unreadable));
+    }
+    return unreadable.empty();
+}
+
+auto CompilerManager::isOneCall(const Project& project, const ProjectSources& sources) -> bool {
+    return project.getBuildSettings().oneCall || sources.modules.size() == 1;
+}
+
+auto CompilerManager::prepareProject(Project& project) const -> std::optional<ProjectSources> {
+    if (!checkFlags(project) || !ensureSaved(project)) {
         return std::nullopt;
     }
-    const auto modules = project.getModules();
+    ProjectSources sources { .modules = project.getModules() };
+    const auto& modules = sources.modules;
     if (modules.empty()) {
         showBuildProblem(m_ctx.tr("project.build.noModules"));
         return std::nullopt;
     }
 
-    const auto type = settings.type;
-    const auto* main = project.getMainFile(modules);
+    const auto type = project.getBuildSettings().type;
+    auto& main = sources.main;
+    main = project.getMainFile(modules);
     if (main == nullptr && type == BuildSettings::OutputType::Executable) {
         main = askMainFile(project, modules);
         if (main == nullptr) {
@@ -519,30 +656,41 @@ auto CompilerManager::prepareProject(Project& project) const -> std::optional<Co
     } else if (main == nullptr && type == BuildSettings::OutputType::DynamicLibrary) {
         main = modules.front(); // for fbc it is the first one, and there is no program to start
     }
-    if (main != nullptr) {
+    if (main != nullptr && isOneCall(project, sources)) {
         if (const auto* clash = findNameClash(modules, *main)) {
-            const auto& root = project.getRoot()->path;
             showBuildProblem(wxString::Format(
                 m_ctx.tr("project.build.sameName"),
-                toWxString(clash->path.lexically_relative(root)), toWxString(main->path.lexically_relative(root))
+                project.getRelativePath(*clash), project.getRelativePath(*main)
             ));
             return std::nullopt;
         }
     }
 
-    auto job = CompileJob::forProject(project, modules, main, getTarget(project.getCompilerConfig(nullptr)));
-    if (const auto unreadable = job.command.findUnreadable(); !unreadable.empty()) {
-        showBuildProblem(wxString::Format(m_ctx.tr("project.build.unreadable"), unreadable));
-        return std::nullopt;
-    }
     std::error_code ec;
-    const auto folder = toFsPath(job.output).parent_path();
+    const auto folder = project.getOutputPath(getTarget(project.getCompilerConfig(nullptr))).parent_path();
     std::filesystem::create_directories(folder, ec);
     if (ec) {
         showBuildProblem(wxString::Format(m_ctx.tr("project.build.outputFolder"), toWxString(folder)));
         return std::nullopt;
     }
-    return job;
+    return sources;
+}
+
+auto CompilerManager::lockBuild(const Project& project) const -> std::unique_ptr<wxSingleInstanceChecker> {
+    auto lock = lockBuildFolder(project.getBuildFolder());
+    if (lock == nullptr) {
+        showBuildProblem(m_ctx.tr("project.build.locked"));
+    }
+    return lock;
+}
+
+auto CompilerManager::getProcessCount() const -> std::size_t {
+    const auto chosen = m_ctx.getConfigManager().config().get_or(kProcessesKey, 0);
+    return chosen > 0 ? static_cast<std::size_t>(chosen) : defaultProcessCount();
+}
+
+auto CompilerManager::defaultProcessCount() -> unsigned {
+    return std::max(1U, std::thread::hardware_concurrency()); // 0 when unknown
 }
 
 auto CompilerManager::askMainFile(Project& project, const std::vector<const Project::Node*>& modules) const -> const Project::Node* {

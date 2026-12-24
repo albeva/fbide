@@ -11,8 +11,6 @@ Build, run and manage a multi-file FreeBASIC project from FBIde: compile what
 changed, in parallel, with settings that travel with the project, and with
 projects that use the output of other projects.
 
-A project is built with one `fbc` call so far, see [Phases](#phases).
-
 ## Terms
 
 | Term | Meaning |
@@ -20,8 +18,9 @@ A project is built with one `fbc` call so far, see [Phases](#phases).
 | **Module** | A `.bas` that is compiled to its own object file. |
 | **Main file** | The module where the program starts. |
 | **Compiler configuration** | An entry from FBIde's settings: which `fbc`, and its command template. Belongs to the machine. |
-| **Profile** | Debug or Release. Belongs to the project. |
-| **Platform** | The system the program is built *for*, as `fbc` reports it. Not the one FBIde runs on. |
+| **Target** | A way to build the project, such as Debug or Release. The user adds and removes them. Belongs to the project. |
+| **Default** | The settings that all targets inherit. Can be built like a target. |
+| **System** | What the program is built *for*, as `fbc` reports it, such as `win64`. Not the one FBIde runs on. |
 
 ## What fbc does
 
@@ -55,10 +54,10 @@ Tested with fbc 1.10.1 on Windows, 64-bit unless noted. Linux, macOS and DOS are
 | `-d`, `-i`, `-l`, `-p`, `-s`, `-Wl`, `-Wa`, `-Wc` want the value as the next argument. Glued to the option (`-iinc`) it is an error. | Always two arguments. |
 | Folders for `-i` and `-p` may have spaces. Quotes that are part of a define stay: `TITLE="My app"` is a string constant, `TITLE=My app` is two words of code. | Pass values as they are, quoted only for the command line. |
 | A library with a space in its name isn't found: `fbc` passes `-l` to the linker without quotes. | Such a library has to be renamed. |
-| Of two defines with the same name, the **first** one counts, without a message. | Pass only the one of the last layer. One in the compiler configuration's template can't be changed by a project. |
+| Of two defines with the same name, the **first** one counts, without a message. | Pass only the one of the target. One in the compiler configuration's template can't be changed by a project. |
 | `-Wl`, `-Wa`, `-Wc`: commas become spaces, the rest is appended to the command of the tool as written. Given twice, both count. | One text with commas or spaces. An item with a space needs quotes of its own. A comma can't be passed on. |
 | The last one wins for `-O`, `-s`, `-gen`, `-lang`, `-arch`, `-target` and mostly `-w`; `-w pedantic` isn't undone by a level after it. Of `-e`, `-ex`, `-exx` the strictest wins, in any order. `-g` can't be undone. | See [Order](#build-settings). |
-| `-i` and `-p` folders are searched in the given order, `-i` folders before the compiler's own `inc`. | The folders of *all* come first. |
+| `-i` and `-p` folders are searched in the given order, `-i` folders before the compiler's own `inc`. | The folders of *Default* come first. |
 | `fbc -v -pp file.bas` prints the target (`target: win64, x86-64, 64bit`) and what `#print` in the file says, in 20 ms and without starting another tool. So it works for `-target linux` when there is no `gcc` for that. | One question to the compiler gives the target and its `__FB_*` macros. |
 | A name outside the system code page (`日本.bas`) is "not found". Only the names in the command matter, not the folder `fbc` runs in. | Pass paths relative to the project root. Say so, instead of showing the compiler's message. |
 
@@ -104,8 +103,8 @@ Details:
   `#cmdline "q.bas"`, which adds a module.
 - An `#include` is searched like `fbc` does: the folder of the including file, the
   project root (where `fbc` runs), then the include folders. A file counts as included when
-  it is for any platform and profile, so the answer doesn't depend on them.
-- Include folders with `<$target>` are not searched, as only the compiler knows the target.
+  it is for *Default* or any target, so the answer doesn't depend on the chosen one.
+- Include folders with `<$system>` are not searched, as only the compiler knows the system.
   Neither are the `-i` folders in the template of the compiler configuration.
 - What an excluded file includes doesn't count, unless a file that is built includes the
   excluded one. So test programs that include the project's sources can be excluded.
@@ -119,7 +118,7 @@ the program. `.rc` files are compiled too when building for Windows.
 
 ### Build settings
 
-| Setting | Key in the `.fbp` | fbc | Layers |
+| Setting | Key in the `.fbp` | fbc | Per target |
 |---|---|---|---|
 | Main file | `main` | `-m` | no |
 | Output type: executable, static library, dynamic library | `type` | `-lib`, `-dll` | no |
@@ -130,41 +129,56 @@ the program. `.rc` files are compiled too when building for Windows.
 | Include folders | `includes` | `-i` | yes |
 | Libraries | `libraries` | `-l` | yes |
 | Library folders | `libraryPaths` | `-p` | yes |
-| Compiler flags | `flags` | as written | yes |
+| Compiler flags; those of *Default* that a target turns off | `flags`; `flagsOff` | as written | yes |
 | Options for linker, assembler, C compiler | `linkerFlags`, `assemblerFlags`, `cFlags` | `-Wl`, `-Wa`, `-Wc` | yes |
 | Commands before and after the build | `before`, `after` | – | yes |
 | Folder to run in; default is the folder of the program, as today | `runDir` | – | yes |
 | Public include folders and defines, for libraries | `publicIncludes`, `publicDefines` | – | yes |
 
-**Layers.** Settings are combined in this order: *all* → *platform* → *profile*.
-Lists are joined; for a single value, and for a define with the same name, the last one
-wins. There is no "Windows and Debug" layer: three layers stay understandable, and paths
-can use tags instead, such as `lib/<$target>`.
+**Targets.** The project has *Default* and any number of targets, which the user adds, copies,
+renames, removes and sorts. A new project has Debug (`-g -exx`) and Release (`-O 2`), and
+Debug is chosen. Without any target the project is built with *Default*. All targets make the
+same type of output.
+
+- A target has a name that is unique, ignoring case, and can be a folder name, as `<$target>`
+  stands for it. Its id stays when it is renamed.
+- There are no settings per system. A project that needs other libraries on Linux has a target
+  for that. Often it needs none, as `#ifdef __FB_LINUX__` with `#inclib` in the source does it.
+
+**Inheritance** has one level: a target inherits from *Default*. One rule per kind of setting:
+
+| Kind | In a target |
+|---|---|
+| Flag with a checkbox | On or off as in *Default*, unless the target says otherwise |
+| Text, also linker options and *Other options* | That of *Default* when empty, else its own instead |
+| List: defines, folders, libraries | Its own entries come after those of *Default*. A define replaces the one with the same name, ignoring case |
+| Window type | That of *Default* when not set |
+
+- FBIde makes the command line from the result. So a target can turn off `-g` or choose `-e` where
+  *Default* has `-exx`, although `fbc` can't undo these. Of flags that exclude each other, a target's
+  own one replaces that of *Default*.
+- What a target has is only what differs from *Default*. Choosing the same as *Default* means
+  inheriting it again.
+- A define or a flag in the template of the compiler configuration can't be taken back by a project.
 
 **Order** of the arguments: those of the compiler configuration's template that stand
 before `<$file>`, output, window type, defines, include folders, libraries, library folders,
-options for the tools, flags, files, and what the template has after `<$file>`. Within each group *all* comes
-first, then platform, then profile. So for most flags the more specific one wins. It
-doesn't for these, because of how `fbc` works:
+options for the tools, flags, files, and what the template has after `<$file>`. Within each group
+those of *Default* come first.
 
-- A define in the template of the compiler configuration can't be changed by a project.
-- A later layer can't turn off `-g`, or choose a weaker one of `-e`, `-ex` and `-exx`.
-
-**Profiles** are Debug (`-g -exx`) and Release (`-O 2`), with editable flags.
-
-**Platforms** are `windows`, `linux`, `macos`, `dos` and `freebsd`. The compiler tells
-which one it builds for. It is asked with the `-target` and `-arch` of the compiler
-configuration's template, so that cross-compiling picks the right layer.
+**System.** The compiler tells which one it builds for. It is asked with the `-target` and `-arch`
+of the compiler configuration's template, so that cross-compiling works. It decides the name of
+the output and whether the window type is used.
 
 - Names are such as `win64`, `win32`, `linux-x86_64`, `darwin-x86_64`, `dos` and
-  `freebsd-x86_64`. Cygwin counts as `windows`, the other BSDs as `freebsd`, and any other
-  system as `linux`.
+  `freebsd-x86_64`. Cygwin counts as Windows, the other BSDs as FreeBSD, and any other
+  system as Linux.
 - The answer is remembered per compiler, `-target` and `-arch` until FBIde ends. A build that
   starts before it is there waits, and Stop ends the waiting.
-- Without a usable answer it is the platform that FBIde runs on. `<$target>` is then
+- Without a usable answer it is the system that FBIde runs on. `<$system>` is then
   `win64`, `win32`, `linux`, `darwin` or `freebsd`.
 - `-arch` in the flags of the project is allowed, as it also selects the processor. It
-  doesn't change `<$target>`.
+  doesn't change `<$system>`.
 
 **Names of the output:** `name.exe` on Windows and DOS, else `name`; `libname.a`;
 `name.dll`, `name.dxe` on DOS, `libname.dylib` on macOS, else `libname.so`.
@@ -172,34 +186,40 @@ configuration's template, so that cross-compiling picks the right layer.
 **Paths** are relative to the project root, use `/`, and `fbc` runs in the project
 root.
 
-**Tags** are replaced in all texts and lists of the layers: `<$target>` with the name of the
-target, such as `win64`, `<$profile>` with `debug` or `release`, and `<$name>` with the name
+**Tags** are replaced in all texts and lists: `<$target>` with the name of the target, or
+`Default`, `<$system>` with the name of the system, such as `win64`, and `<$name>` with the name
 of the output without folder and extension. In the setting for the name itself, `<$name>` is
 the name of the `.fbp`, which is also the default.
 
 **Refused flags**, because FBIde sets them or because they break the build: `-c`,
 `-o`, `-x`, `-m`, `-a`, `-b`, `-lib`, `-dll`, `-dylib`, `-r`, `-rr`, `-pp`, `-print`,
 `-prefix`, `-target`, `@file`, and a `.bas` file, which fbc would take as the main file.
-`-target` belongs in the compiler configuration. A build stops when any layer has one of
-them, also a layer that isn't used, and the message names the flag and the reason. The value
-of an option isn't checked.
+`-target` belongs in the compiler configuration. A build stops when *Default* or any target has
+one of them, also a target that isn't used, and the message names the flag and the reason. The
+value of an option isn't checked.
 
 **Run** starts what was built last, as long as a build would still make the same. After a
-change of the settings, the main file, the profile, the compiler configuration or its
-command, it asks to compile first. The same after a build during which one of them changed. Going back to what was built makes it valid again. When the folder to run in
-doesn't exist, FBIde says so and doesn't start the program.
+change of the settings, the main file, the target, the compiler configuration or its
+command, it asks to compile first. The same after a build during which one of them changed. Going
+back to what was built makes it valid again. When the folder to run in doesn't exist, FBIde says
+so and doesn't start the program.
 
 **Run parameters** are asked for by *Parameters*. A project has its own, in `options.ini`.
 Standalone files share one text, which is gone when FBIde ends.
 
 ### Compiler configuration
 
-The user picks it in the toolbar, as for single files, or in Project Settings. It is
-stored per user, never in the `.fbp`, because names like `cfg-2` mean something else
-on another machine.
+Each target has one, chosen in Project Settings. Without a choice it is that of *Default*, and
+for *Default* the active one of FBIde. The choices are stored per user, never in the `.fbp`,
+because names like `cfg-2` mean something else on another machine.
 
 Its command template is used as it is: `<$file>` is replaced by the arguments that
 FBIde makes, so flags and wrappers in the template keep working.
+
+**One dropdown in the toolbar** picks what the next build uses. It shows *Default* and the targets
+when the project is what gets built, and the compiler configurations for a standalone file. So
+nothing moves when the user goes from one to the other. The same with the setting that puts the
+configurations into the status bar: field and menu have the targets for a project.
 
 ### Incremental and parallel build
 
@@ -222,7 +242,7 @@ The program is linked when
 
 - a module was compiled, or the last link was not completed;
 - the command line changed, which has the list of objects;
-- the output is missing, or has another time or size, for example as the other profile
+- the output is missing, or has another time or size, for example as another target
   wrote it; the same for the import library of a dynamic library on Windows;
 - a library file in a library folder (`-p`) or in the project root, where `fbc` searches as
   well, was added, removed, or has another time or size. The same for a file that the flags
@@ -233,18 +253,25 @@ The program is linked when
 - The time a build starts is taken from a file that it writes, so it is the clock and the unit
   of the file system. A file with that time or a later one can change again without that
   showing. Its content is compared by hash each time.
-- After a compile, all its files must be as they were when the build started. If not, or for
-  a file that nobody knew before and that has no earlier time, the module isn't recorded and is
-  compiled again by the next build.
+- After a compile, the files that the record knew must have the time and size that they had when the
+  build was planned. The same content isn't enough: saving a file empties it first, and `fbc` may
+  have read it then. A file that nobody knew before must have a time before the start of the build.
+  If not, the module isn't recorded and is compiled again by the next build.
+- An object, output or import library counts only when its time is not before the start of the build,
+  also in one call. `fbc` may write to another place, for example with `-x` in a `#cmdline`, and then
+  a file with that name isn't ours. In steps that is an error. In one call Run has nothing to start.
 - All modules in the record were compiled with the same content of an included file. So what
   has to be compiled leaves the record when the build is planned, not when it is compiled.
-- Two FBIdes must not build in the same folder at the same time. There is a lock for that.
+- Two FBIdes must not build in the same folder at the same time. There is a lock for that, held until
+  the last compiler has ended, also in one call.
 
 **Not noticed**, so it needs *Rebuild*:
 
 - a new file that hides an included one, as `fbc` finds it earlier. Make and Ninja have the same gap;
 - a library found through `#libpath`, or in the compiler's own folder;
 - a file with other content but the same time and size, when a tool sets the time back;
+- an include that nobody knew before, when it is replaced during the compile by a file with an old time;
+- a file that `fbc` doesn't list, such as one that `.incbin` in an `asm` block reads;
 - another compiler, when the template names it instead of using `<$fbc>`.
 
 **Objects** are in one folder and named `<name>-<id>.o`. The name is for people who read messages of
@@ -256,10 +283,36 @@ moved. An object of a file that isn't compiled any more stays until *Clean*, and
 Reading the record is another 5 ms.
 
 - As many compiles at once as the processor has threads. Adjustable in FBIde's
-  settings, as it depends on the machine.
+  settings, page Compiler, as it depends on the machine (`processes` in `[build]`, 0 for automatic).
+- They are started bit by bit, 20 ms at a time, as starting one blocks the UI for about 6 ms. On
+  Windows they run with a lower priority than FBIde.
 - An error in one module doesn't stop the others. Linking is skipped.
-- A record is written only after success, so an interrupted build is never taken as
-  complete.
+- A module is recorded only after success, so an interrupted build is never taken as
+  complete. The record is saved however the build ends, so the next one goes on from there.
+- **Stop** ends the running compilers with their children and starts no more. Closing the project
+  or FBIde does the same, but a program that runs goes on when only the project is closed. On
+  Windows the processes of a compiler are in a job object, on other systems in a process group.
+- The project can be edited, changed and saved during a build. The build goes on with what was
+  planned, and the next one sees the difference.
+
+Measured on Windows with 32 threads: 200 modules that include 80 files each, fbc 1.10.1, release
+build of FBIde.
+
+| Build | Time |
+|---|---|
+| First, or after a change in an include that all have | 16 to 19 s |
+| After a change in one module | 1.8 s |
+| Without a change | below 0.1 s |
+| In one call | 120 s |
+
+The longest time that the UI was blocked, in four first builds each:
+
+| | Log closed | Log open |
+|---|---|---|
+| Without warnings | 0.16 to 0.24 s | 0.15 to 0.40 s |
+| 2,000 warnings | 0.32 to 0.60 s | 0.21 to 0.57 s |
+
+It was more than 50 ms about 10 to 25 times per build.
 
 ### Build in one call
 
@@ -270,14 +323,19 @@ A project with one module is built with a single `fbc` call. It is quicker, and
 code that depends on those macros. It always compiles everything, and stops at the
 first file with errors.
 
+The record then has the output only, for *Clean*. What it says about modules stays.
+
 ### Feedback
 
-- **Status bar:** `Compiling 3 of 12: src/util.bas`, then
-  `Build failed: 2 errors, 1 warning (1.4 s)`.
+- **Status bar:** `Compiling 3 of 12: src/util.bas`, with the file that takes longest so far, then
+  `Build failed: 2 errors, 1 warning (1.4 s)` or `Build done: 3 files compiled (1.4 s)`. Nothing
+  for a standalone file.
 - **Output list:** errors and warnings with an icon, grouped by module, shown as soon
   as that module is done. A failed link names the source file, not the object file.
-- **Compiler log:** every command with its output and time.
-- **Jump to the first error**, not to a warning.
+  With debug information the linker also knows the line.
+- **Compiler log:** every command with its reason, output and time.
+- **Jump to the first error**, not to a warning, once per build. Not when the user has typed,
+  moved the caret or gone to another file since the build started.
 - **Nothing to do** is reported as `Up to date`.
 
 `FbcOutput` reads the messages. A file or folder name may contain parentheses, such as
@@ -289,12 +347,29 @@ first file with errors.
 |---|---|
 | Compile, Compile and Run, Run | The project, whichever of its files is active, or when no file is open |
 | Rebuild *(new)* | Clean, then build |
-| Clean *(new)* | Delete objects, records and output of the current configuration and profile |
-| Compile File *(new)* | Check only the active module. No link |
+| Clean *(new)* | Delete objects, record and output of the chosen target |
+| Compile File *(new)* | Look for errors in the active `.bas`, with the settings of the project. No link, and nothing is recorded |
 | Stop | Ends all running compilers and scripts |
 | Quick Run | Not available: it runs a copy of one file, which isn't the program |
 
-Libraries can only be compiled, not run.
+Libraries can only be compiled, not run. Rebuild, Clean and Compile File are off for a standalone
+file.
+
+**Run needs a build that succeeded.** When the last build failed or was stopped, Run asks whether to
+compile first, as when nothing was built yet. Else an older program would start without a word.
+The same goes for a standalone file. A quick run changes nothing for Run, as it makes another program.
+
+**Clean never deletes a file that isn't ours.** The name of the output comes from the `.fbp`, which
+may be from someone else and can point anywhere. So the output and its import library go only when
+their time and size are those that the record has for the last build of this target. Else they stay, and the status bar names one. In the build folder Clean deletes `obj`,
+`record.txt` and `started`, and the folder itself when it is empty then. So it asks nothing. When a
+file can't be deleted, for example as the program runs, there is a message, the record stays for the
+next try, and Rebuild stops. What a link left that was stopped stays, too.
+
+**Compile File is off for a `.bi`.** An include has no meaning without the files that include it.
+Compile checks it with these.
+
+When another FBIde builds the project, Compile, Rebuild and Clean say so and do nothing.
 
 A standalone file that is active still builds by itself, as today. When it is one that
 can't be compiled, such as a text file, the commands are off, also with a project open.
@@ -309,7 +384,8 @@ One `.fbp` makes one output. A project lists the projects it needs:
 - **Add Dependency** picks a `.fbp`. It may be anywhere, also outside the project root.
 - Dependencies are built first, recursively. Independent ones are built in parallel. A
   loop is an error that names the projects in it.
-- All use the compiler configuration and the profile of the project being built.
+- All use the compiler configuration of the project being built, and the target with the same
+  name, ignoring case, or *Default* when there is none.
 
 | Output of the dependency | What the user of it gets |
 |---|---|
@@ -323,10 +399,10 @@ apply to the projects that use it, so these don't repeat them.
 ### Commands before and after the build
 
 One shell command each: `cmd /C` on Windows, `sh -c` elsewhere. Anything longer goes
-into a script file. Platforms can have different ones through layers.
+into a script file. Each target can have its own.
 
 - They run in the project root and get `FBIDE_PROJECT_DIR`, `FBIDE_OUTPUT`,
-  `FBIDE_TARGET`, `FBIDE_PROFILE` and `FBIDE_FBC`.
+  `FBIDE_TARGET`, `FBIDE_SYSTEM` and `FBIDE_FBC`.
 - *Before* runs on every build, before planning, so it can generate sources.
 - *After* runs only when a new output was made.
 - A result other than 0 fails the build. Output goes to the log.
@@ -342,8 +418,8 @@ The question should say that building runs code from the project.
 
 ### IntelliSense
 
-`#include` lookup and `#ifdef` branches follow the project's include folders, defines,
-platform and profile. Relative folders start at the project root for project files, not
+`#include` lookup and `#ifdef` branches follow the include folders and defines of the chosen
+target, and the system it is built for. Relative folders start at the project root for project files, not
 at the folder of the source file as for standalone ones. Files are searched for in the
 order that `fbc` uses: folder of the including file, project root, `-i` folders, `inc` of the
 compiler. Defines and folders with `-d` and `-i` in the flags count too.
@@ -368,46 +444,54 @@ General
     Name:                   [ snake game             ]
     Main file:              [ Automatic (main.bas)  v]
     Output type:            [ Executable            v]
+    [ ] Build in one call
   This computer ──────────────────────────────────────
-    Compiler configuration: [ FBC 64bit (active)    v]
-    Profile:                [ Debug                 v]
     Run parameters:         [                        ]
 
 Build
-  +-----------+ Lists and options are added to those of All. Other ...
-  | All       | [ Compiler ][ Folders ][ Linker ][ Output ]
-  | Windows   | +---------------------------------------------------+
-  | Linux     | | Debugging                                         |
-  | macOS     | | [x] Add debug information, turn on Assert [-g]    |
-  | DOS       | | [ ] Check errors at run time [-e]                 |
-  | FreeBSD   | | [ ] ... and support Resume [-ex]                  |
-  | Debug     | | [x] ... and check array bounds and null ... [-exx]|
-  | Release   | | Optimization, for code generated with gcc         |
-  |           | | [ ] Optimize [-O 1]                               |
-  |           | | ...                                               |
-  |           | +---------------------------------------------------+
-  |           | Other options: [                                    ]
-  |           | Defines, one per line, such as ...:
-  +-----------+ [                                                   ]
+  +-----------+ Settings of Debug. Grey: as in Default. Bold: changed here.
+  | Default   | [ Compiler ][ Folders ][ Linker ][ Output ]
+  | Debug     | +---------------------------------------------------+
+  | Release   | | Configuration: [ As in Default (Win64 Console)  v]|
+  | Win32 GUI | | +-----------------------------------------------+ |
+  |           | | | Debugging                                     | |
+  |           | | | [x] Add debug information ... [-g]            | |
+  |           | | | [ ] Check errors at run time [-e]             | |
+  |           | | | ...                                           | |
+  |           | | +-----------------------------------------------+ |
+  |           | | Other options: [                                ] |
+  |           | | Defines, one per line, such as ...:               |
+  +-----------+ |   From Default: APP_VERSION=12                    |
+  [+][=][x]     | [                                               ] |
+  [^][v]        +---------------------------------------------------+
 ```
 
-Phase 3 adds *Build in one call* to General, phase 4 the tab *Commands*, and phase 5 the page
-*Dependencies*.
+Phase 4 adds the tab *Commands*, phase 5 the page *Dependencies*.
 
 **General** has what applies to the project as a whole. *This computer* is stored in
 `options.ini`, the rest in the `.fbp`.
 
-**Build** has what can differ. The list on the left picks the layer, as the list of
-configurations does on FBIde's Compiler page. The tabs show the values of that layer only.
-In a platform or profile, lists and options are added to those of *All*. Any other field means
-"as in *All*" when it is empty, and shows that value as a grey hint. A line above the tabs says
-so. A flag that is ticked in *All* has "on in All" behind it, and stays unticked here.
+**Build** has what can differ. The list on the left has *Default* and the targets, with buttons
+for add, copy, remove, up and down below it, like the list of configurations on FBIde's Compiler
+page. A target is renamed in the way that a configuration is there. *Default* can't be
+renamed or removed.
+
+The tabs show what a build of the selected target uses, and where each value comes from:
+
+- **Checkbox:** ticked or not as in the build. Grey text: as in *Default*. Bold: changed here. A
+  click on it changes it for this target, and a second click goes back to *Default*.
+- **Text:** empty, with the value of *Default* as a grey hint, or its own value. The label is bold then.
+- **List:** a grey line above the field names the entries of *Default*, the field has its own.
+  The label is bold when there are any.
+- **Dropdown:** the first entry is *As in Default (...)* with that value.
+
+On the page of *Default* nothing is grey or bold.
 
 | Tab | Content |
 |---|---|
-| Compiler | List of checkboxes for common flags; other options; defines |
+| Compiler | Compiler configuration on this computer; list of checkboxes for common flags; other options; defines |
 | Folders | Include folders; library folders |
-| Linker | Libraries; options for linker, assembler and C compiler; window type, except in the platforms other than Windows |
+| Linker | Libraries; options for linker, assembler and C compiler; window type |
 | Output | Name; folder; folder to run in; for libraries the public folders and defines |
 | Commands (phase 4) | Before the build; after the build |
 
@@ -427,15 +511,9 @@ is quick to edit, sort and paste. Folders have an *Add…* button that picks a f
 appends it relative to the project root, or absolute when it is on another drive. A field for a
 single folder has a *...* button.
 
-**OK** checks all layers. For a refused flag, or an output name that can't be a file name, it
-goes to the layer and field, says why, and the dialog stays open.
-
-**Profile in the toolbar.** A second dropdown next to the compiler configuration, there while
-a project is open and enabled when the project is what gets built. So the buttons after it
-don't move when the user goes to a standalone file. It belongs to the entry `configuration` of
-the layout, so it is there with a layout that the user made earlier. With the setting that
-puts the configurations into the status bar, the field shows `Default - Release` and its menu
-has the profiles as well.
+**OK** checks *Default* and all targets. For a refused flag, an output name that can't be a file
+name, or a target name that is empty, used twice or no folder name, it goes to the target and
+field, says why, and the dialog stays open.
 
 ## Storage
 
@@ -446,20 +524,21 @@ has the profiles as well.
 main=d4Rb9nW
 type=executable
 name=snake
-output=bin/<$profile>
+output=bin/<$target>
 includes=inc "third party/inc"
 defines=APP_VERSION=12 "TITLE=My app"
-flags=-mt
-[build/debug]
-flags=-g -exx -w all
-[build/release]
+flags=-mt -w all
+[targets]
+a4Tn8Rw=Debug
+q7Lm2Xc=Release
+v9Hs3Kd=Linux Release
+[targets/a4Tn8Rw]
+flags=-g -exx
+[targets/q7Lm2Xc]
 flags=-O 3
-[build/windows]
-subsystem=gui
-libraries=gdi32 user32
-libraryPaths=lib/<$target>
 after=scripts\\pack.cmd
-[build/linux]
+[targets/v9Hs3Kd]
+flags=-O 3
 libraries=X11
 after=sh scripts/pack.sh
 [dependencies]
@@ -472,10 +551,9 @@ build=no
   items that contain one. `CompileCommand::tokenizeTemplate` and `joinTokens` do this.
 - wxFileConfig doubles backslashes in values. That only affects commands, as paths use
   `/`.
-- Only values that differ from the default are written. The flags of the profiles have
-  one: `-g -exx` and `-O 2`.
-- An FBIde that doesn't know a key drops it on the next save. So **`[build]` and
-  `[dependencies]` have to be settled before the branch is merged**, and from then on
+- Only values that are set are written. The order in `[targets]` is that of the list.
+- An FBIde that doesn't know a key drops it on the next save. So **`[build]`, `[targets]`
+  and `[dependencies]` have to be settled before the branch is merged**, and from then on
   FBIde reads and writes all of these keys, also those that nothing uses yet. `format`
   can stay 1, as no released version has project files. Keys added after that need a
   higher `format`.
@@ -487,9 +565,9 @@ build=no
 ├── .gitignore                    # contains "*"
 └── snake/
     ├── session.ini               # tabs, carets, tree
-    ├── options.ini               # compiler configuration, profile, run parameters
+    ├── options.ini               # chosen target, compiler configurations, run parameters
     └── build/
-        └── default-debug/        # <compiler configuration>-<profile>
+        └── a4Tn8Rw/              # id of the target, or `default`
             ├── record.txt
             ├── started           # its time is the start of the last build
             └── obj/main-d4Rb9nW.o
@@ -497,9 +575,8 @@ build=no
 
 - **`options.ini` rather than the session file:** the session is rewritten all the time
   and can be deleted without loss. These are choices the user made.
-- **`record.txt` per configuration and profile**, not one per project: a file may
-  include different things on Windows and Linux, or in Debug. *Clean* deletes the
-  folder.
+- **`record.txt` per target**, not one per project: a file may include different things in
+  each. With another compiler configuration a target is compiled again, as the command differs.
 - New projects get `session=.fbide/snake/session.ini`. The folder of the session file is
   the project's folder for all of this.
 - Our own `.gitignore` keeps objects out of git without touching the user's.
@@ -519,7 +596,8 @@ end
 ```
 
 - The `2` is the number of files that follow. The second time and size of the output are those of
-  the import library. `library .` is the project root.
+  the import library. `library .` is the project root. A hash of 0 for the command of the output
+  means that it has to be linked again, and is there for *Clean* only.
 - It is no INI file: names need no escaping, and a file that was cut off has no `end`. A line that
   isn't understood, or another number in the first line, makes the whole record empty.
 - It is replaced as a whole, once at the end of a build. A crash loses what the build has
@@ -533,24 +611,25 @@ later phase, except that the file format reads and writes all keys from the star
 
 | Unit | Does | wx UI |
 |---|---|---|
-| `BuildSettings` | Struct with the values of `[build]` and `[dependencies]`; functions that combine the layers, make the arguments for `fbc` and find refused flags. `Project` has the main file, as it follows changes in the tree | no |
+| `BuildSettings` | Struct with the values of `[build]` and `[dependencies]`; functions that combine a target with *Default*, make the arguments for `fbc` and find refused flags. `Project` has the main file, as it follows changes in the tree | no |
 | `ProjectOptions` | Struct with the values of `options.ini`; load and save | no |
 | `FbcOutput` | Functions that turn compiler output into messages and included files | no |
 | `BuildRecord` | Struct with what was built from what; reads and writes `record.txt` | no |
-| `BuildPlan` | Functions that decide what to compile and link, and why, and that record what is done | no |
-| `BuildRunner` | Runs the plan with several `AsyncProcess`; reports progress | no |
-| `CompilerManager` | Starts builds, connects them to console, log and status bar | yes |
+| `BuildPlan` | Functions that decide what to compile and link, and why, that record what is done, and that clean | no |
+| `BuildReport` | Shows how a build goes: output list, jump to the first error, versions in the log, summary | yes |
+| `BuildRunner` | Runs the plan with several `AsyncProcess`; shows progress | yes |
+| `BuildTask` | One `fbc` call for a standalone file, a project in one call, or Compile File; runs the program | yes |
+| `CompilerManager` | Starts builds: questions, checks, lock | yes |
 
 `planBuild` gets the project and the record, looks at the files, and returns a list of steps with
-the commands to run. So the rules above can be tested without a compiler. `BuildTask` stays for standalone
-files and also uses `FbcOutput`.
+the commands to run. So the rules above can be tested without a compiler. `BuildRunner` and `BuildTask`
+have no common base. They share `BuildReport` and the functions of `FbcOutput`.
 
 Points to watch:
 
-- **No synchronous `wxExecute` in a build.** It runs a nested event loop, which already
-  needs a workaround in `BuildTask::startCompiler` and was behind the startup crash in
-  issue 127. `CompilerManager::askTarget` asks for the target without it. The version is
-  still asked for synchronously at the start of a build.
+- **No synchronous `wxExecute` in a build.** It runs a nested event loop, which was behind the
+  startup crash in issue 127. `CompilerManager::askTarget` asks for the target and the version
+  without it.
 - A process that fills its pipe waits until someone reads, and a pipe holds 4 KB on
   Windows. So `AsyncProcess` reads both streams every 10 ms while the process runs. That
   costs nothing for `windows.bi` with `-showincludes` (7 KB: 96 ms, and 97 ms on the
@@ -569,7 +648,7 @@ Each phase leaves FBIde usable. Details, acceptance criteria and state are in
 
 1. **Build a project.** Main file, choice of modules, output, compiler configuration. The
    whole project in one `fbc` call.
-2. **Settings.** All build settings with layers and profiles, the dialog, IntelliSense.
+2. **Settings.** All build settings with targets, the dialog, IntelliSense.
    Projects are useful from here on, so this is the point to merge to `develop`.
 3. **Build engine.** Only what changed, in parallel, with progress. Rebuild, Clean, Compile
    File.
@@ -582,10 +661,11 @@ Each phase leaves FBIde usable. Details, acceptance criteria and state are in
 
 Unit tests for each class without UI. In addition `BuildPlanFbcTests` builds small projects with
 a real compiler. It is skipped unless the environment variable `FBIDE_TEST_FBC` has the path of one.
+`ProjectBuildTests` in `tests/ui` runs whole builds with a program that plays `fbc`.
 
 ## Recommended additions
 
-Not in the original request, included above: Debug and Release profiles, include and
+Not in the original request, included above: Debug and Release, include and
 library folders, output type and name, window type, build in one call, Rebuild, Clean,
 Compile File, files excluded from the build, `.rc` files, folder to run in, public
 settings of libraries, the safety question, IntelliSense that follows the project.
@@ -600,7 +680,7 @@ For later, each on its own:
 - Project templates: console, GUI, library.
 - Minimum compiler version in the `.fbp`.
 
-Left out: a scripting language, custom layers, and a debugger.
+Left out: a scripting language, targets that inherit from other targets, and a debugger.
 
 ## Decisions
 
@@ -615,3 +695,6 @@ Accepted by the maintainer on 2026-12-23.
    toolbar. The price is that a project may build differently on another machine.
 4. **`__FB_OUT_OBJ__` is acceptable** in projects with several modules, with *build in one
    call* as the way out.
+5. **Targets instead of fixed platforms and profiles.** With *Default*, the system and the
+   target there would be three places a value can come from, which is hard to show. The price
+   is more targets in a project that needs other settings on each system.

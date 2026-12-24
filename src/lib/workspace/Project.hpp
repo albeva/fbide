@@ -306,6 +306,9 @@ public:
     /// The file that a build for `target` makes. Absolute; its folder may not exist yet.
     [[nodiscard]] auto getOutputPath(const BuildTarget& target) const -> std::filesystem::path;
 
+    /// The import library that such a build makes next to a dynamic library for Windows. Else empty.
+    [[nodiscard]] auto getImportLibraryPath(const BuildTarget& target) const -> std::filesystem::path;
+
     /// The folder for the objects and the record of builds with the chosen compiler
     /// configuration and profile. May not exist yet.
     [[nodiscard]] auto getBuildFolder() const -> std::filesystem::path;

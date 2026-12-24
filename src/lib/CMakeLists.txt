@@ -25,6 +25,8 @@ target_sources(fbide_lib
     compiler/AsyncProcess.cpp
     compiler/BuildPlan.cpp
     compiler/BuildRecord.cpp
+    compiler/BuildReport.cpp
+    compiler/BuildRunner.cpp
     compiler/BuildTask.cpp
     compiler/CompileCommand.cpp
     compiler/FbcDefines.cpp
@@ -146,6 +148,8 @@ target_sources(fbide_lib
     command/CommandId.hpp
     command/CommandManager.hpp
     compiler/AsyncProcess.hpp
+    compiler/BuildReport.hpp
+    compiler/BuildRunner.hpp
     compiler/BuildTask.hpp
     compiler/CompileCommand.hpp
     compiler/FbcDefines.hpp

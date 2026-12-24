@@ -101,6 +101,9 @@ private:
     /// Slug currently shown in the right pane; empty if nothing selected.
     wxString m_selectedSlug;
 
+    /// How many compilers may run at once, see `CompilerManager::kProcessesKey`.
+    int m_processes = 0;
+
     Unowned<wxListBox> m_configList;
     Unowned<wxBitmapButton> m_addButton;
     Unowned<wxBitmapButton> m_copyButton;

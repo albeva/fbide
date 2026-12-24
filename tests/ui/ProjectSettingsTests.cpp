@@ -422,6 +422,25 @@ TEST_F(ProjectSettingsTests, GeneralPageChangesProjectAndOptions) {
     EXPECT_EQ(m_project->getChosenMainFile(), nullptr);
 }
 
+TEST_F(ProjectSettingsTests, BuildInOneCall) {
+    open("");
+    const auto set = [&](const bool on) {
+        edit([&] {
+            auto* checkBox = find<wxCheckBox>("oneCall");
+            EXPECT_EQ(checkBox->GetValue(), !on);
+            checkBox->SetValue(on);
+            wxCommandEvent event(wxEVT_CHECKBOX, checkBox->GetId());
+            event.SetInt(on ? 1 : 0);
+            checkBox->ProcessWindowEvent(event);
+            press(wxID_OK);
+        });
+    };
+    set(true);
+    EXPECT_TRUE(settings().oneCall && wasWritten());
+    set(false);
+    EXPECT_FALSE(settings().oneCall);
+}
+
 TEST_F(ProjectSettingsTests, StaysOpenAtWhatCannotBeUsed) {
     open("");
     edit([&] {

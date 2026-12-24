@@ -73,7 +73,7 @@ void UIManager::onClose(wxCloseEvent& event) {
     // Kill any in-flight compile/run before teardown. Otherwise the child
     // outlives its BuildTask: leaked + detached, and a late OnTerminate during
     // the shutdown event-drain would dereference the freed task.
-    m_ctx.getCompilerManager().killProcess();
+    m_ctx.getCompilerManager().shutDown();
 
     // Release the filesystem watcher now, while the event loop is still alive.
     // It is owned via Context (destroyed only after the loop ends), and a
@@ -651,6 +651,10 @@ void UIManager::syncBuildCommands() {
     setEnabled(CommandId::CompileAndRun, (caps & +ProjectBase::Capability::CompileAndRun) != 0);
     setEnabled(CommandId::Run, (caps & +ProjectBase::Capability::Run) != 0);
     setEnabled(CommandId::QuickRun, (caps & +ProjectBase::Capability::QuickRun) != 0);
+    setEnabled(CommandId::Rebuild, (caps & +ProjectBase::Capability::Rebuild) != 0);
+    setEnabled(CommandId::Clean, (caps & +ProjectBase::Capability::Rebuild) != 0);
+    const bool isSource = m_ctx.getCompilerManager().getActiveSource() != nullptr;
+    setEnabled(CommandId::CompileFile, isSource && (caps & +ProjectBase::Capability::CompileFile) != 0);
 }
 
 void UIManager::syncProjectCommands() {

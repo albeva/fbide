@@ -44,6 +44,11 @@ auto fbide::parseFbcTarget(const wxArrayString& lines) -> std::optional<BuildTar
     return std::nullopt;
 }
 
+auto fbide::parseFbcVersion(const wxArrayString& lines) -> wxString {
+    const auto it = std::ranges::find_if(lines, [](const wxString& line) { return line.StartsWith("FreeBASIC Compiler"); });
+    return it != lines.end() ? *it : wxString {};
+}
+
 auto fbide::hostTarget() -> BuildTarget {
 #if defined(__WXMSW__)
     return { .name = wxIsPlatform64Bit() ? "win64" : "win32", .platform = BuildPlatform::Windows };

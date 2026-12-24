@@ -352,8 +352,27 @@ TEST_F(BuildPlanTests, IncludeIsDeletedDuringTheBuild) {
 TEST_F(BuildPlanTests, SavedDuringTheBuildWithTheSameContent) {
     build();
     write("inc/util.bi", "util 2");
+    // The compiler may have read an empty file, as saving starts with that.
     build([this](const auto&) { write("inc/util.bi", "util 2"); });
+    EXPECT_EQ(build(), "main.bas: unknown; link: compiled main.bas");
     EXPECT_EQ(build(), "");
+}
+
+TEST_F(BuildPlanTests, OtherContentOnlyWhileItIsCompiled) {
+    build();
+    for (const auto* path : { "src/a.bas", "inc/deep.bi" }) {
+        const auto before = readFile(at(path));
+        write("src/a.bas", "source of src/a.bas, version " + std::string(path));
+        const auto now = path == std::string("src/a.bas") ? readFile(at(path)) : before;
+        build([&](const std::string& name) {
+            if (name == "src/a.bas") {
+                write(path, "other");
+                write(path, now);
+            }
+        });
+        EXPECT_EQ(build(), "src/a.bas: unknown; link: compiled src/a.bas") << path;
+        EXPECT_EQ(build(), "");
+    }
 }
 
 TEST_F(BuildPlanTests, FileSavedRightBeforeTheBuildIsOlder) {
@@ -381,16 +400,18 @@ TEST_F(BuildPlanTests, ChangeWithinTheUnitOfTime) {
     // On a file system that counts in long steps, a file can change twice with one time.
     build();
     write("inc/util.bi", "util 2");
-    BuildRecord record = BuildRecord::load(recordPath(), m_root);
-    auto todo = plan(record);
-    ASSERT_EQ(todo.compile.size(), 1U);
-    fs::last_write_time(at("inc/util.bi"), fs::last_write_time(m_project->getBuildFolder() / "started") + 2s);
-    writeFile(todo.compile[0].object, "object");
-    ASSERT_TRUE(finishCompile(todo, todo.compile[0], { at("inc/util.bi") }, record));
-    ASSERT_TRUE(record.modules.contains(node("main.bas")->id)); // still the same content
-    ASSERT_TRUE(record.save(recordPath(), m_root));
-    writeInSecret("inc/util.bi", "util 3");
+    changeTime("inc/util.bi", 2s); // not over when the build starts
     EXPECT_EQ(build(), "main.bas: changed inc/util.bi; link: compiled main.bas");
+    EXPECT_EQ(build(), "");
+    writeInSecret("inc/util.bi", "util 3");
+    EXPECT_EQ(build([this](const auto& name) {
+        if (name == "main.bas") {
+            writeInSecret("inc/util.bi", "util 4");
+        }
+    }),
+        "main.bas: changed inc/util.bi; link: compiled main.bas");
+    writeInSecret("inc/util.bi", "util 3");
+    EXPECT_EQ(build(), "main.bas: unknown; link: compiled main.bas");
 }
 
 // --- builds that are not completed ------------------------------------------
@@ -433,7 +454,10 @@ TEST_F(BuildPlanTests, NothingWasMade) {
     EXPECT_FALSE(finishCompile(todo, todo.compile[0], {}, record));
     fs::remove(todo.link->output);
     EXPECT_FALSE(finishLink(todo, record));
-    EXPECT_FALSE(record.output);
+    writeFile(todo.link->output, "mine"); // fbc wrote to another place, and this is a file of the user
+    fs::last_write_time(todo.link->output, fs::last_write_time(m_project->getBuildFolder() / "started") - 1s);
+    EXPECT_FALSE(finishLink(todo, record));
+    EXPECT_EQ(record.output->command, 0U); // links again
     EXPECT_EQ(record.modules.size(), 2U);
 }
 
@@ -571,7 +595,7 @@ TEST_F(BuildPlanTests, LibraryInALibraryFolder) {
     fs::remove(at("lib/libengine.a"));
     EXPECT_EQ(build(), "link: library lib");
     write("engine.dll", "1"); // fbc looks in the project root, too
-    EXPECT_EQ(build(), "link: library .");
+    EXPECT_EQ(build(), "link: libraryInRoot");
     EXPECT_EQ(build(), "");
 }
 
@@ -687,6 +711,139 @@ TEST_F(BuildPlanTests, RecordFollowsAMovedProject) {
     }
 }
 
+// --- clean, and compiling one file ------------------------------------------
+
+TEST_F(BuildPlanTests, CleanDeletesWhatABuildHasMade) {
+    changeSettings([](auto& settings) { settings.type = BuildSettings::OutputType::DynamicLibrary; });
+    const auto output = m_project->getOutputPath(m_target);
+    const auto library = m_project->getImportLibraryPath(m_target);
+    build([&](const std::string& name) {
+        if (name == "link") {
+            writeFile(library, "import");
+        }
+    });
+    write("bin/other.txt", "");
+    write(".fbide/session.ini", "");
+    ASSERT_TRUE(fs::exists(output) && fs::exists(library));
+    const auto result = cleanBuild(*m_project, m_target);
+    EXPECT_TRUE(result.failed.empty() && result.kept.empty());
+    EXPECT_FALSE(fs::exists(output) || fs::exists(library) || fs::exists(m_project->getBuildFolder()));
+    EXPECT_TRUE(fs::exists(at("bin/other.txt")) && fs::exists(at(".fbide/session.ini")) && fs::exists(at("main.bas")));
+    std::ignore = cleanBuild(*m_project, m_target); // nothing there
+}
+
+TEST_F(BuildPlanTests, CleanKeepsWhatIsNotOurs) {
+    // The project comes from someone else, and its output is a file of the user.
+    changeSettings([](auto& settings) { settings.all.output = "../documents"; });
+    const auto output = m_project->getOutputPath(m_target);
+    writeFile(output, "mine");
+    EXPECT_EQ(cleanBuild(*m_project, m_target).kept, output);
+    EXPECT_EQ(readFile(output), "mine");
+
+    build(); // replaces it, which no build can avoid
+    writeFile(output, "mine again");
+    EXPECT_EQ(cleanBuild(*m_project, m_target).kept, output);
+    EXPECT_EQ(readFile(output), "mine again");
+    EXPECT_FALSE(fs::exists(m_project->getBuildFolder()));
+    fs::remove(output);
+
+    // A folder with that name.
+    fs::create_directories(output / "content");
+    std::ignore = cleanBuild(*m_project, m_target);
+    EXPECT_TRUE(fs::exists(output / "content"));
+    fs::remove_all(output.parent_path());
+}
+
+TEST_F(BuildPlanTests, CleanKeepsOtherFilesInTheBuildFolder) {
+    build();
+    writeFile(m_project->getBuildFolder() / "notes.txt", "");
+    std::ignore = cleanBuild(*m_project, m_target);
+    EXPECT_TRUE(fs::exists(m_project->getBuildFolder() / "notes.txt"));
+    EXPECT_FALSE(fs::exists(recordPath()));
+}
+
+TEST_F(BuildPlanTests, CleanAfterAFailedLink) {
+    build();
+    write("src/b.bas", "other");
+    build({}, [](const auto& step) { return step == "link"; });
+    std::ignore = cleanBuild(*m_project, m_target);
+    EXPECT_FALSE(fs::exists(m_project->getOutputPath(m_target))); // the one from before
+}
+
+TEST_F(BuildPlanTests, CleanAfterABuildInOneCall) {
+    build();
+    const auto modules = m_project->getModules();
+    auto job = CompileJob::forProject(*m_project, modules, modules[0], m_target);
+    const auto output = m_project->getOutputPath(m_target);
+    job.started = startOneCall(job.buildFolder);
+    writeFile(output, "made in one call");
+    EXPECT_TRUE(recordOutput(job));
+    EXPECT_EQ(build(), "link: unknown"); // the objects are still good
+    job.started = startOneCall(job.buildFolder);
+    writeFile(output, "made in one call");
+    EXPECT_TRUE(recordOutput(job));
+    EXPECT_TRUE(cleanBuild(*m_project, m_target).kept.empty());
+    EXPECT_FALSE(fs::exists(output));
+}
+
+TEST_F(BuildPlanTests, CleanKeepsWhatTheCompilerDidNotMake) {
+    // fbc succeeds, but writes to another place. There are files of the user with the names of ours.
+    changeSettings([](auto& settings) { settings.type = BuildSettings::OutputType::DynamicLibrary; });
+    const auto output = m_project->getOutputPath(m_target);
+    const auto library = m_project->getImportLibraryPath(m_target);
+    const auto writeMine = [&] {
+        for (const auto& path : { output, library }) {
+            writeFile(path, "mine");
+            fs::last_write_time(path, fs::last_write_time(path) - 1h);
+        }
+    };
+    writeMine();
+    const auto modules = m_project->getModules();
+    auto job = CompileJob::forProject(*m_project, modules, modules[0], m_target);
+    job.started = startOneCall(job.buildFolder);
+    EXPECT_FALSE(recordOutput(job));
+    EXPECT_EQ(cleanBuild(*m_project, m_target).kept, output);
+    EXPECT_TRUE(fs::exists(output) && fs::exists(library));
+
+    build(); // makes the output, but not the import library
+    EXPECT_EQ(cleanBuild(*m_project, m_target).kept, library);
+    EXPECT_FALSE(fs::exists(output));
+    job.started = startOneCall(job.buildFolder);
+    writeFile(output, "made");
+    EXPECT_TRUE(recordOutput(job));
+    EXPECT_EQ(cleanBuild(*m_project, m_target).kept, library);
+    EXPECT_FALSE(fs::exists(output));
+}
+
+#ifdef __WXMSW__
+TEST_F(BuildPlanTests, CleanWhileTheProgramRuns) {
+    build();
+    const auto output = m_project->getOutputPath(m_target);
+    {
+        const wxFile open(toWxString(output)); // can't be deleted then
+        EXPECT_EQ(cleanBuild(*m_project, m_target).failed, output);
+    }
+    EXPECT_TRUE(fs::exists(recordPath()));
+    EXPECT_TRUE(cleanBuild(*m_project, m_target).failed.empty());
+    EXPECT_FALSE(fs::exists(output));
+}
+#endif
+
+TEST_F(BuildPlanTests, CheckCompilesLikeABuild) {
+    build();
+    const auto before = readFile(recordPath());
+    const auto* main = node("main.bas");
+    const auto command = [&](const char* name) {
+        return makeCheck(*m_project, *node(name), main, m_target).command.build(m_project->getCompilerConfig(nullptr), *m_config);
+    };
+    EXPECT_TRUE(command("main.bas").Contains("-c -m main ")) << command("main.bas");
+    EXPECT_FALSE(command("src/a.bas").Contains(" -m "));
+    EXPECT_TRUE(command("src/a.bas").Contains("check.o") && !command("src/a.bas").Contains("-showincludes"));
+    EXPECT_TRUE(makeCheck(*m_project, *main, main, m_target).output.empty());
+    EXPECT_EQ(readFile(recordPath()), before);
+    EXPECT_EQ(build(), "");
+}
+
 TEST_F(BuildPlanTests, OneBuildAtATime) {
     const auto folder = m_project->getBuildFolder();
     auto lock = lockBuildFolder(folder);
@@ -702,7 +859,7 @@ TEST_F(BuildPlanTests, OneBuildAtATime) {
 TEST_F(BuildPlanTests, ReasonsHaveATextInTheLocale) {
     wxFFileInputStream in(FBIDE_TEST_DATA_DIR "../../resources/ide/locales/en.ini");
     const wxFileConfig locale(in, wxConvUTF8);
-    for (const auto* key : { "unknown", "compiler", "command", "object", "changed", "missing", "compiled", "output", "library" }) {
+    for (const auto* key : { "unknown", "compiler", "command", "object", "changed", "missing", "compiled", "output", "library", "libraryInRoot" }) {
         EXPECT_TRUE(locale.HasEntry(wxString("/project/build/reasons/") + key)) << key;
     }
 }
