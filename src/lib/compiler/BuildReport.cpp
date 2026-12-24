@@ -97,14 +97,14 @@ auto BuildReport::shownPath(const std::filesystem::path& file) const -> wxString
     return wxString::FromUTF8(toUtf8(toFsPath(makePathArgument(file, m_folder))));
 }
 
-void BuildReport::start(const wxString& file) {
+void BuildReport::start(const wxString& file, const char* title) {
     if (std::exchange(m_started, true)) {
         return;
     }
     auto& ui = m_ctx->getUIManager();
     ui.getOutputConsole().clear();
     ui.getCompilerLog().clear();
-    ui.getCompilerLog().add(m_ctx->tr("commands.compile.name") + ": " + (file.empty() ? m_title : file), CompilerLog::Style::Title);
+    ui.getCompilerLog().add(m_ctx->tr(title) + ": " + (file.empty() ? m_title : file), CompilerLog::Style::Title);
     m_start = std::chrono::steady_clock::now();
     m_place = currentPlace();
 }

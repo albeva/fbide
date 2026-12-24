@@ -34,9 +34,11 @@ struct CompileJob final {
     [[nodiscard]] static auto forFile(const wxString& source) -> CompileJob;
 
     /// Compile `modules`, and the resource scripts, and link them to the output of `project` for
-    /// `system`. The `main` module goes first, which is what makes it the main one. May be null.
+    /// `system`. The `main` module goes first, which is what makes it the main one. May be null, unless fbc
+    /// gets only that one. `options` are further ones for fbc.
     [[nodiscard]] static auto forProject(
-        const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main, const FbcSystem& system
+        const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main, const FbcSystem& system,
+        const std::vector<wxString>& options = {}
     ) -> CompileJob;
 };
 
@@ -115,6 +117,10 @@ public:
     /// Do `job` and run the resulting executable.
     void compileAndRun(const CompileJob& job, bool quickRun);
 
+    /// Have `run` start the program with these `arguments` instead of those of the project, and with `variables`
+    /// in its environment. For make, which runs the program of the project then.
+    void setRunArguments(wxString arguments, const std::vector<BuildCommands::Variable>& variables);
+
     /// Run a previously compiled executable in the folder `directory`.
     void run(const wxString& executablePath, const wxString& directory, bool quickRun);
 
@@ -190,6 +196,8 @@ private:
     bool m_isQuickRun = false;                          ///< True for QuickRun (compile to temp file + run).
     wxString m_compiledFile;                            ///< Path of the file that is compiled or run.
     wxString m_runDirectory;                            ///< Folder to run the compiled file in.
+    std::optional<wxString> m_runArguments;             ///< See `setRunArguments`.
+    wxEnvVariableHashMap m_runEnvironment;              ///< The same. Empty for that of FBIde.
     std::chrono::steady_clock::time_point m_started {}; ///< When the program was.
     Project::BuildInputs m_inputs;                      ///< What a project is built with, to notice when that changes meanwhile.
     AsyncProcess* m_process = nullptr;                  ///< In-flight async process (self-deleting).

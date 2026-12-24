@@ -11,9 +11,8 @@
 #include "utils/PathConversions.hpp"
 using namespace fbide;
 
-namespace {
 // Quotes also what only means something to a shell: a template may start one.
-auto quoteIfNeeded(const wxString& argument) -> wxString {
+auto CompileCommand::quoteArgument(const wxString& argument) -> wxString {
 #ifdef __WXMSW__
     constexpr std::string_view plainChars = "-_./:=\\";
 #else
@@ -49,7 +48,6 @@ auto quoteIfNeeded(const wxString& argument) -> wxString {
 #endif
     return quoted + "\"";
 }
-} // namespace
 
 auto CompileCommand::build(const ResolvedCompilerConfig& cfg, const ConfigManager& cm) const -> wxString {
     wxFileName path { toWxString(cfg.path) };
@@ -66,7 +64,7 @@ auto CompileCommand::build(const wxString& compileTemplate, const wxString& comp
     } else {
         wxString arguments;
         for (const auto& argument : m_arguments) {
-            arguments += (arguments.empty() ? "" : " ") + quoteIfNeeded(argument);
+            arguments += (arguments.empty() ? "" : " ") + quoteArgument(argument);
         }
         cmd.Replace("\"<$file>\"", arguments);
         cmd.Replace("<$file>", arguments);

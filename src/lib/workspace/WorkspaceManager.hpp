@@ -265,6 +265,8 @@ private:
     /// The active document may have another project now, or there is another
     /// project to build without one: bring what depends on it up to date.
     void syncActiveProject();
+    /// Find out in the background what `#cmdline` in the project to build says, if that counts. The tree shows it.
+    void refreshSourceOptions();
 
     /// Load the projects that the open one uses now and did not before, and drop those
     /// that it doesn't use any more. Open files that no project has now stay open as

@@ -439,8 +439,9 @@ TEST_F(ProjectSettingsTests, TargetsShowWhereAValueComesFrom) {
         // From the file, though it is that of Default.
         EXPECT_EQ(find<wxChoice>("linker.subsystem")->GetStringSelection(), "Console");
         EXPECT_TRUE(isBold("linker.subsystem"));
+        EXPECT_EQ(wxJoin(find<wxChoice>("linker.subsystem")->GetStrings(), '|'), "Console|GUI");
         choose("linker.subsystem", 0);
-        EXPECT_EQ(find<wxChoice>("linker.subsystem")->GetStringSelection(), "As in Default (Console)");
+        EXPECT_EQ(find<wxChoice>("linker.subsystem")->GetStringSelection(), "Console");
         EXPECT_FALSE(isBold("linker.subsystem"));
 
         pick(Release);
@@ -497,7 +498,7 @@ TEST_F(ProjectSettingsTests, ChangesInDefaultShowInTheTargets) {
         EXPECT_EQ(inherited("compiler.defines"), "From Default: OTHER");
         EXPECT_EQ(text("output.name")->GetHint(), "lizard");
         choose("linker.subsystem", 0);
-        EXPECT_EQ(find<wxChoice>("linker.subsystem")->GetStringSelection(), "As in Default (GUI)");
+        EXPECT_EQ(find<wxChoice>("linker.subsystem")->GetStringSelection(), "GUI");
     });
 }
 
@@ -619,7 +620,7 @@ TEST_F(ProjectSettingsTests, FieldsCanBeEmptied) {
     EXPECT_EQ(all.defines.size() + all.includes.size() + all.libraries.size() + all.libraryPaths.size(), 0U);
     EXPECT_EQ(all.publicIncludes.size() + all.publicDefines.size(), 0U);
     EXPECT_EQ(all.before, "run me");
-    EXPECT_TRUE(settings().oneCall); // has no field yet, so it stays
+    EXPECT_EQ(settings().method, BuildSettings::Method::OneCall);
     EXPECT_EQ(settings().dependencies.size(), 1U);
 }
 
@@ -689,21 +690,30 @@ TEST_F(ProjectSettingsTests, CompilerConfigurationOfATarget) {
     edit([&] {
         EXPECT_EQ(entries(), "Active in FBIde (" + standard + ")|First|Second");
         pick(Debug);
-        EXPECT_EQ(shown(), "As in Default (active in FBIde: " + standard + ")");
+        EXPECT_EQ(shown(), "Active in FBIde (" + standard + ")");
         pick(0);
         choose("compiler.configuration", 1);
         EXPECT_FALSE(isBold("compiler.configuration"));
         pick(Debug);
-        EXPECT_EQ(entries(), "As in Default (First)|" + standard + "|Second");
+        EXPECT_EQ(entries(), "First|" + standard + "|Second");
         EXPECT_FALSE(isBold("compiler.configuration"));
         choose("compiler.configuration", 2);
         EXPECT_TRUE(isBold("compiler.configuration"));
         pick(Release);
-        EXPECT_EQ(shown(), "As in Default (First)");
+        EXPECT_EQ(shown(), "First");
         press(wxID_OK);
     });
     EXPECT_EQ(m_project->getOptions(), (ProjectOptions { .configurations = { { {}, first }, { debug, second } } }));
     EXPECT_FALSE(wasWritten()); // is not for the others who have the project
+
+    // The same as in Default is one entry, also when the target has it as its own.
+    edit([&] {
+        choose("compiler.configuration", 2);
+        pick(Debug);
+        EXPECT_EQ(entries(), "Second|" + standard + "|First");
+        EXPECT_EQ(shown(), "Second");
+        EXPECT_TRUE(isBold("compiler.configuration"));
+    });
 
     // Deleted in FBIde's settings: the active one is used, until there is one with that name again.
     catalog.remove(second);
@@ -722,23 +732,118 @@ TEST_F(ProjectSettingsTests, CompilerConfigurationOfATarget) {
     EXPECT_EQ(m_project->getOptions(), (ProjectOptions { .configurations = { { {}, first } } }));
 }
 
-TEST_F(ProjectSettingsTests, BuildInOneCall) {
+TEST_F(ProjectSettingsTests, Methods) {
+    using Method = BuildSettings::Method;
     open("");
-    const auto set = [&](const bool on) {
-        edit([&] {
-            auto* checkBox = find<wxCheckBox>("oneCall");
-            EXPECT_EQ(checkBox->GetValue(), !on);
-            checkBox->SetValue(on);
-            wxCommandEvent event(wxEVT_CHECKBOX, checkBox->GetId());
-            event.SetInt(on ? 1 : 0);
-            checkBox->ProcessWindowEvent(event);
-            press(wxID_OK);
-        });
+    const auto enabled = [&] {
+        return std::string(find<wxCheckBox>("cmdline")->IsEnabled() ? "cmdline " : "") + (find<wxChoice>("mainFile")->IsEnabled() ? "main" : "");
     };
-    set(true);
-    EXPECT_TRUE(settings().oneCall && wasWritten());
-    set(false);
-    EXPECT_FALSE(settings().oneCall);
+    edit([&] {
+        EXPECT_EQ(find<wxChoice>("method")->GetSelection(), 0);
+        EXPECT_EQ(enabled(), "main");
+        choose("method", 1);
+        EXPECT_EQ(enabled(), "cmdline main");
+        EXPECT_TRUE(find<wxCheckBox>("cmdline")->GetValue());
+        choose("type", 1); // a static library has no main file
+        EXPECT_EQ(enabled(), "cmdline ");
+        choose("method", 2); // except as the only one that fbc gets
+        EXPECT_EQ(enabled(), "cmdline main");
+        choose("type", 0);
+        auto* cmdline = find<wxCheckBox>("cmdline");
+        cmdline->SetValue(false);
+        wxCommandEvent event(wxEVT_CHECKBOX, cmdline->GetId());
+        event.SetInt(0);
+        cmdline->ProcessWindowEvent(event);
+        press(wxID_OK);
+    });
+    EXPECT_EQ(settings().method, Method::MainFile);
+    EXPECT_FALSE(settings().useCmdline);
+    EXPECT_TRUE(wasWritten());
+    edit([&] {
+        EXPECT_FALSE(find<wxCheckBox>("cmdline")->GetValue());
+        choose("method", 0);
+        press(wxID_OK);
+    });
+    EXPECT_EQ(settings().method, Method::Steps);
+}
+
+TEST_F(ProjectSettingsTests, Makefile) {
+    open(kFull);
+    const auto before = settings();
+    const auto tabs = [&] {
+        const auto* book = static_cast<wxNotebook*>(text("output.name")->GetGrandParent());
+        wxString result;
+        for (std::size_t index = 0; index < book->GetPageCount(); index++) {
+            const auto title = book->GetPageText(index);
+            result += (index == 0 ? "" : " ") + (static_cast<int>(index) == book->GetSelection() ? "[" + title + "]" : title);
+        }
+        return result;
+    };
+    edit([&] {
+        auto* pages = dynamic_cast<wxNotebook*>(search(m_dialog, [](wxWindow* window) { return dynamic_cast<wxNotebook*>(window) != nullptr; }));
+        const auto size = m_dialog->GetSize();
+        pages->SetSelection(1);
+        EXPECT_EQ(tabs(), "[Compiler] Folders Linker Output Commands");
+        pages->SetSelection(0);
+        choose("method", 3);
+        pages->SetSelection(1);
+        EXPECT_EQ(tabs(), "[Makefile] Compiler Folders Output Commands");
+        EXPECT_EQ(m_dialog->GetSize(), size);
+        EXPECT_FALSE(text("compiler.others")->IsEnabled() || box("-g")->IsThisEnabled() == box("-g")->IsEnabled());
+        EXPECT_TRUE(find<wxChoice>("compiler.configuration")->IsEnabled());
+        EXPECT_EQ(text("make.arguments")->GetValue(), kCompilerForMake); // so that it uses the right compiler
+        EXPECT_EQ(text("make.clean")->GetHint(), "clean");
+        text("make.makefile")->SetValue("build\\app.mk");
+        text("make.build")->SetValue("all");
+        pick(Debug);
+        EXPECT_EQ(text("make.build")->GetHint(), "all");
+        text("make.run")->SetValue("run");
+        text("make.arguments")->SetValue("DEBUG=1\n");
+        press(wxID_OK);
+    });
+    EXPECT_EQ(settings().method, BuildSettings::Method::Makefile);
+    EXPECT_EQ(settings().defaults.makeArguments, Texts { kCompilerForMake });
+#ifdef __WXMSW__
+    EXPECT_EQ(settings().defaults.makefile, "build/app.mk");
+#endif
+    EXPECT_EQ(settings().targets[0].settings.makeRun, "run");
+    EXPECT_EQ(settings().targets[0].settings.makeArguments, Texts { "DEBUG=1" });
+    EXPECT_EQ(settings().defaults.flags, before.defaults.flags); // for when that is used again
+    edit([&] {
+        choose("method", 0);
+        dynamic_cast<wxNotebook*>(search(m_dialog, [](wxWindow* window) { return dynamic_cast<wxNotebook*>(window) != nullptr; }))->SetSelection(1);
+        EXPECT_FALSE(tabs().Contains("Makefile"));
+        EXPECT_TRUE(tabs().Contains("Folders Linker Output"));
+    });
+}
+
+TEST_F(ProjectSettingsTests, SourceDecides) {
+    // This program plays the compiler, see `compile` in uimain.cpp.
+    auto& compiler = m_ctx->getConfigManager().config()["compiler"];
+    compiler["path"] = wxStandardPaths::Get().GetExecutablePath();
+    compiler["compileCommand"] = R"("<$fbc>" "<$file>")";
+    m_ctx->getCompilerManager().catalog().reload();
+    std::ofstream(m_root / "main.bas") << "#cmdline \"-dll -x win.dll -s gui\"\n";
+    open("[build]\nname=game\nmethod=oneCall\n");
+    const auto shown = [&] { return find<wxStaticText>("sourceOptions")->GetLabelText(); };
+    edit([&] {
+        EXPECT_TRUE(pumpUntil([&] { return !shown().empty(); })); // fbc answers
+        EXPECT_EQ(shown(), "#Cmdline in main.bas: -dll -x win.dll -s gui");
+        EXPECT_EQ(find<wxChoice>("type")->GetSelection(), 2);
+        EXPECT_FALSE(find<wxChoice>("type")->IsEnabled() || text("output.name")->IsEnabled() || text("output.folder")->IsEnabled());
+        EXPECT_TRUE(text("output.runDir")->IsEnabled());
+        EXPECT_FALSE(find<wxChoice>("linker.subsystem")->IsEnabled());
+        EXPECT_EQ(find<wxChoice>("linker.subsystem")->GetStringSelection(), "GUI");
+        choose("method", 0);
+        dynamic_cast<wxNotebook*>(search(m_dialog, [](wxWindow* window) { return dynamic_cast<wxNotebook*>(window) != nullptr; }))->SetSelection(1);
+        EXPECT_EQ(shown(), "");
+        EXPECT_EQ(find<wxChoice>("type")->GetSelection(), 0);
+        EXPECT_TRUE(find<wxChoice>("type")->IsEnabled() && text("output.name")->IsEnabled() && text("output.folder")->IsEnabled());
+        EXPECT_TRUE(find<wxChoice>("linker.subsystem")->IsEnabled());
+        press(wxID_OK);
+    });
+    EXPECT_EQ(settings().type, BuildSettings::OutputType::Executable);
+    EXPECT_EQ(settings().defaults.name, "game");
 }
 
 TEST_F(ProjectSettingsTests, StaysOpenAtWhatCannotBeUsed) {

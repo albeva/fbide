@@ -12,19 +12,24 @@ namespace fbide {
 class ConfigManager;
 
 /// The commands of a project before and after its build, as they will run: for the chosen target,
-/// and with the tags replaced.
+/// and with the tags replaced. And those that build and clean it when make does that.
 struct BuildCommands final {
     using Variable = std::pair<wxString, wxString>;
 
     wxString before {}; ///< Empty for none.
     wxString after {};
+    wxString build {};
+    wxString clean {};
     std::filesystem::path directory {}; ///< Folder to run them in, which is that of the project.
     /// Name and value of what they find in the environment, besides that of FBIde.
     std::vector<Variable> variables {};
 
-    [[nodiscard]] static auto forProject(const Project& project, const FbcSystem& system, const ConfigManager& config) -> BuildCommands;
+    /// `make` is only needed for a project with a makefile, see `findMake`.
+    [[nodiscard]] static auto forProject(
+        const Project& project, const FbcSystem& system, const ConfigManager& config, const std::filesystem::path& make = {}
+    ) -> BuildCommands;
 
-    [[nodiscard]] auto empty() const -> bool { return before.empty() && after.empty(); }
+    [[nodiscard]] auto empty() const -> bool { return before.empty() && after.empty() && build.empty() && clean.empty(); }
 };
 
 #ifdef __WXMSW__
@@ -38,6 +43,9 @@ struct ShellCall final {
     wxString commandLine;
     wxEnvVariableHashMap environment; ///< All of it.
 };
+
+/// The environment of FBIde with `variables` added.
+[[nodiscard]] auto makeEnvironment(const std::vector<BuildCommands::Variable>& variables) -> wxEnvVariableHashMap;
 
 /// Run `command` with `variables` added to the environment of FBIde. What it writes to its error
 /// stream goes to the output, so that the order is right.

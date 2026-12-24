@@ -49,6 +49,16 @@ auto fbide::parseFbcVersion(const wxArrayString& lines) -> wxString {
     return it != lines.end() ? *it : wxString {};
 }
 
+auto fbide::knowsCmdline(const wxString& version) -> bool {
+    const auto number = version.AfterFirst('.');
+    long major = 0;
+    long minor = 0;
+    if (!version.BeforeFirst('.').AfterLast(' ').ToLong(&major) || !number.substr(0, number.find_first_not_of("0123456789")).ToLong(&minor)) {
+        return true;
+    }
+    return major > 1 || (major == 1 && minor >= 9);
+}
+
 auto fbide::hostSystem() -> FbcSystem {
 #if defined(__WXMSW__)
     return { .name = wxIsPlatform64Bit() ? "win64" : "win32", .family = FbcSystem::Family::Windows };

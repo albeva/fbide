@@ -10,6 +10,7 @@
 #include "ProjectBase.hpp"
 #include "ProjectFile.hpp"
 #include "ProjectOptions.hpp"
+#include "SourceOptions.hpp"
 #include "utils/Identifier.hpp"
 #include "utils/PathConversions.hpp"
 
@@ -296,16 +297,22 @@ public:
 
     /// The one of `modules`, which `getModules` has returned just now, where the
     /// program starts: the chosen one, else the only one, else `main.bas` in the
-    /// project root. Null when there is none, and for a static library.
+    /// project root. Null when there is none, and unless `usesMainFile`.
     [[nodiscard]] auto getMainFile(const std::vector<const Node*>& modules) const -> const Node*;
-    /// The main file for an output of `type` when the user chooses none. Null for a
-    /// static library, and when the user would be asked.
-    [[nodiscard]] auto findMainFile(BuildSettings::OutputType type) const -> const Node*;
+    /// The main file with these `settings` when the user chooses none. Null unless `usesMainFile`,
+    /// and when the user would be asked.
+    [[nodiscard]] auto findMainFile(const BuildSettings& settings) const -> const Node*;
+    /// Whether it matters for a build with `settings` which file is the main one. Not for a static
+    /// library, except when fbc gets no other file, and not for make.
+    [[nodiscard]] static auto usesMainFile(const BuildSettings& settings) -> bool;
 
     /// Whether the user excluded `node`, or a folder that it is in, from the build.
     [[nodiscard]] auto isExcluded(const Node* node) const -> bool;
     /// Exclude `node`, which is not the root, from the build or include it again.
     void setExcluded(Node* node, bool excluded);
+    /// Whether a build with `settings` cares. It doesn't when FBIde gives fbc no other file than the main
+    /// one, and with make.
+    [[nodiscard]] static auto canExclude(const BuildSettings& settings) -> bool;
 
     /// Whether `node` is a file that can be compiled: a `.bas`, in any case.
     [[nodiscard]] static auto isSource(const Node& node) -> bool;
@@ -319,9 +326,48 @@ public:
 
     /// The `.bas` files to compile, in the order of the tree: those that are not
     /// excluded, and that no other file of the project includes. The chosen main
-    /// file is always one. Reads files that changed on disk since the last call,
-    /// and looks at the time stamp of the others.
+    /// file is always one. When fbc only gets the main file: that one, if it is known,
+    /// and those that `#cmdline` in it adds. Reads files that changed on disk since
+    /// the last call, and looks at the time stamp of the others.
     [[nodiscard]] auto getModules() const -> std::vector<const Node*>;
+
+    /// The files that the user can choose the main file from: what `getModules` would return
+    /// if FBIde compiled the project itself.
+    [[nodiscard]] auto getMainFileChoices() const -> std::vector<const Node*> { return getSourceFiles().candidates; }
+
+    /// The files with code that a build uses, some maybe twice. These are the modules. When fbc only gets the
+    /// main file also those that they include, as FBIde has chosen none of them. With make all, as only that knows.
+    [[nodiscard]] auto getUsedSources() const -> std::vector<const Node*> { return getSourceFiles().used; }
+
+    /// Whether a build uses `node`, which is no `.bas` file. Only folders and resource scripts can be left out.
+    [[nodiscard]] auto isUsed(const Node& node) const -> bool;
+
+    // --- Options in the source ---------------------------------------------
+
+    /// Whether a file of the project may have a `#cmdline`, so fbc should be asked. Reads files
+    /// like `getModules`.
+    [[nodiscard]] auto mentionsCmdline() const -> bool;
+
+    /// What the `#cmdline` directives of the main file say, as far as FBIde has asked fbc. Null when
+    /// they don't count, see `BuildSettings::useCmdline`.
+    [[nodiscard]] auto getSourceOptions() const -> const SourceOptions* { return getSourceOptions(m_buildSettings); }
+    /// The same if the project had these `settings`.
+    [[nodiscard]] auto getSourceOptions(const BuildSettings& settings) const -> const SourceOptions*;
+    /// The same, whether they count or not.
+    [[nodiscard]] auto getKnownSourceOptions() const -> const SourceOptions& { return m_sourceOptions; }
+
+    /// Store the answer of fbc. Returns whether it is another one than before. They are not a part of the
+    /// project, but follow from its files, like the modules. So this isn't a change to it.
+    auto setSourceOptions(SourceOptions options) const -> bool;
+
+    /// Whether `#cmdline` adds the file `node` to the build.
+    [[nodiscard]] auto isAddedBySource(const Node& node) const -> bool;
+
+    /// What a build makes: what the main file says, or else the settings.
+    [[nodiscard]] auto getOutputType() const -> BuildSettings::OutputType;
+
+    /// Whether the settings of the chosen target have a rule for make that runs the program.
+    [[nodiscard]] auto hasRunRule() const -> bool;
 
     /// The name of the output when the settings have none.
     [[nodiscard]] auto defaultOutputName() const -> wxString;
@@ -337,7 +383,8 @@ public:
     /// folders that have an `isNetworkPath`.
     [[nodiscard]] auto getTargetSettings(const FbcSystem& system, bool isLookup = false) const -> TargetSettings;
 
-    /// The file that such a build makes. Absolute; its folder may not exist yet.
+    /// The file that such a build makes. Absolute; its folder may not exist yet. With make, it is only known
+    /// from the settings.
     [[nodiscard]] auto getOutputPath(const FbcSystem& system) const -> std::filesystem::path;
 
     /// The import library that such a build makes next to a dynamic library for Windows. Else empty.
@@ -410,7 +457,7 @@ public:
     /// line endings or type override. The next `save` writes it.
     void fileOptionsChanged() {
         m_unsaved = true;
-        m_modules.reset(); // the type decides whether a file is searched for includes
+        m_sources.reset(); // the type decides whether a file is searched for includes
     }
 
     /// Read a project from a `.fbp`, without anything that is kept per user: it has no
@@ -503,17 +550,31 @@ private:
     /// Whether something else than `self` has `path`, on disk or in the project.
     [[nodiscard]] auto isTaken(const std::filesystem::path& path, const Node* self = nullptr) const -> bool;
 
-    /// The chosen main file, unless it has no use: in a static library, or when it
-    /// is no `.bas` file any more.
+    /// The chosen main file, unless it has no use, see `usesMainFile`, or is no `.bas` file any more.
     [[nodiscard]] auto usableMainFile() const -> const Node*;
 
-    /// Read the `#include`s of `file` when it changed on disk since the last time.
-    /// Returns whether they are others than before.
-    auto updateIncludes(const Node& file) const -> bool;
+    /// The files with code.
+    struct SourceFiles final {
+        std::vector<const Node*> candidates; ///< See `getMainFileChoices`.
+        std::vector<const Node*> modules;    ///< See `getModules`.
+        std::vector<const Node*> used;       ///< See `getUsedSources`.
+    };
+    [[nodiscard]] auto getSourceFiles() const -> const SourceFiles&;
 
-    /// Those of `files`, which are all that may hold code, that are modules when
-    /// `main` is the chosen main file, or null.
-    [[nodiscard]] auto findModules(const std::vector<const Node*>& files, const Node* main) const -> std::vector<const Node*>;
+    /// Read `file` when it changed on disk since the last time. Returns whether it includes other files
+    /// than before.
+    auto updateScan(const Node& file) const -> bool;
+
+    /// For each file the ones that it includes, and the ones that include it.
+    struct Links final {
+        std::unordered_map<const Node*, std::vector<const Node*>> includes;
+        std::unordered_map<const Node*, std::vector<const Node*>> includedBy;
+    };
+    /// Those of `files`, which are all that may hold code.
+    [[nodiscard]] auto findLinks(const std::vector<const Node*>& files) const -> Links;
+
+    /// Those of `files` that are modules when `main` is the chosen main file, or null.
+    [[nodiscard]] auto findModules(const std::vector<const Node*>& files, const Links& links, const Node* main) const -> std::vector<const Node*>;
 
     /// The file of the project that `target` in an `#include` means, or null.
     /// `folders` are the ones to search, in order.
@@ -540,11 +601,12 @@ private:
     /// the `.fbp` always mirrors the model.
     void changed();
 
-    /// The targets of the `#include`s in a file, and which state of it that was.
-    struct IncludeScan final {
+    /// What was found in a file, and which state of it that was.
+    struct SourceScan final {
         std::filesystem::file_time_type time {};
         std::uintmax_t size = 0;
-        std::vector<wxString> includes {};
+        std::vector<wxString> includes {}; ///< The targets of the `#include`s.
+        bool hasCmdline = false;           ///< See `mentionsCmdline`.
     };
 
     ConfigManager& m_config;                       ///< Source of document encoding/EOL/type defaults.
@@ -567,8 +629,9 @@ private:
     std::unordered_map<Node::Id, std::unique_ptr<Node>, HashIgnoringCase, EqualIgnoringCase> m_nodes;
     std::unordered_map<wxString, Node*> m_pathMap;                    ///< `spellingKey` of the path → node index (all nodes).
     Node* m_root = nullptr;                                           ///< Tree root (real anchor directory).
-    mutable std::unordered_map<Node::Id, IncludeScan> m_includeScans; ///< See `updateIncludes`.
-    mutable std::optional<std::vector<const Node*>> m_modules;        ///< Result of `getModules`, until something changes.
+    mutable std::unordered_map<Node::Id, SourceScan> m_scans;         ///< See `updateScan`.
+    mutable std::optional<SourceFiles> m_sources;                     ///< Result of `getSourceFiles`, until something changes.
+    mutable SourceOptions m_sourceOptions;                            ///< See `setSourceOptions`.
 };
 
 } // namespace fbide

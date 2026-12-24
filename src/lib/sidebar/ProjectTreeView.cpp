@@ -266,7 +266,7 @@ auto ProjectTreeView::colourFor(const Node& node) const -> wxColour {
     if (m_missing.contains(key)) {
         return missingColour();
     }
-    const bool isBuilt = Project::isSource(node) ? m_modules.contains(key) : !projectOf(node).isExcluded(&node) || !(node.isFolder() || Project::isResource(node));
+    const bool isBuilt = Project::isSource(node) ? m_sources.contains(key) : projectOf(node).isUsed(node);
     return isBuilt ? wxNullColour : wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT);
 }
 
@@ -277,17 +277,16 @@ auto ProjectTreeView::missingColour() const -> wxColour {
 
 void ProjectTreeView::readFileStates() {
     m_missing.clear();
-    m_modules.clear();
+    m_sources.clear();
     m_mainFiles.clear();
     for (const auto* project : m_ctx.getWorkspaceManager().getProjects()) {
         for (const auto id : project->findMissing()) {
             m_missing.emplace(project->getId(), id);
         }
-        const auto modules = project->getModules();
-        for (const auto* file : modules) {
-            m_modules.emplace(project->getId(), file->id);
+        for (const auto* file : project->getUsedSources()) {
+            m_sources.emplace(project->getId(), file->id);
         }
-        if (const auto* main = project->getMainFile(modules)) {
+        if (const auto* main = project->getMainFile(project->getModules())) {
             m_mainFiles.emplace(project->getId(), main->id);
         }
     }

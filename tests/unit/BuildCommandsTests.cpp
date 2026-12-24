@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 #include "compiler/BuildCommands.hpp"
 #include "compiler/CompilerConfigCatalog.hpp"
+#include "compiler/MakeCommand.hpp"
 #include "config/ConfigManager.hpp"
 #include "config/Value.hpp"
 #include "document/Document.hpp"
@@ -78,6 +79,77 @@ TEST_F(BuildCommandsTests, Variables) {
     EXPECT_EQ(values["FBIDE_SYSTEM"], "win64");
     EXPECT_EQ(values["FBIDE_FBC"], native(m_root / "fb/fbc.exe"));
     EXPECT_EQ(all.directory, m_root);
+}
+
+TEST_F(BuildCommandsTests, Make) {
+    using Purpose = MakeCommand::Purpose;
+    using Strings = std::vector<wxString>;
+    const FbcSystem system { .name = "win64", .family = FbcSystem::Family::Windows };
+    const auto arguments = [&](const Purpose purpose) { return MakeCommand::forProject(*m_project, system, *m_config, "make", purpose).arguments; };
+    EXPECT_TRUE(commands().build.empty());
+
+    // Without any settings: what the makefile does by itself.
+    m_settings.method = BuildSettings::Method::Makefile;
+    EXPECT_FALSE(commands().build.empty() || commands().empty());
+    EXPECT_EQ(arguments(Purpose::Build), Strings {});
+    EXPECT_EQ(arguments(Purpose::Clean), Strings { "clean" });
+
+    auto& defaults = m_settings.defaults;
+    defaults.makefile = "build/app.mk";
+    defaults.makeArguments = { kCompilerForMake, "TARGET=<$target>" };
+    defaults.makeBuild = "all \"the docs\"";
+    defaults.makeRun = "run";
+    defaults.makeClean = "distclean";
+    commands("Fast");
+    m_settings.targets.front().settings.makeArguments = { "-j4" };
+    m_settings.targets.front().settings.makeRun = "play";
+    m_project->setBuildSettings(m_settings);
+    const auto fbc = "FBC=" + wxString::FromUTF8(toUtf8(m_root / "fb/fbc.exe"));
+    EXPECT_EQ(arguments(Purpose::Build), (Strings { "-f", "build/app.mk", fbc, "TARGET=Fast", "-j4", "all", "the docs" }));
+    EXPECT_EQ(arguments(Purpose::Clean), (Strings { "-f", "build/app.mk", fbc, "TARGET=Fast", "-j4", "distclean" }));
+    auto options = m_project->getOptions();
+    options.parameters = "-level 2";
+    m_project->setOptions(options);
+    EXPECT_EQ(arguments(Purpose::Run), (Strings { "-f", "build/app.mk", fbc, "TARGET=Fast", "-j4", "ARGS=-level 2", "play" }));
+
+    // The value goes to a shell, which needs quotes for a path with a space.
+    m_config->config()["compiler"]["path"] = "my fb/fbc.exe";
+    m_catalog->reload();
+    const auto quoted = "FBC=\"" + wxString::FromUTF8(toUtf8(m_root / "my fb/fbc.exe")) + "\"";
+    EXPECT_EQ(arguments(Purpose::Build)[2], quoted);
+}
+
+TEST_F(BuildCommandsTests, MakeInTheShell) {
+    const MakeCommand command { .program = "/a b/make", .arguments = { "-f", "my make", R"(FBC="c d/fbc")", "it's" } };
+#ifdef __WXMSW__
+    EXPECT_EQ(command.toShell(), R"("/a b/make" -f "my make" "FBC=\"c d/fbc\"" "it's")");
+#else
+    EXPECT_EQ(command.toShell(), R"('/a b/make' '-f' 'my make' 'FBC="c d/fbc"' 'it'\''s')");
+#endif
+}
+
+TEST_F(BuildCommandsTests, FindMake) {
+#ifdef __WXMSW__
+    const auto name = "gmake.exe";
+#else
+    const auto name = "gmake";
+#endif
+    wxString path;
+    wxGetEnv("PATH", &path);
+    ASSERT_TRUE(wxSetEnv("PATH", toWxString(m_root)));
+    EXPECT_TRUE(findMake(*m_config).empty());
+    std::ofstream(m_root / name) << "";
+    fs::permissions(m_root / name, fs::perms::owner_all);
+    EXPECT_EQ(findMake(*m_config), m_root / name);
+    m_config->config()["build"]["make"] = "other";
+    EXPECT_TRUE(findMake(*m_config).empty());
+    m_config->config()["build"]["make"] = "gmake";
+    EXPECT_EQ(findMake(*m_config), m_root / name);
+    m_config->config()["build"]["make"] = "./" + wxString(name);
+    EXPECT_EQ(findMake(*m_config), m_root / name);
+    m_config->config()["build"]["make"] = "./missing";
+    EXPECT_TRUE(findMake(*m_config).empty());
+    wxSetEnv("PATH", path);
 }
 
 TEST_F(BuildCommandsTests, Shell) {

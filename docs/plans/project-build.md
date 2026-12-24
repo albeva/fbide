@@ -39,7 +39,7 @@ Tested with fbc 1.10.1 on Windows, 64-bit unless noted. Linux, macOS and DOS are
 | A failed compile leaves the old object file in place. | Record only a success, and only when the object is newer than the start of the build. |
 | One call with several files stops at the first file with errors. | One process per module shows the errors of all files. |
 | `.c` and `.asm` files are made next to the `-o` file. The folder must exist. | Parallel compiles don't collide when each object has a name of its own. |
-| With `-c`, `__FB_OUT_OBJ__` is set instead of `__FB_OUT_EXE__` / `__FB_OUT_DLL__` / `__FB_OUT_LIB__`. | Code that checks these builds differently. See [Build in one call](#build-in-one-call). |
+| With `-c`, `__FB_OUT_OBJ__` is set instead of `__FB_OUT_EXE__` / `__FB_OUT_DLL__` / `__FB_OUT_LIB__`. | Code that checks these builds differently. See [Other ways to build](#other-ways-to-build). |
 | `-g` is needed at link time too, or the debug information is stripped. `-mt` is remembered in the object. | Pass the same flags to compile and link. `fbc` accepts them all. |
 | Libraries named by `#inclib` or `-l` are stored in a static library and linked for whoever uses it, in one call and in steps, with 32 and 64 bit. So are absolute `-p` folders, but not relative ones: then the link fails with "cannot find -lfoo". | Users of a library project don't repeat its libraries. FBIde passes the library folders on. |
 | A static library can be given by its path, before or after the sources. The order of several doesn't matter, as `fbc` puts them into a group for `ld`. `-lib` ignores one: the new library has only the objects. | A static library gets none of the ones it uses. Whoever links gets them all. |
@@ -48,7 +48,8 @@ Tested with fbc 1.10.1 on Windows, 64-bit unless noted. Linux, macOS and DOS are
 | 32-bit and 64-bit objects or libraries don't link together. | One compiler configuration for a project and everything it depends on. |
 | Linking objects with the same flags runs `ld` with the same options as one call, except that a `#libpath` is searched after the `-p` folders and the project root, not before. Compared for `-s gui`, `-t`, `-Wl`, `-mt`, `-gen gcc` and `gas64`, `-O`, `-exx`, `-g`, `-profile`, `-export`, `-map`, `-l`, `-p`, `#inclib`. Programs, dynamic libraries (exports, import library) and static libraries behave the same, with 64 and 32 bit. | Linking gets all flags again. |
 | Libraries of `#inclib` are read from the objects. `-noobjinfo` turns that off, and linking fails. | Don't use it with several modules. |
-| `#cmdline` in a source, or in a file it includes, only applies to that module when compiled with `-c`. Options for linking in it have no effect: with `#cmdline "-s gui"` the program is a console program, and with `-profile` linking fails. A library named with `-l` isn't found, unlike one with `#inclib`. Only `-mt` reaches the link. | Put such flags into the project settings, or use [Build in one call](#build-in-one-call). |
+| `#cmdline` counts more than the command line of `fbc`: its `-x`, `-s` and `-lib` or `-dll` win. It only counts before the first statement of the first file, also from a macro, an `#if` or an included file. `fbc -pp main.bas -o <file>` writes those that count as the first lines, builds nothing, and takes 30 to 75 ms, also for the source of `fbc` itself. `-z nocmdline` turns all of them off, with a warning. All of that exists since 1.09. | FBIde asks `fbc` instead of reading the source itself. See [Other ways to build](#other-ways-to-build). |
+| `#cmdline` in a source, or in a file it includes, only applies to that module when compiled with `-c`. Options for linking in it have no effect: with `#cmdline "-s gui"` the program is a console program, and with `-profile` linking fails. A library named with `-l` isn't found, unlike one with `#inclib`. Only `-mt` reaches the link. | Put such flags into the project settings, or use one of the [other ways to build](#other-ways-to-build). |
 | `__FB_ARGC__` and `__FB_ARGV__` outside of procedures are unknown in a dynamic library made in steps. | An error when compiling. |
 | `fbc` replaces an existing static library, it doesn't add to it. | No need to delete it first. |
 | `fbc` passes all objects to `ld` or `ar` on the command line. At 32767 characters Windows refuses it, and `fbc` reports "error 91: Executable not found: ld.exe". 400 objects with 55 characters each work, 600 don't. | About 500 modules are the limit on Windows, depending on the length of the names. |
@@ -134,7 +135,8 @@ In a static library they are of no use: the program that links it doesn't get th
 |---|---|---|---|
 | Main file | `main` | `-m` | no |
 | Output type: executable, static library, dynamic library | `type` | `-lib`, `-dll` | no |
-| Build in one call | `oneCall` | – | no |
+| Build with: FBIde, `fbc` in one command, `fbc` with the main file only, GNU make | `method`: `steps`, `oneCall`, `mainFile`, `makefile` | – | no |
+| Use the `#Cmdline` options in the main file | `cmdline` | `-z nocmdline` when off | no |
 | Output name and folder | `name`, `output` | `-x` | yes |
 | Window type: console or GUI (Windows) | `subsystem` | `-s` | yes |
 | Defines | `defines` | `-d` | yes |
@@ -146,6 +148,7 @@ In a static library they are of no use: the program that links it doesn't get th
 | Commands before and after the build | `before`, `after` | – | yes |
 | Folder to run in; default is the folder of the program, as today | `runDir` | – | yes |
 | Public include folders and defines, for libraries | `publicIncludes`, `publicDefines` | – | yes |
+| For make: the makefile, arguments, and the rules to build, run and clean with | `makefile`, `makeArguments`, `makeBuild`, `makeRun`, `makeClean` | – | yes |
 
 **Targets.** The project has *Default* and any number of targets, which the user adds, copies,
 renames, removes and sorts. A new project has Debug (`-g -exx`) and Release (`-O 2`), and
@@ -163,7 +166,7 @@ same type of output.
 |---|---|
 | Flag with a checkbox | On or off as in *Default*, unless the target says otherwise |
 | Text, also linker options and *Other options* | That of *Default* when empty, else its own instead |
-| List: defines, folders, libraries | Its own entries come after those of *Default*. A define replaces the one with the same name, ignoring case |
+| List: defines, folders, libraries, arguments of make | Its own entries come after those of *Default*. A define replaces the one with the same name, ignoring case |
 | Window type | That of *Default* when not set |
 
 - FBIde makes the command line from the result. So a target can turn off `-g` or choose `-e` where
@@ -348,20 +351,61 @@ without the background thread and with the log in a window, measured on the same
 
 What is left is starting the compilers and drawing the new lines.
 
-### Build in one call
+### Other ways to build
 
-A project with one module that uses no other project is built with a single `fbc` call. It is quicker, and
-`__FB_OUT_EXE__` and its siblings have the values that the author expects.
+*Build with* in the project settings has four entries:
 
-*Build in one call* in the project settings does the same for several modules, for
-code that depends on those macros. It always compiles everything, and stops at the
-first file with errors.
+| Entry | What runs | For |
+|---|---|---|
+| FBIde: only what has changed | The steps above | Most projects |
+| fbc: the whole project in one command | One `fbc` with all modules and `.rc` files | Code that depends on `__FB_OUT_EXE__` and its siblings |
+| fbc: only the main file | One `fbc` with nothing but the main file | Projects that include all their files, or name them in a `#cmdline` |
+| GNU make: a makefile | `make` | Projects that have a makefile |
+
+The two in the middle always compile everything, and stop at the first file with errors. A project with one module
+that uses no other project is built with a single call too. It is quicker, and those macros have the values that
+the author expects.
+
+**Only the main file.** All settings for `fbc` count: flags, defines, folders, libraries, output. The project decides
+nothing about which files are built. So *Exclude from Build* is off, what was excluded before doesn't matter, and `.rc`
+files are not passed on. The tree shows the main file and what it includes as built. A library needs a main file, too.
+
+**`#cmdline`.** In a single call it decides more than the settings do. Unless *Use the #Cmdline options* is off, FBIde
+asks `fbc` before each build and *Clean* what the main file has, and takes the type and path of the output, the
+window type and additional files from there. So Run, Clean and projects that use this one find the output. It only
+asks when a file of the project has the word in it. Off, `fbc` gets `-z nocmdline`, so that both ignore it. It also
+asks in the background when the project is loaded, its settings change or a file of it is saved, for the tree and the
+commands, and when the settings open. The dialog shows all options, and greys the fields that they replace.
+
+An `fbc` before 1.09 is not asked. Which `#cmdline` counts can depend on defines and so on the target. The
+dialog has the answer for the chosen one. **Not covered:** `-o` in a `#cmdline`, and an answer that depends on `-c` or `-pp`.
+
+**Makefile.** FBIde runs `make [-f makefile] [arguments] [rules]` in the project folder. The rules:
+
+| Command | Rule in the settings | Without one |
+|---|---|---|
+| Build | *Build rule* | The first one of the makefile |
+| Run | *Run rule*. It gets the run parameters as `ARGS=...`. There is no question whether to compile, as make does that | FBIde starts the program that is on the *Output* tab |
+| Clean | *Clean rule* | `clean` |
+| Rebuild | Clean, then Build | |
+
+- `FBC=<$fbc>` is the first argument in a project that is switched to make. So `$(FBC)` is the compiler that the user
+  chose, whatever the makefile sets. The path has slashes, and quotes when there is a space in it.
+- The environment has the same `FBIDE_*` variables as for the commands, for example `$(FBIDE_TARGET)`.
+- Its output is read like that of `fbc`, for errors and warnings. *Entering directory* and *Leaving directory* say
+  which folder a file name starts from.
+- FBIde looks for `make`, `mingw32-make` and `gmake` in `PATH`. The settings of FBIde have a field for another one, on the
+  *Compiler* page, `[build] make` in the configuration. When there is none, a message offers to open that page.
+- *Compile File*, *Exclude from Build* and the main file are off. Flags, defines and libraries are the business of the
+  makefile, so these fields are off. The include folders are still used for IntelliSense.
+- When a project uses one with a makefile, its output must be where its *Output* tab says.
+- There is nothing that writes a makefile.
 
 The record then has the output only, for *Clean*. What it says about modules stays.
 
 When projects use each other, those with one module are built in steps too. Else each build would make the
 libraries again, and with them everything that uses them. So a `#cmdline` with options for the linker has no
-effect there. The setting *Build in one call* still counts, at that price.
+effect there. *Build with* still counts, at that price.
 
 ### Feedback
 
@@ -672,15 +716,17 @@ General
     Name:                   [ snake game             ]
     Main file:              [ Automatic (main.bas)  v]
     Output type:            [ Executable            v]
-    [ ] Build in one call
+    Build with:             [ FBIde: only what ...  v]
+    [x] Use the #Cmdline options in the main file
+    #Cmdline in main.bas: -s gui -x snake.exe
   This computer ──────────────────────────────────────
     Run parameters:         [                        ]
 
 Build
-  +-----------+ Name: [ Debug      ] Grey: as in Default. Bold: changed here.
+  +-----------+ Name: [ Debug      ]
   | Default   | [ Compiler ][ Folders ][ Linker ][ Output ][ Commands ]
   | Debug     | +---------------------------------------------------+
-  | Release   | | Compiler configuration: [ As in Default (...)   v]|
+  | Release   | | Compiler configuration: [ FreeBASIC 64-bit      v]|
   | Win32 GUI | | +-----------------------------------------------+ |
   |           | | | Debugging                                     | |
   |           | | | [x] Add debug information ... [-g]            | |
@@ -729,8 +775,8 @@ The tabs show what a build of the selected target uses, and where each value com
 - **List:** a grey line above the field names the entries of *Default*, without defines that the target
   replaces. It is hidden when there are none. The field has the target's own entries. The label is bold
   when there are any. Entries stay as typed, also one that *Default* has as well.
-- **Dropdown:** the first entry is *As in Default (...)* with that value, which isn't in the list again.
-  The label is bold for any other.
+- **Dropdown:** the first entry is the value of *Default*, with the same text as on that page. It isn't in
+  the list again. The label is bold when the target has its own value.
 - **Compiler configuration:** one that was deleted in FBIde's settings, or that this computer
   doesn't have, is shown as *Not found, so the active one is used (...)*. It stays until another is chosen.
 
@@ -738,9 +784,10 @@ On the page of *Default* nothing is grey or bold.
 
 | Tab | Content |
 |---|---|
+| Makefile | Only with make, and then the first one: makefile, rules, arguments |
 | Compiler | Compiler configuration, which is stored for this computer only; list of checkboxes for common flags; other options; defines |
 | Folders | Include folders; library folders |
-| Linker | Libraries; options for linker, assembler and C compiler; window type |
+| Linker | Not with make. Libraries; options for linker, assembler and C compiler; window type |
 | Output | Name; folder; folder to run in; for libraries the public folders and defines |
 | Commands | Before the build; after the build; which tags and variables there are |
 
@@ -874,7 +921,10 @@ later phase, except that the file format reads and writes all keys from the star
 | `BuildRecord` | Struct with what was built from what; reads and writes `record.txt` | no |
 | `BuildPlan` | Functions that decide what to compile and link, and why, that record what is done, and that clean | no |
 | `ResourceScript` | Functions that find the files a `.rc` uses, and read the messages of resource compilers | no |
-| `BuildCommands` | Struct with the commands of a build and their variables; a function for the call of the shell | no |
+| `SourceOptions` | Struct with what `#cmdline` says about the output; functions that read it from the answer of `fbc` | no |
+| `SourceQuery` | Asks `fbc` for that | yes |
+| `MakeCommand` | Finds make, and has the arguments to build, run or clean with | no |
+| `BuildCommands` | Struct with the commands of a build and their variables, also those for make; a function for the call of the shell | no |
 | `CommandRunner` | Runs one of these commands, with its output in the log | yes |
 | `BuildReport` | Shows how a build goes: output list, jump to the first error, log, progress, summary | yes |
 | `BuildRunner` | Runs the plan with several `AsyncProcess`; shows progress | yes |
@@ -932,12 +982,13 @@ Unit tests for each class without UI. In addition `BuildPlanFbcTests` builds sma
 a real compiler. It is skipped unless the environment variable `FBIDE_TEST_FBC` has the path of one.
 `ProjectBuildTests`, `ProjectCommandTests` and `ProjectDependencyTests` in `tests/ui` run whole builds with a
 program that plays `fbc`. `ProjectDependencyFbcTests` builds projects that use each other with a real compiler,
-and runs them. `ProjectUsedTests` works with the used projects in the tree.
+and runs them. `ProjectMethodTests` and `ProjectMethodFbcTests` are the same for the other ways to build, with a
+program that plays make and with the real one. `ProjectUsedTests` works with the used projects in the tree.
 
 ## Recommended additions
 
 Not in the original request, included above: Debug and Release, include and
-library folders, output type and name, window type, build in one call, Rebuild, Clean,
+library folders, output type and name, window type, the other ways to build, Rebuild, Clean,
 Compile File, files excluded from the build, `.rc` files, folder to run in, public
 settings of libraries, IntelliSense that follows the project.
 
@@ -964,8 +1015,8 @@ Accepted by the maintainer on 2026-12-23.
    outputs in one `.fbp`.
 3. **Flags of the compiler configuration apply to projects too**, as users expect from the
    toolbar. The price is that a project may build differently on another machine.
-4. **`__FB_OUT_OBJ__` is acceptable** in projects with several modules, with *build in one
-   call* as the way out.
+4. **`__FB_OUT_OBJ__` is acceptable** in projects with several modules, with a single call of `fbc`
+   as the way out.
 5. **Targets instead of fixed platforms and profiles.** With *Default*, the system and the
    target there would be three places a value can come from, which is hard to show. The price
    is more targets in a project that needs other settings on each system.

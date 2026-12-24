@@ -130,7 +130,8 @@ has no `[build]`, and one without targets no `[targets]`.
 |---|---|---|
 | `main` | id of the main file | none |
 | `type` | `executable`, `staticLibrary`, `dynamicLibrary` | `executable` |
-| `oneCall` | `yes` | no |
+| `method` | what builds the project: `steps`, `oneCall`, `mainFile`, `makefile` | `steps` |
+| `cmdline` | `no`: `fbc` ignores `#cmdline` in the source | yes |
 | `name`, `output` | text | empty |
 | `subsystem` | `console`, `gui` | not set |
 | `includes`, `defines` | list | empty |
@@ -139,6 +140,9 @@ has no `[build]`, and one without targets no `[targets]`.
 | `libraries`, `libraryPaths` | list | empty |
 | `linkerFlags`, `assemblerFlags`, `cFlags`, `runDir`, `before`, `after` | text | empty |
 | `publicIncludes`, `publicDefines` | list | empty |
+| `makefile` | text | empty |
+| `makeArguments` | list | empty |
+| `makeBuild`, `makeRun`, `makeClean` | text | empty |
 
 - `[targets]` has the name of each target by its id, in the order in which the user sees them. An
   id is made like that of a file, and can't be `default`. Two targets never have the same name,
@@ -146,7 +150,8 @@ has no `[build]`, and one without targets no `[targets]`.
   `Default`.
 - A `[targets/<id>]` whose id is not in `[targets]` is ignored. So are other sections below
   `[build]`.
-- `main`, `type` and `oneCall` are only in `[build]`. The others can also be in a target.
+- `main`, `type`, `method` and `cmdline` are only in `[build]`. The others can also be in a target.
+- Older files have `oneCall=yes`. It is read as `method=oneCall` when there is no `method`, and saved as that.
 - An empty text is the same as none: a target has then what `[build]` has.
 - `before` and `after` are command lines for the shell, see
   [the design](./project-build.md#commands-before-and-after-the-build).

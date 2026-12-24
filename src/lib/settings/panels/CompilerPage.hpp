@@ -104,6 +104,10 @@ private:
     /// How many compilers may run at once, see `CompilerManager::kProcessesKey`.
     int m_processes = 0;
 
+    /// The make for projects with a makefile, see `kMakeProgramKey`.
+    wxString m_make;
+    Unowned<wxTextCtrl> m_makeField;
+
     Unowned<wxListBox> m_configList;
     Unowned<wxBitmapButton> m_addButton;
     Unowned<wxBitmapButton> m_copyButton;

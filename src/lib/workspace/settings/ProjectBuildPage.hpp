@@ -34,13 +34,14 @@ public:
     /// Nothing to do, as all changes are in what the dialog edits.
     void apply() override {}
 
-    /// Show the fields that make sense for the output type, which is chosen on
-    /// another page.
+    /// Show the tabs and fields that make sense for the output type and the method, which are chosen on
+    /// another page, and for what the source decides.
     void updateVisibility();
 
 private:
-    /// Order of the tabs.
+    /// The tabs in their order. The first one is only there for make, the linker only without.
     enum class Tab : std::uint8_t {
+        Makefile,
         Compiler,
         Folders,
         Linker,
@@ -53,6 +54,7 @@ private:
     struct TextField final {
         wxString TargetSettings::* value;
         bool isFolder = false;
+        bool isFile = false;
         wxString unset {};
         wxStaticText* label = nullptr;
         wxTextCtrl* control = nullptr;
@@ -69,6 +71,9 @@ private:
 
     void createTargetList();
     void createNameRow();
+    /// Add the page for `tab`. All are there at first, so there is room for each.
+    void addTab(Tab tab, const wxString& key, const std::function<void()>& createFields);
+    void createMakefileTab();
     void createCompilerTab();
     void createFoldersTab();
     void createLinkerTab();
@@ -90,6 +95,9 @@ private:
     static void alignLabels(const std::vector<wxStaticText*>& labels);
     /// Let the user pick a folder. Returns it as the `.fbp` has it; empty when cancelled.
     [[nodiscard]] auto askFolder() -> wxString;
+    /// The same for the makefile.
+    [[nodiscard]] auto askMakefile() -> wxString;
+    void updateTabs();
 
     [[nodiscard]] auto isDefault() const -> bool { return m_selected == 0; }
     /// The settings and id of the selected target, or of *Default*.
@@ -107,6 +115,7 @@ private:
     /// Take over what was typed as other options.
     void readOtherFlags();
     void showFlags();
+    void showList(const ListField& field) const;
     void showInherited(const ListField& field) const;
     void showConfigurations();
     void showSubsystems();
@@ -136,8 +145,13 @@ private:
     Unowned<wxBitmapButton> m_upButton;
     Unowned<wxBitmapButton> m_downButton;
     Unowned<wxTextCtrl> m_name;
-    Unowned<wxStaticText> m_note; ///< What the colours mean.
+    Unowned<wxStaticText> m_note; ///< Only has a text for *Default*.
     Unowned<wxNotebook> m_tabs;
+    struct TabPage final {
+        wxWindow* window = nullptr;
+        wxString title {};
+    };
+    std::array<TabPage, 6> m_pages; ///< By the value of `Tab`.
 
     Unowned<wxStaticText> m_configurationLabel;
     Unowned<wxChoice> m_configuration;      ///< Null for a project that the open one uses.
@@ -149,6 +163,10 @@ private:
     Unowned<wxChoice> m_subsystem;
     std::vector<std::optional<TargetSettings::Subsystem>> m_subsystems; ///< The values of its entries.
     Unowned<wxTextCtrl> m_outputName;
+    std::vector<wxWindow*> m_outputPath; ///< The fields that say where the output goes.
+    Unowned<wxStaticText> m_outputNote;
+    wxString m_shownNote {};               ///< Its text, before it was wrapped.
+    std::vector<wxWindow*> m_compilerOnly; ///< Without use for make.
     std::vector<TextField> m_texts;
     std::vector<ListField> m_lists;
     std::vector<wxSizer*> m_libraryOnly; ///< Hidden unless the project is a library.

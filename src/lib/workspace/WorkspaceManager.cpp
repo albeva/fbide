@@ -525,6 +525,13 @@ void WorkspaceManager::syncActiveProject() {
     m_ctx.getUIManager().syncBuildCommands();
     m_ctx.getCompilerManager().onActiveDocumentChanged(active);
     m_ctx.getUIManager().refreshConfigurationDisplay(); // targets or configurations
+    refreshSourceOptions();
+}
+
+void WorkspaceManager::refreshSourceOptions() {
+    if (const auto* project = getProjectToBuild(); project != nullptr && project->getSourceOptions() != nullptr) {
+        m_ctx.getCompilerManager().refreshSourceOptions(*project, [this] { m_ctx.getSideBarManager().projectFileSaved(); });
+    }
 }
 
 void WorkspaceManager::closeStandalone(Document* doc) {
@@ -614,6 +621,7 @@ void WorkspaceManager::persistProjectFile(Document& doc) {
             }
         }
         m_ctx.getSideBarManager().projectFileSaved();
+        refreshSourceOptions();
         // Also saves the caret and scroll position of the document, and reports
         // when the project could not be saved.
         scheduleProjectSave();

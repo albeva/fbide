@@ -51,6 +51,7 @@ public:
     /// @param redirect   If true, capture stdout/stderr into ProcessResult::output. That is a compiler
     ///                   and no program of the user, so it has a lower priority on Windows.
     /// @param callback Called exactly once when the process terminates (or fails to launch).
+    /// @param variables The environment. Empty = inherit.
     /// @return The running process, or nullptr if it failed to launch (in
     ///         which case the callback has already fired and the object is
     ///         gone — nothing to store).
@@ -58,7 +59,8 @@ public:
         const wxString& command,
         const wxString& workingDir,
         bool redirect,
-        Callback&& callback
+        Callback&& callback,
+        wxEnvVariableHashMap variables = {}
     ) -> AsyncProcess*;
 
     /// Launch a shell for a command that the user wrote, see `makeShellCall`. Like `exec` with

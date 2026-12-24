@@ -173,7 +173,7 @@ auto compileArguments(
     const Project& project, const std::vector<wxString>& options, const Project::Node& module, const Project::Node* main, const wxString& object
 ) -> std::vector<wxString> {
     std::vector<wxString> arguments { "-c" };
-    if (&module == main && project.getBuildSettings().type == BuildSettings::OutputType::Executable) {
+    if (&module == main && project.getOutputType() == BuildSettings::OutputType::Executable) {
         // Not for a dynamic library: its code outside of procedures would never run.
         arguments.insert(arguments.end(), { "-m", toWxString(module.path.stem()) });
     }
@@ -422,8 +422,13 @@ auto fbide::makeCheck(
     createStateFolder(folder);
     const auto& root = project.getRoot()->path;
     const auto object = makePathArgument(folder / "check.o", root); // no name of a module, as it has no id
+    auto arguments = compileArguments(project, compileOptions(project, system), module, main, object);
+    if (const auto* options = project.getSourceOptions(); options != nullptr && options->type) {
+        // With `-dll` or `-lib` in the source, `-c` doesn't count and fbc would make the library.
+        std::ranges::replace(arguments, wxString("-c"), wxString("-pp"));
+    }
     return {
-        .command = CompileCommand::makeProject(compileArguments(project, compileOptions(project, system), module, main, object)),
+        .command = CompileCommand::makeProject(std::move(arguments)),
         .directory = toWxString(root),
         .file = project.getRelativePath(module),
     };

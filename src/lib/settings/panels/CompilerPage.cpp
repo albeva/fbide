@@ -9,6 +9,7 @@
 #include "compiler/CompilerConfigCatalog.hpp"
 #include "compiler/CompilerManager.hpp"
 #include "compiler/FbcAutoDetect.hpp"
+#include "compiler/MakeCommand.hpp"
 #include "config/ConfigManager.hpp"
 #include "utils/PathConversions.hpp"
 using namespace fbide;
@@ -93,6 +94,7 @@ void CompilerPage::create() {
     m_compilerSnapshot = getContext().getConfigManager().config().at("compiler").clone();
 
     m_processes = getContext().getConfigManager().config().get_or(CompilerManager::kProcessesKey, 0);
+    m_make = getContext().getConfigManager().config().get_or(kMakeProgramKey, "");
 
     buildConfigurationsGroup();
     SetSizerAndFit(currentSizer());
@@ -144,6 +146,7 @@ void CompilerPage::apply() {
     // idempotent, so the repeat is harmless.
     commitFieldOverrides();
     getContext().getConfigManager().config()["build"]["processes"] = m_processes;
+    getContext().getConfigManager().config()["build"]["make"] = m_make.Strip(wxString::both);
     getContext().getCompilerManager().refreshConfigurationCombo();
 }
 
@@ -157,6 +160,10 @@ void CompilerPage::cancel() {
 }
 
 void CompilerPage::focusPath(const wxString& path) {
+    if (path == CompilerManager::kMakeField) {
+        m_makeField->SetFocus();
+        return;
+    }
     // path = "<config-slug>/<field>"; both segments optional.
     const wxString slug = path.BeforeFirst('/');
     const wxString fieldKey = path.AfterFirst('/');
@@ -210,6 +217,19 @@ void CompilerPage::buildConfigurationsGroup() {
         });
         const auto count = wxString::Format(tr("processes"), CompilerManager::defaultProcessCount());
         spinCtrl(m_processes, count, 0, 256)->SetName("processes");
+        hbox({ .alignment = SmartBoxSizer::Alignment::Center, .margin = false }, [&] {
+            const auto label = text(tr("make"), { .expand = false });
+            m_makeField = textField(m_make, { .proportion = 1, .expand = false });
+            m_makeField->SetName("make");
+            m_makeField->SetHint(tr("makeAutomatic"));
+            connect(label, m_makeField);
+            button("...", { .expand = false })->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+                wxFileDialog dlg(this, tr("selectMake"), wxString {}, wxString {}, wxFileSelectorDefaultWildcardStr, wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+                if (dlg.ShowModal() == wxID_OK) {
+                    m_makeField->SetValue(dlg.GetPath());
+                }
+            });
+        });
     });
 }
 

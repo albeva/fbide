@@ -44,6 +44,14 @@ void setBold(wxWindow* window, const bool bold) {
 auto trimmed(const wxString& text) -> wxString {
     return text.Strip(wxString::both);
 }
+
+/// The place of `value` in `entries`. It isn't there when it is the same as in *Default*,
+/// which the first entry has.
+template<typename T>
+auto indexOrFirst(const std::vector<T>& entries, const T& value) -> int {
+    const auto found = std::ranges::find(entries, value);
+    return found != entries.end() ? static_cast<int>(found - entries.begin()) : 0;
+}
 } // namespace
 
 ProjectBuildPage::ProjectBuildPage(Context& ctx, wxWindow* parent, const Project& project, BuildSettings& settings, ProjectOptions& options)
@@ -67,6 +75,7 @@ void ProjectBuildPage::create() {
             createNameRow();
             m_tabs = make_unowned<wxNotebook>(currentParent(), wxID_ANY);
             add(m_tabs, { .proportion = 1 });
+            createMakefileTab();
             createCompilerTab();
             createFoldersTab();
             createLinkerTab();
@@ -125,12 +134,30 @@ void ProjectBuildPage::createNameRow() {
         m_name->SetMinSize(FromDIP(wxSize(kNameWidth, -1)));
         m_name->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { renameTarget(); });
         connect(label, m_name);
-        m_note = text(tr("targets.note"), { .expand = false });
+        m_note = text(tr("targets.defaultNote"), { .expand = false });
+    });
+}
+
+void ProjectBuildPage::addTab(const Tab tab, const wxString& key, const std::function<void()>& createFields) {
+    const auto title = tr(key + ".title");
+    page(m_tabs, title, createFields);
+    m_pages.at(std::to_underlying(tab)) = { .window = m_tabs->GetPage(m_tabs->GetPageCount() - 1), .title = title };
+}
+
+void ProjectBuildPage::createMakefileTab() {
+    addTab(Tab::Makefile, "make", [&] {
+        const auto file = textRow("make.makefile", { .value = &TargetSettings::makefile, .isFile = true, .unset = tr("make.foundByMake") });
+        const auto build = textRow("make.build", { .value = &TargetSettings::makeBuild, .unset = tr("make.firstRule") });
+        const auto run = textRow("make.run", { .value = &TargetSettings::makeRun, .unset = tr("make.noRunRule") });
+        const auto clean = textRow("make.clean", { .value = &TargetSettings::makeClean, .unset = kDefaultCleanRule });
+        alignLabels({ file, build, run, clean });
+        listField("make.arguments", { .value = &TargetSettings::makeArguments });
+        text(tr("make.note"))->Wrap(FromDIP(kNoteWidth));
     });
 }
 
 void ProjectBuildPage::createCompilerTab() {
-    page(m_tabs, tr("compiler.title"), [&] {
+    addTab(Tab::Compiler, "compiler", [&] {
         if (getContext().getWorkspaceManager().hasOwnOptions(m_project)) { // the others are built with that of their user
             m_configurationLabel = row("compiler.configuration", [&] {
                 m_configuration = choice(wxArrayString {}, { .proportion = 1, .expand = false });
@@ -157,6 +184,7 @@ void ProjectBuildPage::createCompilerTab() {
         });
         alignLabels({ m_otherFlagsLabel });
         listField("compiler.defines", { .value = &TargetSettings::defines }, 0); // a larger dialog shows more flags
+        m_compilerOnly.insert(m_compilerOnly.end(), { m_otherFlags, m_lists.back().control });
     });
 }
 
@@ -168,6 +196,7 @@ void ProjectBuildPage::createFlagList() {
     list->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_LISTBOXTEXT));
     list->SetMinSize(FromDIP(wxSize(kFlagListWidth, kFlagListHeight)));
     add(list, { .proportion = 1 });
+    m_compilerOnly.push_back(list);
 
     const auto sizer = make_unowned<wxBoxSizer>(wxVERTICAL);
     const int gap = FromDIP(SmartBoxSizer::DEFAULT_SIZE);
@@ -200,7 +229,7 @@ void ProjectBuildPage::createFlagList() {
 }
 
 void ProjectBuildPage::createFoldersTab() {
-    page(m_tabs, tr("folders.title"), [&] {
+    addTab(Tab::Folders, "folders", [&] {
         listField("folders.includes", { .value = &TargetSettings::includes, .isFolders = true });
         listField("folders.libraryPaths", { .value = &TargetSettings::libraryPaths, .isFolders = true });
         text(tr("folders.note"))->Wrap(FromDIP(kNoteWidth));
@@ -208,7 +237,7 @@ void ProjectBuildPage::createFoldersTab() {
 }
 
 void ProjectBuildPage::createLinkerTab() {
-    page(m_tabs, tr("linker.title"), [&] {
+    addTab(Tab::Linker, "linker", [&] {
         listField("linker.libraries", { .value = &TargetSettings::libraries });
         const auto linker = textRow("linker.linkerFlags", { .value = &TargetSettings::linkerFlags });
         const auto assembler = textRow("linker.assemblerFlags", { .value = &TargetSettings::assemblerFlags });
@@ -226,13 +255,16 @@ void ProjectBuildPage::createLinkerTab() {
 }
 
 void ProjectBuildPage::createOutputTab() {
-    page(m_tabs, tr("output.title"), [&] {
+    addTab(Tab::Output, "output", [&] {
         const auto name = textRow("output.name", { .value = &TargetSettings::name, .unset = m_project.defaultOutputName() });
         m_outputName = m_texts.back().control;
         const auto folder = textRow("output.folder", { .value = &TargetSettings::output, .isFolder = true, .unset = tr("output.projectFolder") });
+        m_outputPath = { m_outputName, m_texts.back().control, m_texts.back().control->GetNextSibling() };
         const auto runDir = textRow("output.runDir", { .value = &TargetSettings::runDir, .isFolder = true, .unset = tr("output.programFolder") });
         alignLabels({ name, folder, runDir });
-        text(tr("output.note"))->Wrap(FromDIP(kNoteWidth));
+        m_outputNote = text(tr("output.note"));
+        m_outputNote->SetName("output.note");
+        m_outputNote->Wrap(FromDIP(kNoteWidth));
         m_libraryOnly = {
             listField("output.publicIncludes", { .value = &TargetSettings::publicIncludes, .isFolders = true }),
             listField("output.publicDefines", { .value = &TargetSettings::publicDefines }),
@@ -241,7 +273,7 @@ void ProjectBuildPage::createOutputTab() {
 }
 
 void ProjectBuildPage::createCommandsTab() {
-    page(m_tabs, tr("commands.title"), [&] {
+    addTab(Tab::Commands, "commands", [&] {
         const auto before = textRow("commands.before", { .value = &TargetSettings::before });
         const auto after = textRow("commands.after", { .value = &TargetSettings::after });
         alignLabels({ before, after });
@@ -267,10 +299,10 @@ auto ProjectBuildPage::textRow(const wxString& key, TextField field) -> Unowned<
     const auto label = row(key, [&] {
         const auto control = textField({ .proportion = 1, .expand = false });
         control->Bind(wxEVT_TEXT, [this, index = m_texts.size()](wxCommandEvent&) { readText(m_texts[index]); });
-        if (field.isFolder) {
-            button("...", { .expand = false })->Bind(wxEVT_BUTTON, [this, control](wxCommandEvent&) {
-                if (const auto folder = askFolder(); !folder.empty()) {
-                    control->SetValue(folder);
+        if (field.isFolder || field.isFile) {
+            button("...", { .expand = false })->Bind(wxEVT_BUTTON, [this, control, isFile = field.isFile](wxCommandEvent&) {
+                if (const auto path = isFile ? askMakefile() : askFolder(); !path.empty()) {
+                    control->SetValue(path);
                 }
             });
         }
@@ -334,7 +366,48 @@ auto ProjectBuildPage::askFolder() -> wxString {
     return dlg.ShowModal() == wxID_OK ? relativeFolder(root, toFsPath(dlg.GetPath())) : wxString {};
 }
 
+auto ProjectBuildPage::askMakefile() -> wxString {
+    const auto& root = m_project.getRoot()->path;
+    wxFileDialog dlg(this, tr("make.choose"), toWxString(root), wxString {}, wxFileSelectorDefaultWildcardStr, wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+    return dlg.ShowModal() == wxID_OK ? relativeFile(root, toFsPath(dlg.GetPath())) : wxString {};
+}
+
+void ProjectBuildPage::updateTabs() {
+    const bool isMake = m_settings.method == BuildSettings::Method::Makefile;
+    std::size_t place = 0;
+    for (const auto tab : { Tab::Makefile, Tab::Compiler, Tab::Folders, Tab::Linker, Tab::Output, Tab::Commands }) {
+        const auto& page = m_pages.at(std::to_underlying(tab));
+        const bool isWanted = tab == Tab::Makefile ? isMake : tab != Tab::Linker || !isMake;
+        const auto found = m_tabs->FindPage(page.window);
+        if (isWanted && found == wxNOT_FOUND) {
+            m_tabs->InsertPage(place, page.window, page.title, tab == Tab::Makefile);
+            if (tab == Tab::Makefile) { // choosing make has filled in what most makefiles need
+                showList(*std::ranges::find(m_lists, &TargetSettings::makeArguments, &ListField::value));
+            }
+        } else if (!isWanted && found != wxNOT_FOUND) {
+            m_tabs->RemovePage(static_cast<std::size_t>(found));
+            page.window->Hide(); // not everywhere done by that
+        }
+        place += isWanted ? 1 : 0;
+    }
+    for (auto* field : m_compilerOnly) {
+        field->Enable(!isMake);
+    }
+}
+
 void ProjectBuildPage::updateVisibility() {
+    updateTabs();
+    const auto* options = m_project.getSourceOptions(m_settings);
+    const bool isFixed = options != nullptr && !options->output.empty();
+    for (auto* field : m_outputPath) {
+        field->Enable(!isFixed);
+    }
+    if (const auto note = isFixed ? describeSourceOptions(getContext(), m_project) : tr("output.note"); note != m_shownNote) {
+        m_shownNote = note;
+        m_outputNote->SetLabelText(note);
+        m_outputNote->Wrap(FromDIP(kNoteWidth));
+    }
+    showSubsystems();
     for (auto* sizer : m_libraryOnly) {
         sizer->ShowItems(m_settings.type != BuildSettings::OutputType::Executable);
     }
@@ -374,7 +447,7 @@ void ProjectBuildPage::select(const std::size_t index) {
 
     m_name->ChangeValue(isDefault() ? tr("targets.default") : m_settings.targets[index - 1].name);
     m_name->Enable(!isDefault());
-    m_note->SetLabel(tr(isDefault() ? "targets.defaultNote" : "targets.note"));
+    m_note->SetLabel(isDefault() ? tr("targets.defaultNote") : wxString {});
 
     const auto& own = selected();
     const auto& defaults = m_settings.defaults;
@@ -384,18 +457,15 @@ void ProjectBuildPage::select(const std::size_t index) {
         mark(field.label, !(own.*field.value).empty());
     }
     for (const auto& field : m_lists) {
-        field.control->ChangeValue(joinLines(own.*field.value));
-        mark(field.label, !(own.*field.value).empty());
-        showInherited(field);
+        showList(field);
     }
     showConfigurations();
     showFlags();
-    showSubsystems();
-    updateVisibility();
+    updateVisibility(); // also the window type
 }
 
 void ProjectBuildPage::readText(const TextField& field) const {
-    const auto clean = field.isFolder ? cleanFolder : trimmed;
+    const auto clean = field.isFolder || field.isFile ? cleanFolder : trimmed;
     auto value = clean(field.control->GetValue());
     if (!isDefault() && value == clean(m_settings.defaults.*field.value)) {
         value.clear();
@@ -412,6 +482,13 @@ void ProjectBuildPage::readList(const ListField& field) const {
     mark(field.label, !items.empty());
     selected().*field.value = std::move(items);
     showInherited(field); // a define may replace one of them
+}
+
+void ProjectBuildPage::showList(const ListField& field) const {
+    const auto& items = selected().*field.value;
+    field.control->ChangeValue(joinLines(items));
+    mark(field.label, !items.empty());
+    showInherited(field);
 }
 
 void ProjectBuildPage::showInherited(const ListField& field) const {
@@ -467,30 +544,38 @@ void ProjectBuildPage::showConfigurations() {
         return;
     }
     const auto& catalog = getContext().getCompilerManager().catalog();
-    // One that isn't there any more is replaced by the active one, as in a build.
-    const auto resolve = [&](const wxString& slug) {
-        const auto* found = catalog.find(slug);
-        return found != nullptr ? found : &catalog.resolveByPinnedSlug(std::nullopt);
-    };
+    const auto& active = catalog.resolveByPinnedSlug(std::nullopt);
     const auto own = m_options.getConfiguration(selectedId());
-    const auto ofDefault = m_options.getConfiguration({});
-    const auto* inherited = resolve(isDefault() ? wxString {} : ofDefault);
-    const auto* inheritedText = isDefault() ? "compiler.configurationActive" : ofDefault.empty() ? "targets.asDefaultActive" : "targets.asDefault";
+    const auto ofDefault = isDefault() ? wxString {} : m_options.getConfiguration({});
+    const auto textOf = [&](const wxString& slug) {
+        if (slug.empty()) {
+            return wxString::Format(tr("compiler.configurationActive"), active.displayName);
+        }
+        // One that isn't there any more is replaced by the active one, as in a build.
+        const auto* found = catalog.find(slug);
+        return found != nullptr ? found->displayName : wxString::Format(tr("compiler.configurationMissing"), active.displayName);
+    };
 
+    // The first entry is what is used without an own value, with the same text as on the page of Default.
     m_configurations = { wxString {} };
     m_configuration->Clear();
-    m_configuration->Append(wxString::Format(tr(inheritedText), inherited->displayName));
-    if (!own.empty() && catalog.find(own) == nullptr) {
-        m_configurations.push_back(own);
-        m_configuration->Append(wxString::Format(tr("compiler.configurationMissing"), resolve(own)->displayName));
+    m_configuration->Append(textOf(ofDefault));
+    const auto add = [&](const wxString& slug) {
+        m_configurations.push_back(slug);
+        m_configuration->Append(textOf(slug));
+    };
+    const bool isOther = !own.empty() && own != ofDefault;
+    if (isOther && catalog.find(own) == nullptr) {
+        add(own);
     }
+    const auto* found = catalog.find(ofDefault);
+    const auto& first = found != nullptr ? *found : active;
     for (const auto* config : catalog.menuConfigs(own)) {
-        if (config->slug == own || config->slug != inherited->slug) { // the first entry has that
-            m_configurations.push_back(config->slug);
-            m_configuration->Append(config->displayName);
+        if (config->slug != first.slug || (isOther && config->slug == own)) { // the first entry has that
+            add(config->slug);
         }
     }
-    m_configuration->SetSelection(static_cast<int>(std::ranges::find(m_configurations, own) - m_configurations.begin()));
+    m_configuration->SetSelection(indexOrFirst(m_configurations, own));
     mark(m_configurationLabel, !own.empty());
 }
 
@@ -498,21 +583,29 @@ void ProjectBuildPage::showSubsystems() {
     using Subsystem = TargetSettings::Subsystem;
     const auto nameOf = [&](const Subsystem subsystem) { return tr(subsystem == Subsystem::Gui ? "linker.gui" : "linker.console"); };
     const auto& own = selected().subsystem;
-    const auto inherited = isDefault() ? std::nullopt : m_settings.defaults.subsystem;
+    const auto* options = m_project.getSourceOptions(m_settings);
+    const bool isFixed = options != nullptr && options->subsystem;
+    m_subsystem->Enable(!isFixed);
+    if (isFixed) {
+        m_subsystem->Clear();
+        m_subsystem->Append(nameOf(*options->subsystem));
+        m_subsystem->SetSelection(0);
+        mark(m_subsystemLabel, false);
+        return;
+    }
+    const auto ofDefault = isDefault() ? std::nullopt : m_settings.defaults.subsystem;
 
+    // The first entry is what is used without an own value.
     m_subsystems = { std::nullopt };
     m_subsystem->Clear();
-    m_subsystem->Append(
-        isDefault() ? tr("linker.asConfiguration")
-                    : wxString::Format(tr("targets.asDefault"), inherited ? nameOf(*inherited) : tr("linker.ofConfiguration"))
-    );
+    m_subsystem->Append(ofDefault ? nameOf(*ofDefault) : tr("linker.asConfiguration"));
     for (const auto subsystem : { Subsystem::Console, Subsystem::Gui }) {
-        if (subsystem == own || subsystem != inherited) { // the first entry has that
+        if (subsystem != ofDefault) { // the first entry has that
             m_subsystems.emplace_back(subsystem);
             m_subsystem->Append(nameOf(subsystem));
         }
     }
-    m_subsystem->SetSelection(static_cast<int>(std::ranges::find(m_subsystems, own) - m_subsystems.begin()));
+    m_subsystem->SetSelection(indexOrFirst(m_subsystems, own));
     mark(m_subsystemLabel, own.has_value());
 }
 
@@ -604,7 +697,7 @@ auto ProjectBuildPage::validate() -> bool {
     const auto reject = [&](const std::size_t index, const std::optional<Tab> tab, wxTextCtrl* field, const wxString& message) {
         selectTab();
         if (tab) {
-            m_tabs->SetSelection(std::to_underlying(*tab));
+            m_tabs->SetSelection(static_cast<std::size_t>(m_tabs->FindPage(m_pages.at(std::to_underlying(*tab)).window)));
         }
         select(index);
         field->SetFocus();
@@ -619,7 +712,9 @@ auto ProjectBuildPage::validate() -> bool {
             }
         }
         const auto& settings = index > 0 ? m_settings.targets[index - 1].settings : m_settings.defaults;
-        if (const auto problem = describeRefusedFlag(settings.flags, getContext().getConfigManager().locale()); !problem.empty()) {
+        const bool usesFlags = m_settings.method != BuildSettings::Method::Makefile;
+        const auto problem = usesFlags ? describeRefusedFlag(settings.flags, getContext().getConfigManager().locale()) : wxString {};
+        if (!problem.empty()) {
             return reject(index, Tab::Compiler, m_otherFlags, problem);
         }
         if (!isValidOutputName(settings.name)) {

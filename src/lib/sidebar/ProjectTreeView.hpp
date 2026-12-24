@@ -212,7 +212,7 @@ private:
     std::unordered_map<wxTreeItemId::Type, Key> m_itemToNode; ///< Tree item → node.
     std::map<Key, wxTreeItemId> m_nodeToItem;                 ///< Node → tree item.
     std::set<Key> m_missing;                                  ///< Nodes that were not on disk last time.
-    std::set<Key> m_modules;                                  ///< Files that a build compiles.
+    std::set<Key> m_sources;                                  ///< Files with code that a build uses.
     std::set<Key> m_mainFiles;                                ///< The main file of each project that has one.
     bool m_updatePending = false;                             ///< `onFileSaved` was called, the update is to come.
     std::optional<Draft> m_draft;                             ///< New item being named, if any.

@@ -29,6 +29,7 @@ constexpr auto kDependencies = "/dependencies";
 
 /// Names in the file, by the value of the enumeration.
 constexpr std::array<const char*, 3> kOutputTypes { "executable", "staticLibrary", "dynamicLibrary" };
+constexpr std::array<const char*, 4> kMethods { "steps", "oneCall", "mainFile", "makefile" };
 constexpr std::array<const char*, 2> kSubsystems { "console", "gui" };
 
 /// The value of `Enum` that `names` has `text` for.
@@ -59,6 +60,11 @@ void visitSettings(Settings& settings, const Visit& visit) {
     visit("after", settings.after);
     visit("publicIncludes", settings.publicIncludes);
     visit("publicDefines", settings.publicDefines);
+    visit("makefile", settings.makefile);
+    visit("makeArguments", settings.makeArguments);
+    visit("makeBuild", settings.makeBuild);
+    visit("makeRun", settings.makeRun);
+    visit("makeClean", settings.makeClean);
 }
 
 // ---------------------------------------------------------------------------
@@ -194,7 +200,11 @@ private:
         }
         const auto type = m_cfg.Read(kBuild + wxString("type"), wxEmptyString);
         settings.type = parseName<BuildSettings::OutputType>(kOutputTypes, type).value_or(settings.type);
-        settings.oneCall = m_cfg.Read(kBuild + wxString("oneCall"), wxEmptyString) == "yes";
+        const auto method = m_cfg.Read(kBuild + wxString("method"), wxEmptyString);
+        // From before there were other methods.
+        const bool isOneCall = m_cfg.Read(kBuild + wxString("oneCall"), wxEmptyString) == "yes";
+        settings.method = parseName<BuildSettings::Method>(kMethods, method).value_or(isOneCall ? BuildSettings::Method::OneCall : settings.method);
+        settings.useCmdline = m_cfg.Read(kBuild + wxString("cmdline"), wxEmptyString) != "no";
 
         settings.defaults = readSettings(kBuild);
         settings.defaults.flagsOff.clear(); // there is nothing to turn off
@@ -433,8 +443,11 @@ void writeBuildSettings(wxFileConfig& cfg, const Project& project) {
     if (settings.type != defaults.type) {
         cfg.Write(kBuild + wxString("type"), wxString(kOutputTypes[std::to_underlying(settings.type)]));
     }
-    if (settings.oneCall) {
-        cfg.Write(kBuild + wxString("oneCall"), wxString("yes"));
+    if (settings.method != defaults.method) {
+        cfg.Write(kBuild + wxString("method"), wxString(kMethods[std::to_underlying(settings.method)]));
+    }
+    if (!settings.useCmdline) {
+        cfg.Write(kBuild + wxString("cmdline"), wxString("no"));
     }
     writeSettings(cfg, kBuild, settings.defaults);
 

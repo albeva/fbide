@@ -25,6 +25,10 @@ struct FbcSystemInfo final {
 /// (2023-12-24), built for win64 (64bit)`. Empty when there is none.
 [[nodiscard]] auto parseFbcVersion(const wxArrayString& lines) -> wxString;
 
+/// Whether the compiler with this `version`, from `parseFbcVersion`, has the directive `#cmdline`, and the
+/// option to ignore it. That came with 1.09. True when the version can't be read.
+[[nodiscard]] auto knowsCmdline(const wxString& version) -> bool;
+
 /// The system FBIde runs on, for when the compiler gives no answer.
 [[nodiscard]] auto hostSystem() -> FbcSystem;
 

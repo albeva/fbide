@@ -153,8 +153,8 @@ void fbide::changeOtherFlags(const wxString& defaults, wxString& own, wxString& 
 auto fbide::takesValue(const wxString& option) -> bool {
     static constexpr std::array options {
         "-a", "-arch", "-asm", "-b", "-buildprefix", "-d", "-entry", "-forcelang", "-fpmode", "-fpu", "-gen", "-i",
-        "-include", "-l", "-lang", "-m", "-map", "-maxerr", "-nolib", "-o", "-O", "-p", "-prefix", "-print", "-s", "-t",
-        "-target", "-title", "-vec", "-w", "-Wa", "-Wc", "-Wl", "-x", "-z"
+        "-include", "-l", "-lang", "-m", "-map", "-maxerr", "-nolib", "-o", "-O", "-p", "-prefix", "-print", "-profgen", "-s",
+        "-sysroot", "-t", "-target", "-title", "-vec", "-w", "-Wa", "-Wc", "-Wl", "-x", "-z"
     };
     return std::ranges::any_of(options, [&option](const char* other) { return option == other; });
 }

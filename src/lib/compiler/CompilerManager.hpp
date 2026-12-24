@@ -6,6 +6,7 @@
 //
 #pragma once
 #include "pch.hpp"
+#include "CommandRunner.hpp"
 #include "ui/CompilerLog.hpp"
 #include "workspace/Project.hpp"
 
@@ -19,6 +20,7 @@ class BuildTask;
 class CompilerConfigCatalog;
 struct CompileJob;
 struct ResolvedCompilerConfig;
+class SourceQuery;
 class Document;
 class Context;
 class AsyncProcess;
@@ -70,8 +72,8 @@ public:
     void rebuild();
 
     /// Delete what earlier builds of the project have made, for the target that
-    /// is chosen.
-    void clean();
+    /// is chosen. With a makefile that is up to make.
+    void clean() { clean(false); }
 
     /// Look for errors in the active source file of the project: compile it with
     /// the settings of the project, without linking.
@@ -95,6 +97,13 @@ public:
 
     /// FBIde is about to close: end whatever runs, and don't hear of it any more.
     void shutDown();
+
+    /// Ask fbc again what `#cmdline` in the main file of `project`, which is open, says about its output. Calls
+    /// `onChange` when that has changed. Does nothing during a build, as that asks itself.
+    void refreshSourceOptions(const Project& project, std::function<void()> onChange);
+
+    /// The field for the make to use on the compiler page of the settings of FBIde, for its `focusPath`.
+    static constexpr auto kMakeField = "make";
 
     /// Where the settings of FBIde have how many compilers may run at once. 0 is
     /// for as many as the processor has threads.
@@ -213,9 +222,11 @@ private:
         bool isOneCall = false;              ///< Whether to compile them with a single call of fbc.
     };
 
-    /// Compile what is active. `action` is Compile, CompileAndRun or Rebuild.
-    void build(ProjectBase::Capability action);
-    void buildProject(Project& project, ProjectBase::Capability action);
+    /// Compile what is active. `action` is Compile, CompileAndRun or Rebuild. `isAsked` when fbc has just
+    /// told the options in the source, see `waitForSourceOptions`.
+    void build(ProjectBase::Capability action, bool isAsked = false);
+    void buildProject(Project& project, ProjectBase::Capability action, bool isAsked);
+    void clean(bool isAsked);
 
     /// A build of a project and the ones that it uses.
     struct ProjectBuild;
@@ -234,6 +245,16 @@ private:
     void buildInOneCall(CompileJob job);
     void buildInSteps(BuildRequest request);
 
+    /// The same with make. `onMade` when that has succeeded.
+    void buildWithMake();
+    void onMade();
+
+    /// Have make run the program of `project`, which is active.
+    void runWithMake(Project& project);
+
+    /// Run a command of the current project of `m_build`, and call `then` when it has succeeded and `m_build` can go on.
+    void runCommand(CommandRunner::When when, std::function<void()> then);
+
     /// The project that `m_build` is for. Null when it was closed.
     [[nodiscard]] auto findBuilt() const -> Project*;
 
@@ -251,8 +272,9 @@ private:
     [[nodiscard]] auto checkCommands(const Project& project, const BuildCommands& commands) const -> bool;
 
     /// Delete in the background what builds of `project` have made. Then builds the projects of `m_build`, or
-    /// ends it when that has none.
-    void startClean(Project& project, const FbcSystem& system);
+    /// ends it when that has none. `make` is for a project with a makefile.
+    void startClean(Project& project, const FbcSystem& system, const std::filesystem::path& make);
+    void cleanWithMake(const Project& project, const BuildCommands& commands);
 
     /// The locks for a build of `projects`, see `lockBuildFolder`. Empty after telling
     /// the user that another FBIde has one.
@@ -268,6 +290,23 @@ private:
 
     /// Leave the state that `waitForSystem` shows. False when it isn't waiting.
     auto endWaiting() -> bool;
+
+    /// Whether `#cmdline` in the main file of `project` counts, so fbc has to be asked before a build.
+    [[nodiscard]] static auto hasSourceOptions(const Project* project) -> bool;
+
+    /// Whether the compiler of `cfg` knows `#cmdline`. Also when its version isn't known.
+    [[nodiscard]] auto hasCmdline(const ResolvedCompilerConfig& cfg) const -> bool;
+
+    /// Ask for the options in the sources of `projects`, for a build of `project`. Shows and does the same as
+    /// `waitForSystem` meanwhile, but calls `then` always, and maybe at once.
+    void waitForSourceOptions(const Project& project, std::vector<const Project*> projects, std::function<void()> then);
+
+    /// The same without showing anything. Each of `projects` is `project`, or one of its dependencies.
+    void askSourceOptions(const Project& project, std::vector<const Project*> projects, std::function<void()> then);
+
+    /// The make to use, when one of `projects` has a makefile. Else an empty path. Null after telling the user
+    /// that there is none.
+    [[nodiscard]] auto ensureMake(const std::vector<const Project*>& projects) const -> std::optional<std::filesystem::path>;
 
     /// Find what to compile. Returns nullopt when the user was told why `project` can't be built.
     /// With `mayBeOneCall`, a project with only one module is built in one call.
@@ -349,6 +388,7 @@ private:
     std::unique_ptr<BuildTask> m_task;                ///< In-flight task (`nullptr` when idle).
     std::unique_ptr<BuildRunner> m_runner;            ///< Compiles for `m_task` when a project is built in steps.
     std::optional<ProjectBase::Id> m_waitingToBuild;  ///< Project of `waitForSystem`, while it waits.
+    std::shared_ptr<SourceQuery> m_sourceQuery;       ///< The last one, which may have its answer.
 #ifdef __WXMSW__
     std::unique_ptr<FbcAsyncDetect> m_detect;         ///< In-flight first-run async fbc detection (detached on teardown).
 #endif

@@ -118,8 +118,14 @@ void collectResources(const Project::Node& folder, std::vector<const Project::No
     }
 }
 
-// The targets of the `#include`s in the file of `doc`; null when it can't be read.
-auto scanIncludes(const Document& doc) -> std::optional<std::vector<wxString>> {
+// What a file has that matters to a build.
+struct Scan final {
+    std::vector<wxString> includes {}; ///< The targets of the `#include`s.
+    bool hasCmdline = false;           ///< See `mentionsCmdline`.
+};
+
+// Read the file of `doc`; null when that can't be done.
+auto scanSource(const Document& doc) -> std::optional<Scan> {
     const wxLogNull quiet; // the compiler reports files that can't be read
     const auto loaded = DocumentIO::load(doc.getFilePath(), doc.getEncoding(), doc.getEolMode());
     if (!loaded) {
@@ -129,9 +135,10 @@ auto scanIncludes(const Document& doc) -> std::optional<std::vector<wxString>> {
     // and lexing it takes most of the time.
     constexpr std::string_view include = "include";
     auto source = loaded->text.utf8_string();
+    const bool hasCmdline = mentionsCmdline(source);
     const auto last = std::ranges::find_end(source, include, [](const char lhs, const char rhs) { return (lhs | 0x20) == rhs; });
     if (last.empty()) {
-        return std::vector<wxString> {};
+        return Scan { .hasCmdline = hasCmdline };
     }
     const auto name = std::ranges::find(last.end(), source.end(), '"'); // may be on one of the next lines
     source.erase(std::ranges::find(name, source.end(), '\n'), source.end());
@@ -143,7 +150,7 @@ auto scanIncludes(const Document& doc) -> std::optional<std::vector<wxString>> {
     fb->Lex(0, text.Length(), +ThemeCategory::Default, &text);
     fb->Release();
     lexer::MemoryDocStyledSource styled(text);
-    return findIncludes(lexer::StyleLexer(styled).tokenise());
+    return Scan { .includes = findIncludes(lexer::StyleLexer(styled).tokenise()), .hasCmdline = hasCmdline };
 }
 
 // For each file the ones it includes, or the ones that include it.
@@ -240,7 +247,7 @@ auto Project::setSessionFile(const wxString& file) -> bool {
 
 void Project::loadOptions() {
     m_options = ProjectOptions::load(getStateFolder() / ProjectOptions::kFileName);
-    m_modules.reset(); // the target decides which files are included
+    m_sources.reset(); // the target decides which files are included
 }
 
 void Project::setOptions(ProjectOptions options) {
@@ -721,7 +728,7 @@ void Project::destroySubtree(Node* node) {
     if (node == m_mainFile) {
         m_mainFile = nullptr;
     }
-    m_includeScans.erase(node->id);
+    m_scans.erase(node->id);
     m_nodes.erase(node->id);
 }
 
@@ -750,29 +757,39 @@ void Project::setMainFile(const Node* file) {
 }
 
 auto Project::usableMainFile() const -> const Node* {
-    const bool usable = m_mainFile != nullptr && isSource(*m_mainFile)
-                     && m_buildSettings.type != BuildSettings::OutputType::StaticLibrary;
-    return usable ? m_mainFile : nullptr;
+    return m_mainFile != nullptr && isSource(*m_mainFile) && usesMainFile(m_buildSettings) ? m_mainFile : nullptr;
+}
+
+auto Project::usesMainFile(const BuildSettings& settings) -> bool {
+    switch (settings.method) {
+    case BuildSettings::Method::MainFile:
+        return true;
+    case BuildSettings::Method::Makefile:
+        return false;
+    default:
+        return settings.type != BuildSettings::OutputType::StaticLibrary;
+    }
 }
 
 auto Project::getMainFile(const std::vector<const Node*>& modules) const -> const Node* {
-    if (m_buildSettings.type == BuildSettings::OutputType::StaticLibrary) {
+    if (!usesMainFile(m_buildSettings)) {
         return nullptr;
     }
     const auto* chosen = usableMainFile();
     return chosen != nullptr ? chosen : obviousMainFile(modules, m_root->path);
 }
 
-auto Project::findMainFile(const BuildSettings::OutputType type) const -> const Node* {
-    if (type == BuildSettings::OutputType::StaticLibrary) {
+auto Project::findMainFile(const BuildSettings& settings) const -> const Node* {
+    if (!usesMainFile(settings)) {
         return nullptr;
     }
     std::ignore = getModules(); // reads what changed on disk
     std::vector<const Node*> files;
     collectSources(*m_root, files);
-    const auto modules = findModules(files, nullptr);
+    const auto modules = findModules(files, findLinks(files), nullptr);
     const auto* found = obviousMainFile(modules, m_root->path);
-    return found == nullptr && type == BuildSettings::OutputType::DynamicLibrary && !modules.empty() ? modules.front() : found;
+    const bool isAnyFine = settings.type == BuildSettings::OutputType::DynamicLibrary && settings.method != BuildSettings::Method::MainFile;
+    return found == nullptr && isAnyFine && !modules.empty() ? modules.front() : found;
 }
 
 auto Project::isExcluded(const Node* node) const -> bool {
@@ -806,21 +823,85 @@ auto Project::getResources() const -> std::vector<const Node*> {
     return files;
 }
 
-auto Project::getModules() const -> std::vector<const Node*> {
+auto Project::getSourceFiles() const -> const SourceFiles& {
     std::vector<const Node*> files;
     collectSources(*m_root, files);
     for (const auto* file : files) {
-        if (updateIncludes(*file)) {
-            m_modules.reset();
+        if (updateScan(*file)) {
+            m_sources.reset();
         }
     }
-    if (!m_modules) {
-        m_modules = findModules(files, usableMainFile());
+    if (!m_sources) {
+        const auto links = findLinks(files);
+        SourceFiles found;
+        found.candidates = findModules(files, links, usableMainFile());
+        found.modules = found.candidates;
+        found.used = found.candidates;
+        if (m_buildSettings.method == BuildSettings::Method::MainFile) {
+            if (const auto* main = getMainFile(found.candidates)) {
+                const auto isAdded = [&](const Node* file) { return file == main || isAddedBySource(*file); };
+                found.modules = files;
+                std::erase_if(found.modules, [&](const Node* file) { return !isAdded(file); });
+                found.used = found.modules;
+                for (const auto* module : found.modules) {
+                    std::ranges::copy(followLinks(links.includes, module), std::back_inserter(found.used));
+                }
+            }
+        } else if (m_buildSettings.method == BuildSettings::Method::Makefile) {
+            found.used = files; // for all that FBIde knows
+        }
+        m_sources = std::move(found);
     }
-    return *m_modules;
+    return *m_sources;
 }
 
-auto Project::findModules(const std::vector<const Node*>& files, const Node* main) const -> std::vector<const Node*> {
+auto Project::getModules() const -> std::vector<const Node*> {
+    return getSourceFiles().modules;
+}
+
+auto Project::isUsed(const Node& node) const -> bool {
+    if (!canExclude(m_buildSettings)) {
+        const bool isMainFileOnly = m_buildSettings.method == BuildSettings::Method::MainFile;
+        return !isMainFileOnly || !isResource(node) || isAddedBySource(node);
+    }
+    return !(node.isFolder() || isResource(node)) || !isExcluded(&node);
+}
+
+auto Project::canExclude(const BuildSettings& settings) -> bool {
+    return settings.method == BuildSettings::Method::Steps || settings.method == BuildSettings::Method::OneCall;
+}
+
+auto Project::isAddedBySource(const Node& node) const -> bool {
+    const auto* options = getSourceOptions();
+    return options != nullptr && std::ranges::any_of(options->files, [&](const wxString& file) {
+        return samePath((m_root->path / toFsPath(file)).lexically_normal(), node.path);
+    });
+}
+
+auto Project::mentionsCmdline() const -> bool {
+    std::ignore = getSourceFiles(); // reads what changed on disk
+    return std::ranges::any_of(m_scans | std::views::values, &SourceScan::hasCmdline);
+}
+
+auto Project::getSourceOptions(const BuildSettings& settings) const -> const SourceOptions* {
+    return settings.isSingleCall() && settings.useCmdline ? &m_sourceOptions : nullptr;
+}
+
+auto Project::setSourceOptions(SourceOptions options) const -> bool {
+    if (options == m_sourceOptions) {
+        return false;
+    }
+    m_sourceOptions = std::move(options);
+    m_sources.reset();
+    return true;
+}
+
+auto Project::getOutputType() const -> BuildSettings::OutputType {
+    const auto* options = getSourceOptions();
+    return options != nullptr ? options->type.value_or(m_buildSettings.type) : m_buildSettings.type;
+}
+
+auto Project::findLinks(const std::vector<const Node*>& files) const -> Links {
     // Where fbc looks after the folder of the including file: the folder it runs
     // in, and the include folders. These depend on the target, but the tree shows
     // one answer for all: a file counts as included when it is for any of them, or
@@ -845,30 +926,33 @@ auto Project::findModules(const std::vector<const Node*>& files, const Node* mai
         addSearch(target.id);
     }
 
-    FileLinks includes;
-    FileLinks includedBy;
+    Links links;
     for (const auto* file : files) {
         for (auto& folders : searches) {
             folders.front() = file->path.parent_path();
-            for (const auto& target : m_includeScans[file->id].includes) {
+            for (const auto& target : m_scans[file->id].includes) {
                 if (const auto* included = resolveInclude(target, folders)) {
-                    includes[file].push_back(included);
-                    includedBy[included].push_back(file);
+                    links.includes[file].push_back(included);
+                    links.includedBy[included].push_back(file);
                 }
             }
         }
     }
+    return links;
+}
 
+auto Project::findModules(const std::vector<const Node*>& files, const Links& links, const Node* main) const -> std::vector<const Node*> {
     std::vector<const Node*> modules;
+    const auto isLeftOut = [&](const Node* file) { return canExclude(m_buildSettings) && isExcluded(file); };
     const auto isIncluded = [&](const Node* file) {
-        const auto above = followLinks(includedBy, file);
+        const auto above = followLinks(links.includedBy, file);
         if (above.empty()) {
             return false;
         }
-        const auto below = followLinks(includes, file);
+        const auto below = followLinks(links.includes, file);
         return std::ranges::any_of(above, [&](const Node* other) {
             // What an excluded file includes only counts when a built one uses that.
-            if (other == file || (other != main && isExcluded(other))) {
+            if (other == file || (other != main && isLeftOut(other))) {
                 return false;
             }
             // Of files that include each other, one has to be compiled.
@@ -876,15 +960,15 @@ auto Project::findModules(const std::vector<const Node*>& files, const Node* mai
         });
     };
     for (const auto* file : files) {
-        if (file == main || (isSource(*file) && !isExcluded(file) && !isIncluded(file))) {
+        if (file == main || (isSource(*file) && !isLeftOut(file) && !isIncluded(file))) {
             modules.push_back(file);
         }
     }
     return modules;
 }
 
-auto Project::updateIncludes(const Node& file) const -> bool {
-    auto& scan = m_includeScans[file.id];
+auto Project::updateScan(const Node& file) const -> bool {
+    auto& scan = m_scans[file.id];
     // An entry gets all its values at once on Windows, which is much faster.
     std::error_code ec;
     const fs::directory_entry entry(file.path, ec);
@@ -893,16 +977,17 @@ auto Project::updateIncludes(const Node& file) const -> bool {
     if (time == scan.time && size == scan.size) {
         return false;
     }
-    auto includes = size != 0 ? scanIncludes(*file.document()) : std::vector<wxString> {};
-    if (!includes) {
+    auto found = size != 0 ? scanSource(*file.document()) : Scan {};
+    if (!found) {
         return false; // in use by another program: try again the next time
     }
     scan.time = time;
     scan.size = size;
-    if (*includes == scan.includes) {
+    scan.hasCmdline = found->hasCmdline;
+    if (found->includes == scan.includes) {
         return false;
     }
-    scan.includes = std::move(*includes);
+    scan.includes = std::move(found->includes);
     return true;
 }
 
@@ -958,7 +1043,7 @@ auto Project::getTargetSettings(const FbcSystem& system, const bool isLookup) co
 void Project::loadDependencies() {
     m_dependencies = std::make_shared<const ProjectDependencies>(ProjectDependencies::load(*this, m_buildSettings.dependencies));
     m_used = m_dependencies->used;
-    m_modules.reset(); // their include folders decide which files are included
+    m_sources.reset(); // their include folders decide which files are included
 }
 
 void Project::refreshDependencies() {
@@ -970,7 +1055,7 @@ void Project::refreshDependencies() {
 void Project::addLibraries(const bool throughDynamic, std::vector<const Project*>& found) const {
     using OutputType = BuildSettings::OutputType;
     for (const auto* project : m_used | std::views::reverse) {
-        const auto type = project->m_buildSettings.type;
+        const auto type = project->getOutputType();
         if (type == OutputType::Executable || std::ranges::find(found, project) != found.end()) {
             continue;
         }
@@ -1005,20 +1090,20 @@ auto Project::getUsedIncludes(const wxString& system, const bool isLookup) const
 auto Project::getUsedLibraries(const FbcSystem& system) const -> UsedLibraries {
     using OutputType = BuildSettings::OutputType;
     UsedLibraries result;
-    if (m_buildSettings.type == OutputType::StaticLibrary) {
+    if (getOutputType() == OutputType::StaticLibrary) {
         return result;
     }
     for (const auto* library : findLibraries(false)) { // a dynamic one has the static ones that it uses
         const auto importLibrary = library->getImportLibraryPath(system);
         result.linked.push_back(importLibrary.empty() ? library->getOutputPath(system) : importLibrary);
-        if (library->m_buildSettings.type == OutputType::StaticLibrary) {
+        if (library->getOutputType() == OutputType::StaticLibrary) {
             for (const auto& folder : library->getOwnSettings(system.name).libraryPaths) {
                 result.folders.push_back((library->m_root->path / toFsPath(folder)).lexically_normal());
             }
         }
     }
     for (const auto* library : findLibraries(true)) {
-        if (library->m_buildSettings.type == OutputType::DynamicLibrary) {
+        if (library->getOutputType() == OutputType::DynamicLibrary) {
             result.dynamic.push_back(library->getOutputPath(system));
         }
     }
@@ -1026,17 +1111,25 @@ auto Project::getUsedLibraries(const FbcSystem& system) const -> UsedLibraries {
 }
 
 auto Project::getOutputPath(const FbcSystem& system) const -> fs::path {
+    if (const auto* options = getSourceOptions(); options != nullptr && !options->output.empty()) {
+        return (m_root->path / toFsPath(options->output)).lexically_normal();
+    }
     const auto settings = getOwnSettings(system.name);
-    const auto file = toFsPath(outputFileName(settings.name, m_buildSettings.type, system.family));
+    const auto file = toFsPath(outputFileName(settings.name, getOutputType(), system.family));
     return (m_root->path / toFsPath(settings.output) / file).lexically_normal();
 }
 
 auto Project::getImportLibraryPath(const FbcSystem& system) const -> fs::path {
-    if (m_buildSettings.type != BuildSettings::OutputType::DynamicLibrary || system.family != FbcSystem::Family::Windows) {
+    if (getOutputType() != BuildSettings::OutputType::DynamicLibrary || system.family != FbcSystem::Family::Windows) {
         return {};
     }
     const auto library = getOutputPath(system);
     return library.parent_path() / toFsPath("lib" + toWxString(library.stem()) + ".dll.a");
+}
+
+auto Project::hasRunRule() const -> bool {
+    const auto* target = getTarget();
+    return !(target != nullptr && !target->settings.makeRun.empty() ? target->settings : m_buildSettings.defaults).makeRun.empty();
 }
 
 auto Project::getBuildFolder() const -> fs::path {
@@ -1046,6 +1139,9 @@ auto Project::getBuildFolder() const -> fs::path {
 
 auto Project::getRunDirectory(const FbcSystem& system) const -> fs::path {
     const auto settings = getOwnSettings(system.name);
+    if (const auto* options = getSourceOptions(); options != nullptr && !options->output.empty() && settings.runDir.empty()) {
+        return getOutputPath(system).parent_path();
+    }
     return (m_root->path / toFsPath(settings.runDir.empty() ? settings.output : settings.runDir)).lexically_normal();
 }
 
@@ -1088,10 +1184,10 @@ auto Project::supports(const Node* node, const Action action) const -> bool {
     case Action::Remove:
         return node != m_root;
     case Action::SetMainFile:
-        return isSource(*node) && m_buildSettings.type != BuildSettings::OutputType::StaticLibrary;
+        return isSource(*node) && usesMainFile(m_buildSettings);
     case Action::ExcludeFromBuild:
         // The main file is always compiled.
-        return node != m_root && (node->isFolder() || isSource(*node) || isResource(*node)) && node != usableMainFile();
+        return canExclude(m_buildSettings) && node != m_root && (node->isFolder() || isSource(*node) || isResource(*node)) && node != usableMainFile();
     case Action::Settings:
         return node == m_root;
     }
@@ -1144,11 +1240,15 @@ void Project::setParameters(wxString parameters) {
 }
 
 auto Project::getCapabilities() const -> std::uint8_t {
-    constexpr std::uint8_t always = +Capability::Compile | +Capability::Rebuild | +Capability::CompileFile;
-    if (m_buildSettings.type != BuildSettings::OutputType::Executable) {
-        return always;
+    const bool isMake = m_buildSettings.method == BuildSettings::Method::Makefile;
+    std::uint8_t capabilities = +Capability::Compile | +Capability::Rebuild;
+    if (!isMake) {
+        capabilities |= +Capability::CompileFile; // else only the makefile knows how
     }
-    return always | +Capability::CompileAndRun | +Capability::Run;
+    if (getOutputType() == BuildSettings::OutputType::Executable || (isMake && hasRunRule())) {
+        capabilities |= +Capability::CompileAndRun | +Capability::Run;
+    }
+    return capabilities;
 }
 
 // --- Persistence -----------------------------------------------------------
@@ -1226,7 +1326,7 @@ auto Project::save(const SaveMode mode) -> std::expected<void, Error> {
 
 void Project::changed() {
     m_unsaved = true;
-    m_modules.reset();
+    m_sources.reset();
     std::ignore = save(); // the listener has it saved again, and reports a failure
     if (m_listener) {
         m_listener();

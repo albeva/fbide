@@ -44,7 +44,17 @@ void ProjectSettingsDialog::create() {
 
     m_notebook->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [this](wxBookCtrlEvent& event) {
         event.Skip();
-        m_buildPage->updateVisibility(); // the output type may have changed
+        if (event.GetEventObject() == m_notebook) { // and not the one in it
+            m_buildPage->updateVisibility();        // the output type or the method may have changed
+        }
+    });
+
+    // The answer comes a moment later, and maybe after the dialog.
+    m_ctx.getCompilerManager().refreshSourceOptions(m_project, [dialog = wxWeakRef<ProjectSettingsDialog>(this)] {
+        if (dialog) {
+            dialog->m_generalPage->updateMethod();
+            dialog->m_buildPage->updateVisibility();
+        }
     });
 
     const auto mainSizer = make_unowned<wxBoxSizer>(wxVERTICAL);

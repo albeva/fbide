@@ -54,6 +54,7 @@ add_executable(tests
     unit/ResourceScriptTests.cpp
     unit/SettingsTextTests.cpp
     unit/SourceGraphTests.cpp
+    unit/SourceOptionsTests.cpp
     unit/SymbolTableTests.cpp
     unit/TextEncodingTests.cpp
     unit/ThemeTests.cpp

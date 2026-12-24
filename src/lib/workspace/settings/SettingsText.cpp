@@ -5,7 +5,9 @@
 // https://github.com/albeva/fbide
 //
 #include "SettingsText.hpp"
+#include "app/Context.hpp"
 #include "utils/PathConversions.hpp"
+#include "workspace/Project.hpp"
 using namespace fbide;
 
 auto fbide::joinLines(const std::vector<wxString>& items) -> wxString {
@@ -59,4 +61,13 @@ auto fbide::isValidOutputName(wxString name) -> bool {
         name.Replace(tag, "x");
     }
     return name.empty() || isValidFileName(name);
+}
+
+auto fbide::describeSourceOptions(const Context& ctx, const Project& project) -> wxString {
+    const auto& text = project.getKnownSourceOptions().text;
+    const auto* main = text.empty() ? nullptr : project.getChosenMainFile();
+    if (main == nullptr && !text.empty()) {
+        main = project.getMainFile(project.getMainFileChoices());
+    }
+    return main != nullptr ? wxString::Format(ctx.tr("project.settings.cmdlineFound"), toWxString(main->path.filename()), text) : wxString {};
 }

@@ -39,8 +39,9 @@ public:
     BuildReport(Context& ctx, const ProjectBase& project, const Document* source);
 
     /// Empty the output list and the log, and write to that what is built, or only `file` of it. Does nothing
-    /// when the build has started already, which is so after a command before it.
-    void start(const wxString& file = {});
+    /// when the build has started already, which is so after a command before it. `title` is the key of the text
+    /// that says what is done.
+    void start(const wxString& file = {}, const char* title = "commands.compile.name");
 
     /// What comes now builds `project`, the one at `index` of `count`. For when a build has more than one.
     void setProject(const Project& project, std::size_t index, std::size_t count);

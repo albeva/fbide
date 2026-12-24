@@ -92,9 +92,11 @@ auto makeJob(const long pid) -> std::shared_ptr<void> {
 #endif
 } // namespace
 
-auto AsyncProcess::exec(const wxString& command, const wxString& workingDir, const bool redirect, Callback&& callback) -> AsyncProcess* {
+auto AsyncProcess::exec(
+    const wxString& command, const wxString& workingDir, const bool redirect, Callback&& callback, wxEnvVariableHashMap variables
+) -> AsyncProcess* {
     auto* self = new AsyncProcess(std::move(callback));
-    if (!self->exec(command, wxExecuteEnv { .cwd = workingDir, .env = {} }, redirect)) {
+    if (!self->exec(command, wxExecuteEnv { .cwd = workingDir, .env = std::move(variables) }, redirect)) {
         // Launch failed: `self` already invoked the callback and deleted
         // itself. Hand back nullptr so the caller's pointer stays honest.
         return nullptr;

@@ -56,6 +56,15 @@ TEST(FbcDefinesTests, System) {
     EXPECT_EQ(parseFbcVersion(lines), "");
 }
 
+TEST(FbcDefinesTests, KnowsCmdline) {
+    EXPECT_TRUE(knowsCmdline("FreeBASIC Compiler - Version 1.10.1 (2023-12-24), built for win64 (64bit)"));
+    EXPECT_TRUE(knowsCmdline("FreeBASIC Compiler - Version 1.09.0 (2021-12-31), built for win32 (32bit)"));
+    EXPECT_TRUE(knowsCmdline("FreeBASIC Compiler - Version 2.0"));
+    EXPECT_FALSE(knowsCmdline("FreeBASIC Compiler - Version 1.08.1 (2021-07-04), built for win32 (32bit)"));
+    EXPECT_FALSE(knowsCmdline("FreeBASIC Compiler - Version 0.24.0 (2012-08-19)"));
+    EXPECT_TRUE(knowsCmdline("")); // not known
+}
+
 TEST(FbcDefinesTests, FamilyOfTheSystem) {
     const auto family = [](const wxString& name) {
         wxArrayString lines;

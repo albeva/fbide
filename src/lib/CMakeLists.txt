@@ -32,6 +32,8 @@ target_sources(fbide_lib
     compiler/CommandRunner.cpp
     compiler/CompileCommand.cpp
     compiler/FbcDefines.cpp
+    compiler/MakeCommand.cpp
+    compiler/SourceQuery.cpp
     compiler/FbcOutput.cpp
     compiler/CompilerConfigCatalog.cpp
     compiler/CompilerManager.cpp
@@ -125,6 +127,7 @@ target_sources(fbide_lib
     workspace/BuildFlags.cpp
     workspace/BuildSettings.cpp
     workspace/ProjectSession.cpp
+    workspace/SourceOptions.cpp
     workspace/WorkspaceManager.cpp
     workspace/settings/ProjectBuildPage.cpp
     workspace/settings/ProjectDependenciesPage.cpp
@@ -162,6 +165,8 @@ target_sources(fbide_lib
     compiler/CommandRunner.hpp
     compiler/CompileCommand.hpp
     compiler/FbcDefines.hpp
+    compiler/MakeCommand.hpp
+    compiler/SourceQuery.hpp
     compiler/FbcOutput.hpp
     compiler/CompilerConfigCatalog.hpp
     compiler/CompilerManager.hpp
@@ -261,6 +266,7 @@ target_sources(fbide_lib
     workspace/ProjectFile.hpp
     workspace/ProjectOptions.hpp
     workspace/ProjectSession.hpp
+    workspace/SourceOptions.hpp
     workspace/WorkspaceManager.hpp
     workspace/settings/ProjectBuildPage.hpp
     workspace/settings/ProjectDependenciesPage.hpp

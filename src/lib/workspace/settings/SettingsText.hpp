@@ -9,6 +9,8 @@
 
 /// How the Project Settings dialog shows build settings and reads them back.
 namespace fbide {
+class Context;
+class Project;
 
 /// A list as text with one item per line, and back. Empty lines and spaces around
 /// an item don't count.
@@ -31,5 +33,8 @@ namespace fbide {
 
 /// Whether it is empty or a valid file name when the tags in it are replaced.
 [[nodiscard]] auto isValidOutputName(wxString name) -> bool;
+
+/// The `#cmdline` options in the main file of `project`, with the name of the file. Empty when there are none.
+[[nodiscard]] auto describeSourceOptions(const Context& ctx, const Project& project) -> wxString;
 
 } // namespace fbide

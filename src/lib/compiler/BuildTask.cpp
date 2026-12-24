@@ -42,7 +42,7 @@ auto CompileJob::forFile(const wxString& source) -> CompileJob {
 
 auto fbide::makeOutputArguments(const Project& project, const FbcSystem& system) -> std::vector<wxString> {
     std::vector<wxString> arguments;
-    switch (project.getBuildSettings().type) {
+    switch (project.getOutputType()) {
     case BuildSettings::OutputType::Executable:
         break;
     case BuildSettings::OutputType::StaticLibrary:
@@ -134,7 +134,8 @@ auto fbide::findClash(const std::vector<WrittenFile>& files) -> std::optional<st
 }
 
 auto CompileJob::forProject(
-    const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main, const FbcSystem& system
+    const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main, const FbcSystem& system,
+    const std::vector<wxString>& options
 ) -> CompileJob {
     if (const auto it = std::ranges::find(modules, main); it != modules.end()) {
         std::rotate(modules.begin(), it, std::next(it));
@@ -142,7 +143,16 @@ auto CompileJob::forProject(
 
     const auto& root = project.getRoot()->path;
     auto arguments = makeOutputArguments(project, system);
-    std::ranges::copy(findResources(project, system), std::back_inserter(modules));
+    std::ranges::copy(options, std::back_inserter(arguments));
+    if (project.getBuildSettings().method == BuildSettings::Method::MainFile) {
+        modules = { main };
+    } else {
+        // fbc would take one that the source adds twice.
+        std::erase_if(modules, [&](const Project::Node* module) { return module != main && project.isAddedBySource(*module); });
+        auto resources = findResources(project, system);
+        std::erase_if(resources, [&](const Project::Node* resource) { return project.isAddedBySource(*resource); });
+        std::ranges::copy(resources, std::back_inserter(modules));
+    }
     for (const auto* module : modules) {
         arguments.push_back(makePathArgument(module->path, root));
     }
@@ -246,6 +256,11 @@ void BuildTask::finishBuild() {
     run(m_compiledFile, m_runDirectory, m_isQuickRun);
 }
 
+void BuildTask::setRunArguments(wxString arguments, const std::vector<BuildCommands::Variable>& variables) {
+    m_runArguments = std::move(arguments);
+    m_runEnvironment = makeEnvironment(variables);
+}
+
 void BuildTask::run(const wxString& executablePath, const wxString& directory, const bool quickRun) {
     if (getProject() == nullptr) {
         // ProjectBase torn down between compile and run — bail without
@@ -273,12 +288,13 @@ void BuildTask::run(const wxString& executablePath, const wxString& directory, c
     auto runningStatus = m_ctx.tr("status.running");
     runningStatus.Replace("{file}", wxFileName(executablePath).GetFullName());
     m_ctx.getUIManager().getMainFrame()->SetStatusText(runningStatus);
-    m_process = AsyncProcess::exec(cmdStr, directory, false, [&](const ProcessResult& result) {
+    const auto onEnd = [this](const ProcessResult& result) {
         m_process = nullptr;
         m_ctx.getUIManager().setCompilerState(UIState::None);
         m_running = false;
         onRunFinished(result);
-    });
+    };
+    m_process = AsyncProcess::exec(cmdStr, directory, false, onEnd, m_runEnvironment);
 }
 
 // ---------------------------------------------------------------------------
@@ -435,7 +451,8 @@ auto BuildTask::buildRunCommand(const wxString& executablePath) const -> wxStrin
     // The resolved config (captured at construction) carries the run
     // template + terminal; the parameters are what the user wants now.
     const auto* project = getProject();
-    return RunCommand::makeDefault(executablePath).build(m_config, project != nullptr ? project->getParameters() : wxString {});
+    const auto parameters = project != nullptr ? project->getParameters() : wxString {};
+    return RunCommand::makeDefault(executablePath).build(m_config, m_runArguments.value_or(parameters));
 }
 
 void BuildTask::cleanupTempFiles() {

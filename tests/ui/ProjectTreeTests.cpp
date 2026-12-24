@@ -25,6 +25,7 @@
 #include "compiler/CompilerConfigCatalog.hpp"
 #include "compiler/CompilerManager.hpp"
 #include "compiler/FbcDefines.hpp"
+#include "compiler/MakeCommand.hpp"
 #include "document/Document.hpp"
 #include "document/DocumentManager.hpp"
 #include "document/DocumentPath.hpp"
@@ -1826,7 +1827,7 @@ TEST_F(ProjectBuildTests, MainFileIsAskedForOnce) {
 TEST_F(ProjectBuildTests, SaysWhyItCannotBeBuilt) {
     useFakeCompiler();
     auto oneCall = m_project->getBuildSettings();
-    oneCall.oneCall = true; // else the names don't matter
+    oneCall.method = BuildSettings::Method::OneCall; // else the names don't matter
     m_project->setBuildSettings(oneCall);
     const auto first = [](const wxString& log) { return log.BeforeFirst('\n'); };
     write("src/net/main.BAS", "print 1\n");
@@ -2128,7 +2129,7 @@ TEST_F(ProjectBuildTests, CleanDeletesOnlyWhatABuildHasMade) {
     useFakeCompiler();
     for (const bool oneCall : { false, true }) {
         auto settings = m_project->getBuildSettings();
-        settings.oneCall = oneCall;
+        settings.method = oneCall ? BuildSettings::Method::OneCall : BuildSettings::Method::Steps;
         m_project->setBuildSettings(settings);
         EXPECT_EQ(build(), oneCall ? "Build done" : "Build done: 3 files compiled");
         const auto folder = m_project->getBuildFolder();
@@ -2152,7 +2153,7 @@ TEST_F(ProjectBuildTests, OutputWasNotMade) {
     useFakeCompiler("-x other.exe"); // like a #cmdline in a source
     for (const bool oneCall : { false, true }) {
         auto settings = m_project->getBuildSettings();
-        settings.oneCall = oneCall;
+        settings.method = oneCall ? BuildSettings::Method::OneCall : BuildSettings::Method::Steps;
         m_project->setBuildSettings(settings);
         fs::create_directories(program().parent_path());
         std::ofstream(program()) << "mine";
@@ -2188,7 +2189,7 @@ TEST_F(ProjectBuildTests, NamesInTheCodePageOfTheSystem) {
 TEST_F(ProjectBuildTests, OneCallKeepsTheLock) {
     useFakeCompiler();
     auto settings = m_project->getBuildSettings();
-    settings.oneCall = true;
+    settings.method = BuildSettings::Method::OneCall;
     m_project->setBuildSettings(settings);
     build(); // knows the target now
     compiler().compile();
@@ -2262,7 +2263,7 @@ TEST_F(ProjectBuildTests, CompileFileLooksForErrors) {
 #ifdef __WXMSW__
 TEST_F(ProjectBuildTests, ProjectIsReplacedWhileItIsCompiled) {
     auto settings = m_project->getBuildSettings();
-    settings.oneCall = true;
+    settings.method = BuildSettings::Method::OneCall;
     m_project->setBuildSettings(settings);
     // Takes the place of fbc: a program that ends at once when asked for a version,
     // and a command that takes a second and writes a message.
@@ -2291,6 +2292,236 @@ TEST_F(ProjectBuildTests, ProjectIsReplacedWhileItIsCompiled) {
 }
 #endif
 
+/// Builds that FBIde doesn't do in steps. The file order.txt has what ran.
+class ProjectMethodTests : public ProjectBuildTests {
+protected:
+    using Method = BuildSettings::Method;
+
+    void SetUp() override {
+        ProjectBuildTests::SetUp();
+        useFakeCompiler();
+        write("order.txt", "");
+    }
+    void change(const std::function<void(BuildSettings&)>& edit) const {
+        auto settings = m_project->getBuildSettings();
+        edit(settings);
+        m_project->setBuildSettings(settings);
+    }
+    void setMethod(const Method method) const {
+        change([method](BuildSettings& settings) { settings.method = method; });
+    }
+    /// Have this program play make, see `make` in uimain.cpp.
+    void useFakeMake(const wxString& rule = {}) const {
+        m_ctx->getConfigManager().config()["build"]["make"] = wxStandardPaths::Get().GetExecutablePath();
+        change([&](BuildSettings& settings) {
+            settings.method = Method::Makefile;
+            settings.defaults.makeArguments = { "--fake-make" };
+            settings.defaults.makeBuild = rule;
+        });
+    }
+    /// What ran since the last call, separated by commas.
+    auto order() const -> std::string {
+        auto text = read("order.txt");
+        write("order.txt", "");
+        std::erase(text, '\r');
+        std::ranges::replace(text, '\n', ',');
+        return text;
+    }
+    /// What the program has recorded when it ran in `folder`.
+    [[nodiscard]] static auto ran(const fs::path& folder, const std::string& arguments = {}) -> std::string {
+        return toUtf8(folder) + "\n" + arguments;
+    }
+    /// The arguments that fbc got for the output at `path`, separated by spaces.
+    [[nodiscard]] auto made(const fs::path& path) const -> std::string {
+        std::ifstream in(path, std::ios::binary);
+        std::string text(std::istreambuf_iterator(in), {});
+        std::ranges::replace(text, '\n', ' ');
+        std::ranges::replace(text, '\\', '/');
+        return text;
+    }
+};
+
+TEST_F(ProjectMethodTests, OnlyTheMainFile) {
+    setMethod(Method::MainFile);
+    EXPECT_EQ(look("main.bas"), "b");
+    EXPECT_EQ(look("src/util.bas"), "g");
+    EXPECT_EQ(build(), "Build done");
+    EXPECT_TRUE(made(program()).ends_with(" main.bas ")) << made(program());
+    EXPECT_FALSE(made(program()).contains("util.bas"));
+    EXPECT_EQ(order(), "link,"); // fbc isn't asked without a #cmdline
+    build(&CompilerManager::compileAndRun);
+    EXPECT_NE(lastRun(), "");
+    build(&CompilerManager::clean);
+    EXPECT_EQ(status(), "Cleaned");
+    EXPECT_FALSE(fs::exists(program()));
+}
+
+// FBIde may hear that fbc has ended while it starts a build. What it does later about an older question must
+// not end that of the build.
+TEST_F(ProjectMethodTests, BuildStartsJustAfterAnAnswer) {
+    setMethod(Method::MainFile);
+    for (int round = 0; round < 20; round++) {
+        const auto name = "own/game" + std::to_string(round) + ".exe";
+        write("main.bas", ("#cmdline \"-x " + name + "\"\n").c_str());
+        compiler().refreshSourceOptions(*m_project, [] {});
+        for (int wait = 0; wait < 500 && !m_project->getKnownSourceOptions().text.Contains(name); wait++) {
+            std::ignore = m_loop.Pending(); // on Windows this hands over the end of the process, but no event
+            wxMilliSleep(2);
+        }
+        ASSERT_EQ(build(), "Build done") << round;
+        EXPECT_TRUE(fs::exists(m_root / name));
+    }
+}
+
+TEST_F(ProjectMethodTests, SourceDecidesTheOutput) {
+    write("main.bas", "#cmdline \"-x own/game.exe -s gui\"\nprint 1\n");
+    const auto own = m_root / "own" / "game.exe";
+    for (const auto method : { Method::OneCall, Method::MainFile }) {
+        setMethod(method);
+        EXPECT_EQ(build(&CompilerManager::rebuild), "Build done");
+        EXPECT_EQ(program(), own);
+        ASSERT_TRUE(fs::exists(own));
+        EXPECT_EQ(m_project->getArtefact(nullptr), own);
+        compiler().run();
+        ASSERT_TRUE(finish());
+        EXPECT_NE(lastRun(), "");
+        fs::remove(m_dir / "run.txt");
+        build(&CompilerManager::clean);
+        EXPECT_EQ(status(), "Cleaned");
+        EXPECT_FALSE(fs::exists(own));
+
+        // The file has changed before the build.
+        write("main.bas", "#cmdline \"-x own/other.exe\"\nprint 22\n");
+        EXPECT_EQ(build(), "Build done");
+        EXPECT_TRUE(fs::exists(m_root / "own" / "other.exe"));
+        build(&CompilerManager::clean);
+        EXPECT_FALSE(fs::exists(m_root / "own" / "other.exe"));
+        write("main.bas", "#cmdline \"-x own/game.exe -s gui\"\nprint 1\n");
+    }
+
+    // Turned off: neither FBIde nor fbc looks at them.
+    change([](BuildSettings& settings) { settings.useCmdline = false; });
+    order();
+    EXPECT_EQ(build(), "Build done");
+    EXPECT_EQ(order(), "link,");
+    EXPECT_NE(program(), own);
+    EXPECT_TRUE(made(program()).contains("-z nocmdline")) << made(program());
+    EXPECT_FALSE(fs::exists(own));
+}
+
+TEST_F(ProjectMethodTests, SourceMakesALibrary) {
+    write("main.bas", "#cmdline \"-lib -x libgame.a\"\n");
+    EXPECT_EQ(commands(), "cbr");
+    setMethod(Method::MainFile);
+    EXPECT_TRUE(pumpUntil([&] { return commands() == "c"; })); // found out in the background
+    EXPECT_EQ(build(), "Build done");
+    EXPECT_TRUE(fs::exists(m_root / "libgame.a"));
+
+    // And the tree follows when the file is saved.
+    auto* main = m_ctx->getWorkspaceManager().openFile(m_root / "main.bas");
+    main->getEditor()->SetText("#cmdline \"src/util.bas\"\n");
+    ASSERT_TRUE(documents().saveFile(*main));
+    EXPECT_TRUE(pumpUntil([&] { return look("src/util.bas").empty(); }));
+    EXPECT_EQ(look("src/net/socket.bas"), "g");
+    EXPECT_EQ(commands(), "cbr");
+}
+
+TEST_F(ProjectMethodTests, StoppedWhileFbcIsAsked) {
+    write("main.bas", "#cmdline \"-x own.exe\"\n");
+    setMethod(Method::MainFile);
+    build();
+    fs::remove(m_root / "own.exe");
+    order();
+    compiler().compile();
+    EXPECT_TRUE(commands().empty());
+    compiler().killProcess();
+    EXPECT_FALSE(commands().empty());
+    pump(300);
+    EXPECT_FALSE(fs::exists(m_root / "own.exe"));
+
+    // The project may be gone, too.
+    compiler().compile();
+    ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
+    pump(300);
+    EXPECT_FALSE(fs::exists(m_root / "own.exe"));
+}
+
+TEST_F(ProjectMethodTests, Makefile) {
+    useFakeMake();
+    EXPECT_EQ(look("src/util.bas") + look("main.bas"), "");
+    EXPECT_EQ(build(), "Build done: 1 warning");
+    EXPECT_EQ(messages(), "1|util.bas|doubtful\n");
+    EXPECT_EQ(order(), "make,");
+    ASSERT_TRUE(fs::exists(program()));
+    compiler().run();
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(lastRun(), ran(m_root));
+    build(&CompilerManager::clean);
+    EXPECT_EQ(status(), "Cleaned");
+    EXPECT_FALSE(fs::exists(program()));
+    EXPECT_EQ(order(), "make clean,");
+    EXPECT_EQ(build(&CompilerManager::rebuild), "Build done: 1 warning");
+    EXPECT_EQ(order(), "make clean,make,");
+
+    fs::remove(m_dir / "run.txt");
+    build(&CompilerManager::compileAndRun);
+    EXPECT_NE(lastRun(), "");
+}
+
+TEST_F(ProjectMethodTests, MakefileWithARunRule) {
+    useFakeMake("all");
+    change([](BuildSettings& settings) { settings.defaults.makeRun = "play"; });
+    m_project->setParameters("-level 2");
+    const auto expected = ran(m_root, "--fake-make\nARGS=-level 2\nplay\n");
+    compiler().run(); // no question, as make builds what it needs
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(lastRun(), expected);
+    EXPECT_EQ(order(), "");
+    fs::remove(m_dir / "run.txt");
+    build(&CompilerManager::compileAndRun);
+    EXPECT_EQ(order(), "make all,");
+    EXPECT_EQ(lastRun(), expected);
+}
+
+TEST_F(ProjectMethodTests, MakeFails) {
+    useFakeMake("fails");
+    EXPECT_EQ(build(&CompilerManager::compileAndRun), "Make failed with exit code 2");
+    EXPECT_TRUE(messages().Contains("1|main.bas|broken\n")) << messages();
+    EXPECT_EQ(lastRun(), "");
+
+    // It works, but FBIde doesn't find a program.
+    useFakeMake("nothing");
+    const BuildAnswers answers;
+    EXPECT_EQ(build(), "Build done");
+    EXPECT_EQ(answers.log(), "");
+    EXPECT_EQ(build(&CompilerManager::compileAndRun), "Build done");
+    EXPECT_TRUE(answers.log().Contains("The build is done, but there is no ")) << answers.log();
+    EXPECT_EQ(lastRun(), "");
+}
+
+TEST_F(ProjectMethodTests, MakeIsMissing) {
+    useFakeMake();
+    m_ctx->getConfigManager().config()["build"]["make"] = "./no-such-make";
+    const DialogAnswer no(wxID_NO);
+    build();
+    build(&CompilerManager::clean);
+    build(&CompilerManager::rebuild);
+    EXPECT_EQ(no.count(), 3);
+    EXPECT_TRUE(no.text().Contains("GNU make")) << no.text();
+    EXPECT_FALSE(commands().empty());
+}
+
+TEST_F(ProjectMethodTests, MakeWithCommands) {
+    useFakeMake();
+    const auto self = wxStandardPaths::Get().GetExecutablePath();
+    change([&](BuildSettings& settings) {
+        settings.defaults.before = "\"" + self + "\" --fake-make nothing";
+        settings.defaults.after = "\"" + self + "\" --fake-make fails";
+    });
+    EXPECT_TRUE(build().StartsWith("The command after the build failed with exit code 2")) << status();
+    EXPECT_EQ(order(), "make nothing,make,make fails,");
+}
+
 /// Builds with commands before and after. The file order.txt has what ran, see `noteCall` in uimain.cpp.
 class ProjectCommandTests : public ProjectBuildTests {
 protected:
@@ -2309,7 +2540,7 @@ protected:
     }
     void setOneCall() const {
         auto settings = m_project->getBuildSettings();
-        settings.oneCall = true;
+        settings.method = BuildSettings::Method::OneCall;
         m_project->setBuildSettings(settings);
     }
 
@@ -2868,6 +3099,47 @@ TEST_F(ProjectDependencyTests, HandsOnWhatIsPublic) {
     fs::create_directories(m_dir / "engine" / "inc");
     write("../engine/inc/api.bi", "");
     EXPECT_NE(documents().openInclude(*doc, "api.bi"), nullptr);
+}
+
+TEST_F(ProjectDependencyTests, OtherMethods) {
+    m_ctx->getConfigManager().config()["build"]["make"] = wxStandardPaths::Get().GetExecutablePath();
+    make("base", "type=staticLibrary\nmethod=makefile\nmakeArguments=--fake-make\n");
+    make("engine", "method=mainFile\n", "base");
+    write("../engine/engine.bas", "#cmdline \"-lib -x own/libspecial.a\"\n");
+    fs::create_directories(m_dir / "base" / "src");
+    use({ "engine" });
+    const auto expected = [&](const std::string& program) {
+        // The open project links what the source of the other one says.
+        EXPECT_NE(program.find("\n../engine/own/libspecial.a\n../base/libbase.a\n"), std::string::npos) << program;
+    };
+    EXPECT_EQ(build(), "Build done: 3 files compiled, 1 warning");
+    const auto done = steps();
+    EXPECT_TRUE(done.starts_with("ask,make,link,compile ")) << done;
+    expected(portable(read("demo.exe")));
+    EXPECT_EQ(build(), "Build done: 1 warning"); // these always build
+    EXPECT_EQ(steps(), "ask,make,link,link,");
+
+    // It has to be where the settings say.
+    make("base", "type=staticLibrary\nmethod=makefile\nmakeArguments=--fake-make\nmakeBuild=nothing\n");
+    fs::remove(m_dir / "base" / "libbase.a");
+    use({ "engine" });
+    EXPECT_TRUE(build().StartsWith("Build failed: 1 error")) << status();
+    EXPECT_TRUE(messages().Contains("libbase.a")) << messages();
+    EXPECT_EQ(steps(), "ask,make nothing,");
+}
+
+TEST_F(ProjectDependencyTests, DependencyIsRemovedWhileFbcIsAsked) {
+    auto settings = m_project->getBuildSettings();
+    settings.method = BuildSettings::Method::MainFile;
+    m_project->setBuildSettings(settings);
+    write("main.bas", "#cmdline \"-x own/game.exe\"\n");
+    ASSERT_NE(build(), ""); // from now on it knows the compiler, and only asks about the source
+    std::ignore = steps();
+    compiler().compile();
+    use({});
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(outcome(), "Build done");
+    EXPECT_EQ(steps(), "ask,link,");
 }
 
 TEST_F(ProjectDependencyTests, DependencyFails) {
@@ -4273,12 +4545,118 @@ TEST_F(ProjectDependencyFbcTests, LibrariesThatALibraryNeeds) {
         for (const bool oneCall : { false, true }) {
             make("libs/base \u00FC", "base", std::string("type=staticLibrary\nlibraries=one\nlibraryPaths=. \"third party\"\nincludes=inc\npublicIncludes=inc\npublicDefines=BASE_API\n") + (oneCall ? "oneCall=yes\n" : ""), "");
             auto settings = m_project->getBuildSettings();
-            settings.oneCall = oneCall;
+            settings.method = oneCall ? BuildSettings::Method::OneCall : BuildSettings::Method::Steps;
             m_project->setBuildSettings(settings);
             EXPECT_TRUE(build(&CompilerManager::rebuild).StartsWith("Build done")) << path << oneCall << messages();
             EXPECT_EQ(run(), "debug 1400 14") << path << oneCall;
         }
     }
+}
+
+/// The methods other than in steps, with the compiler in FBIDE_TEST_FBC and make from PATH.
+class ProjectMethodFbcTests : public ProjectDependencyFbcTests {
+protected:
+    using Method = BuildSettings::Method;
+
+    void SetUp() override {
+        ProjectDependencyFbcTests::SetUp();
+        if (m_ctx != nullptr) {
+            put("demo/main.bas", "#ifdef FAST\n#cmdline \"-x own/fast.exe\"\n#else\n#cmdline \"-x \"\"own/my game.exe\"\" -d LEVEL=3\"\n#endif\n#include \"src/util.bas\"\nprint util(); LEVEL\n");
+            put("demo/src/util.bas", "function util() as string\nreturn \"util\"\nend function\n");
+            fs::create_directories(m_root / "own");
+        }
+    }
+    void use(const Method method, const std::function<void(BuildSettings&)>& edit = {}) const {
+        BuildSettings settings;
+        settings.method = method;
+        settings.defaults.name = "game";
+        if (edit) {
+            edit(settings);
+        }
+        m_project->setBuildSettings(settings);
+    }
+};
+
+TEST_F(ProjectMethodFbcTests, SourceDecides) {
+    for (const auto method : { Method::MainFile, Method::OneCall }) {
+        use(method);
+        EXPECT_EQ(build(), "Build done") << messages();
+        EXPECT_EQ(program().filename(), "my game.exe");
+        EXPECT_EQ(run(), "util 3");
+        build(&CompilerManager::clean);
+        EXPECT_EQ(status(), "Cleaned");
+        EXPECT_FALSE(fs::exists(program()));
+
+        // The settings decide which of its lines count.
+        use(method, [](BuildSettings& settings) { settings.defaults.defines = { "FAST", "LEVEL=4" }; });
+        EXPECT_EQ(build(), "Build done") << messages();
+        EXPECT_EQ(program().filename(), "fast.exe");
+        EXPECT_EQ(run(), "util 4");
+        build(&CompilerManager::clean);
+
+        use(method, [](BuildSettings& settings) { settings.useCmdline = false; settings.defaults.defines = { "LEVEL=5" }; });
+        EXPECT_EQ(build(), "Build done: 1 warning") << messages(); // says that it ignores the line
+        EXPECT_EQ(program().stem(), "game");
+        EXPECT_EQ(run(), "util 5");
+        build(&CompilerManager::clean);
+        EXPECT_TRUE(fs::is_empty(m_root / "own"));
+    }
+}
+
+TEST_F(ProjectMethodFbcTests, ErrorInTheMainFile) {
+    use(Method::MainFile);
+    put("demo/main.bas", "#cmdline \"-x own/a.exe\"\nprint oops(\n");
+    EXPECT_TRUE(build().StartsWith("Build failed: ")) << status();
+    EXPECT_TRUE(messages().StartsWith("2|main.bas|")) << messages();
+}
+
+TEST_F(ProjectMethodFbcTests, Makefile) {
+    if (findMake(m_ctx->getConfigManager()).empty()) {
+        GTEST_SKIP() << "There is no make";
+    }
+    put("demo/build/app.mk", "FBC = no-such-compiler\nPROGRAM = bin/game.exe\n"
+                             "all: $(PROGRAM)\n"
+                             "$(PROGRAM): main.bas src/util.bas\n\t$(FBC) -z nocmdline -w all $(FLAGS) main.bas -x $@\n"
+                             "run: all\n\t\"$(PROGRAM)\" $(ARGS) > ran.txt\n"
+                             "ifeq ($(OS),Windows_NT)\nclean:\n\tdel /q $(subst /,\\,$(PROGRAM))\nelse\nclean:\n\trm -f $(PROGRAM)\nendif\n"
+                             ".PHONY: all run clean\n");
+    fs::create_directories(m_root / "bin");
+    use(Method::Makefile, [](BuildSettings& settings) {
+        settings.defaults.output = "bin";
+        settings.defaults.makefile = "build/app.mk";
+        settings.defaults.makeArguments = { kCompilerForMake, "FLAGS=-d LEVEL=7 -d 'TITLE=\"a b\"'" };
+    });
+    // For some versions of make a file is only newer when it is so by a second.
+    auto putNewer = [&, age = 0](const std::string& text) mutable {
+        put("demo/src/util.bas", text);
+        fs::last_write_time(m_root / "src/util.bas", fs::file_time_type::clock::now() + std::chrono::seconds(age += 2));
+    };
+    EXPECT_EQ(build(), "Build done: 1 warning") << messages() << log(); // from the #cmdline that is ignored
+    EXPECT_EQ(run(), "util 7");
+    EXPECT_EQ(m_project->getArtefact(nullptr), program());
+
+    putNewer("function util() as string\nreturn oops +\nend function\n");
+    EXPECT_EQ(build(), "Make failed with exit code 2") << status();
+    EXPECT_TRUE(messages().Contains("2|util.bas|")) << messages();
+    putNewer("function util() as string\nreturn \"again \" & command()\nend function\n");
+
+    use(Method::Makefile, [](BuildSettings& settings) {
+        settings.defaults.output = "bin";
+        settings.defaults.makefile = "build/app.mk";
+        settings.defaults.makeArguments = { kCompilerForMake, "FLAGS=-d LEVEL=8" };
+        settings.defaults.makeRun = "run";
+    });
+    m_project->setParameters("-a b");
+    auto& config = m_ctx->getConfigManager().config();
+    config["compiler"]["runCommand"] = R"("<$file>" <$param>)";
+    compiler().catalog().reload();
+    compiler().run(); // builds what has changed
+    ASSERT_TRUE(finish());
+    EXPECT_TRUE(read("ran.txt").starts_with("again -a b 8")) << read("ran.txt") << log();
+
+    build(&CompilerManager::clean);
+    EXPECT_EQ(status(), "Cleaned") << messages();
+    EXPECT_FALSE(fs::exists(program()));
 }
 
 TEST_F(ProjectTreeTests, MakefileIsEditedWithTabs) {

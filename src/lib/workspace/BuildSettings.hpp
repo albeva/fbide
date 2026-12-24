@@ -52,9 +52,21 @@ struct TargetSettings final {
     wxString runDir {};                      ///< Folder to run the program in.
     std::vector<wxString> publicIncludes {}; ///< Include folders for projects that use this one.
     std::vector<wxString> publicDefines {};  ///< Defines for projects that use this one.
+    // For make:
+    wxString makefile {};                   ///< Path of the makefile. Unset, make looks for one in the project root.
+    std::vector<wxString> makeArguments {}; ///< Such as `NAME=value` or `-j4`. `<$fbc>` stands for the compiler.
+    wxString makeBuild {};                  ///< Rules to build with, separated by spaces. Unset, the first of the makefile.
+    wxString makeRun {};                    ///< Rules to run the program with. Unset, FBIde starts the output.
+    wxString makeClean {};                  ///< Rules to clean with. Unset, `kDefaultCleanRule`.
 
     auto operator==(const TargetSettings&) const -> bool = default;
 };
+
+inline constexpr auto kDefaultCleanRule = "clean";
+
+/// The argument that has a makefile use the compiler that the user chose in FBIde. Makefiles for FreeBASIC
+/// call it `$(FBC)`.
+inline constexpr auto kCompilerForMake = "FBC=<$fbc>";
 
 /// A way to build the project, such as Debug or Release.
 struct BuildTarget final {
@@ -96,8 +108,19 @@ struct BuildSettings final {
         DynamicLibrary,
     };
 
+    /// What builds it.
+    enum class Method : std::uint8_t {
+        Steps,    ///< FBIde, which compiles only what has changed.
+        OneCall,  ///< A single call of fbc with all modules.
+        MainFile, ///< A single call of fbc with nothing but the main file, which brings in the others.
+        Makefile, ///< make
+    };
+
     OutputType type = OutputType::Executable;
-    bool oneCall = false; ///< Build all modules with a single call of fbc.
+    Method method = Method::Steps;
+    /// Whether the `#cmdline` directives in the main file count. Only for a single call of fbc. In steps, fbc
+    /// uses those of each module for that one.
+    bool useCmdline = true;
 
     TargetSettings defaults {};          ///< *Default*, which all targets inherit.
     std::vector<BuildTarget> targets {}; ///< In the order in which the user sees them.
@@ -105,6 +128,9 @@ struct BuildSettings final {
     std::vector<BuildDependency> dependencies {}; ///< In the order of their paths, see `sortDependencies`.
 
     auto operator==(const BuildSettings&) const -> bool = default;
+
+    /// Whether fbc gets all of the project at once, so `#cmdline` in the main file is about the whole.
+    [[nodiscard]] auto isSingleCall() const -> bool { return method == Method::OneCall || method == Method::MainFile; }
 
     /// The target with this `id`; null for *Default*, and when there is none.
     [[nodiscard]] auto findTarget(BuildTarget::Id id) const -> const BuildTarget*;

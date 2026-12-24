@@ -14,11 +14,12 @@ namespace {
 /// A target has its own, or that of *Default*. The flags for fbc have their own rules.
 constexpr std::array kTexts {
     &TargetSettings::name, &TargetSettings::output, &TargetSettings::linkerFlags, &TargetSettings::assemblerFlags,
-    &TargetSettings::cFlags, &TargetSettings::before, &TargetSettings::after, &TargetSettings::runDir
+    &TargetSettings::cFlags, &TargetSettings::before, &TargetSettings::after, &TargetSettings::runDir,
+    &TargetSettings::makefile, &TargetSettings::makeBuild, &TargetSettings::makeRun, &TargetSettings::makeClean
 };
 constexpr std::array kLists {
     &TargetSettings::defines, &TargetSettings::includes, &TargetSettings::libraries,
-    &TargetSettings::libraryPaths, &TargetSettings::publicIncludes, &TargetSettings::publicDefines
+    &TargetSettings::libraryPaths, &TargetSettings::publicIncludes, &TargetSettings::publicDefines, &TargetSettings::makeArguments
 };
 } // namespace
 

@@ -67,6 +67,9 @@ public:
     /// The reverse of `tokenizeTemplate`: quotes the tokens that need it.
     [[nodiscard]] static auto joinTokens(const std::vector<wxString>& tokens) -> wxString;
 
+    /// `argument` as a part of a command line that `AsyncProcess` can run, with quotes if it needs them.
+    [[nodiscard]] static auto quoteArgument(const wxString& argument) -> wxString;
+
 private:
     wxString m_sourceFile;             ///< Source file to compile.
     std::vector<wxString> m_arguments; ///< For building a project, instead of a source file.

@@ -120,10 +120,61 @@ auto compileModule(const std::vector<std::string>& arguments, const std::string&
     return result;
 }
 
-// Plays the part of fbc for the tests of builds: tells a target, compiles modules, and
-// creates the output of a build with its own arguments in it, one per line. An object with
+// What the lines with #cmdline in the files among `arguments` have between the quotes.
+auto readCmdlines(const std::vector<std::string>& arguments) -> std::vector<std::string> {
+    std::vector<std::string> lines;
+    for (const auto& argument : arguments) {
+        if (argument.ends_with(".bas")) {
+            std::istringstream in(readFile(argument));
+            for (std::string line; std::getline(in, line);) {
+                if (line.starts_with("#cmdline \"")) {
+                    lines.push_back(line.substr(10, line.rfind('"') - 10));
+                }
+            }
+        }
+    }
+    return lines;
+}
+
+// Plays the part of make. It writes a line to order.txt for each call, and does what the rules say:
+//   clean     deletes the program, which it knows from the environment
+//   nothing   does nothing
+//   fails     fails with a message for a file, as it does when fbc fails
+//   others, and none  create the program, with a warning from another folder
+auto make(const std::vector<std::string>& arguments) -> int {
+    std::string all = "make";
+    for (const auto& argument : arguments) {
+        all += " " + argument;
+    }
+    noteCall(all);
+    wxString value;
+    const bool isKnown = wxGetEnv("FBIDE_OUTPUT", &value);
+    const auto output = std::filesystem::path(value.ToStdString());
+    const std::string rule = arguments.empty() || arguments.back().starts_with("-") ? "" : arguments.back();
+    if (!isKnown || rule == "nothing") {
+        return 0;
+    }
+    if (rule == "fails") {
+        std::puts("main.bas(1) error 1: broken");
+        std::puts("make: *** [Makefile:3: all] Error 1");
+        return 2;
+    }
+    if (rule == "clean") {
+        std::filesystem::remove(output);
+        return 0;
+    }
+    std::printf("make[1]: Entering directory '%s/src'\n", std::filesystem::current_path().generic_string().c_str());
+    std::puts("util.bas(1) warning 1(0): doubtful");
+    std::printf("make[1]: Leaving directory '%s/src'\n", std::filesystem::current_path().generic_string().c_str());
+    std::filesystem::create_directories(output.parent_path());
+    std::ofstream { output } << "made";
+    return 0;
+}
+
+// Plays the part of fbc for the tests of builds: tells a target, compiles modules, tells the
+// #cmdline lines, and creates the output of a build with its own arguments in it, one per line. An object with
 // 'gone in it can't be linked. Accepts nothing else.
-auto compile(const std::vector<std::string>& arguments) -> int {
+auto compile(std::vector<std::string> arguments) -> int {
     const auto valueOf = [&](const std::string_view option, std::string value) { // the last one counts
         for (std::size_t index = 1; index < arguments.size(); index++) {
             if (arguments[index - 1] == option) {
@@ -134,12 +185,28 @@ auto compile(const std::vector<std::string>& arguments) -> int {
     };
     if (std::ranges::find(arguments, "-v") != arguments.end()) {
         const auto target = valueOf("-target", "win64");
-        std::puts("FreeBASIC Compiler - Version 1.2.3 (fake)");
+        std::puts("FreeBASIC Compiler - Version 1.10.1 (fake)");
         std::printf("target:       %s, x86-64, 64bit\nFBDEF __FB_%s__\n", target.c_str(), target == "win64" ? "WIN32" : "LINUX");
+        return 0;
+    }
+    if (std::ranges::find(arguments, "-pp") != arguments.end()) {
+        noteCall("ask");
+        std::ofstream out(valueOf("-o", ""), std::ios::binary);
+        for (const auto& line : readCmdlines(arguments)) {
+            out << "#cmdline \"" << line << "\"\n";
+        }
         return 0;
     }
     if (std::ranges::find(arguments, "-c") != arguments.end()) {
         return compileModule(arguments, valueOf("-o", ""));
+    }
+    if (valueOf("-z", "") != "nocmdline") {
+        for (const auto& line : readCmdlines(arguments)) {
+            std::istringstream words(line);
+            for (std::string word; words >> word;) {
+                arguments.push_back(word);
+            }
+        }
     }
     if (const auto output = valueOf("-x", ""); !output.empty()) {
         noteCall("link");
@@ -175,6 +242,9 @@ auto main(int argc, char** argv) -> int {
     }
     if (argc > 2 && std::string_view(argv[1]) == "--record-run") {
         return recordRun(argv[2], { argv + 3, argv + argc });
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "--fake-make") {
+        return make({ argv + 2, argv + argc });
     }
     if (argc > 1 && !std::string_view(argv[1]).starts_with("--gtest")) {
         return compile({ argv + 1, argv + argc });

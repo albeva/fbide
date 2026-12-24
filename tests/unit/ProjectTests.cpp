@@ -1609,7 +1609,8 @@ protected:
                "[build]\n"
                "main=d4Rb9nW\n"
                "type=dynamicLibrary\n"
-               "oneCall=yes\n"
+               "method=mainFile\n"
+               "cmdline=no\n"
                "name=snake\n"
                "output=bin/<$target>\n"
                "subsystem=console\n"
@@ -1626,6 +1627,11 @@ protected:
                "after=echo %PATH% $HOME\n"
                "publicIncludes=api\n"
                "publicDefines=USE_SNAKE\n"
+               "makefile=build/app.mk\n"
+               "makeArguments=FBC=<$fbc> \"NAME=My app\"\n"
+               "makeBuild=all docs\n"
+               "makeRun=run\n"
+               "makeClean=distclean\n"
                // In the order of the list, which is not that of the ids or names.
                "[targets]\nq7Lm2Xc=Release\na4Tn8Rw=Debug\nzz8Rw=Linux & more\nB1=Empty\n"
                "[targets/q7Lm2Xc]\n"
@@ -1646,6 +1652,11 @@ protected:
                "after=pack\n"
                "publicIncludes=api2\n"
                "publicDefines=FAST\n"
+               "makefile=release.mk\n"
+               "makeArguments=-j4\n"
+               "makeBuild=release\n"
+               "makeRun=play\n"
+               "makeClean=clean-release\n"
                "[targets/a4Tn8Rw]\nflags=-g -exx\n"
                "[targets/zz8Rw]\nlibraries=X11\n"
                "[dependencies]\nh3Vn5Qs=../engine/engine.fbp\n"
@@ -1666,7 +1677,9 @@ TEST_F(ProjectBuildFileTest, EveryKeySurvives) {
     using Strings = std::vector<wxString>;
     EXPECT_EQ((*project)->getChosenMainFile(), (*project)->findByPath(rootDir() / "src" / "main.bas"));
     EXPECT_EQ(build.type, BuildSettings::OutputType::DynamicLibrary);
-    EXPECT_TRUE(build.oneCall);
+    EXPECT_EQ(build.method, BuildSettings::Method::MainFile);
+    EXPECT_FALSE(build.useCmdline);
+    EXPECT_EQ(build.defaults.makeArguments, (Strings { "FBC=<$fbc>", "NAME=My app" }));
     EXPECT_EQ(build.defaults.output, "bin/<$target>");
     EXPECT_EQ(build.defaults.includes, (Strings { "inc", "third party/inc" }));
     EXPECT_EQ(build.defaults.defines, (Strings { "APP_VERSION=12", "TITLE=My app", "QUOTED=\"a b\"" }));
@@ -1732,11 +1745,28 @@ TEST_F(ProjectBuildFileTest, AnyTextSurvives) {
     EXPECT_EQ(save(**loaded), text);
 }
 
+TEST_F(ProjectBuildFileTest, Methods) {
+    using Method = BuildSettings::Method;
+    for (const auto& [text, method] : std::initializer_list<std::pair<const char*, Method>> {
+             { "", Method::Steps }, { "method=oneCall\n", Method::OneCall }, { "method=mainFile\n", Method::MainFile }, { "method=makefile\n", Method::Makefile } }) {
+        const auto project = load(demo() + "[build]\n" + text);
+        ASSERT_TRUE(project.has_value());
+        EXPECT_EQ((*project)->getBuildSettings().method, method) << text;
+        EXPECT_EQ(save(**project).Contains("method="), *text != '\0') << text;
+    }
+    // Was called so before there were others.
+    const auto old = load(demo() + "[build]\noneCall=yes\n");
+    ASSERT_TRUE(old.has_value());
+    EXPECT_EQ((*old)->getBuildSettings().method, Method::OneCall);
+    EXPECT_TRUE(save(**old).Contains("method=oneCall\n"));
+    EXPECT_FALSE(save(**old).Contains("oneCall=yes"));
+}
+
 TEST_F(ProjectBuildFileTest, InvalidValuesHaveTheirDefault) {
     // As for the options of a file: ignored, and gone with the next save.
     const auto project = load(
         demo() + "build=perhaps\n"
-                 "[build]\nmain=not-an-id\ntype=game\noneCall=maybe\nsubsystem=tty\nfuture=1\nname=snake\nflagsOff=-g\n"
+                 "[build]\nmain=not-an-id\ntype=game\nmethod=magic\ncmdline=perhaps\nsubsystem=tty\nfuture=1\nname=snake\nflagsOff=-g\n"
                  "[targets]\na4Tn8Rw=Debug\n[targets/a4Tn8Rw]\nsubsystem=tty\nmain=d4Rb9nW\n"
     );
     ASSERT_TRUE(project.has_value());
@@ -2009,19 +2039,30 @@ protected:
 
 TEST_F(ProjectModulesTest, MainFileThatIsFoundDoesNotDependOnTheChosenOne) {
     using Type = BuildSettings::OutputType;
-    EXPECT_EQ(m_project->findMainFile(Type::Executable), nullptr);
-    EXPECT_EQ(m_project->findMainFile(Type::DynamicLibrary), nullptr);
+    using Method = BuildSettings::Method;
+    const auto find = [&](const Type type, const Method method = Method::Steps) {
+        BuildSettings settings;
+        settings.type = type;
+        settings.method = method;
+        return m_project->findMainFile(settings);
+    };
+    EXPECT_EQ(find(Type::Executable), nullptr);
+    EXPECT_EQ(find(Type::DynamicLibrary), nullptr);
     auto* first = add("a.bas");
     auto* second = add("b.bas");
-    EXPECT_EQ(m_project->findMainFile(Type::Executable), nullptr); // the user is asked
-    EXPECT_EQ(m_project->findMainFile(Type::DynamicLibrary), first);
-    EXPECT_EQ(m_project->findMainFile(Type::StaticLibrary), nullptr);
+    EXPECT_EQ(find(Type::Executable), nullptr); // the user is asked
+    EXPECT_EQ(find(Type::DynamicLibrary), first);
+    EXPECT_EQ(find(Type::StaticLibrary), nullptr);
+    // As the only file that fbc gets, it matters which one it is.
+    EXPECT_EQ(find(Type::DynamicLibrary, Method::MainFile), nullptr);
 
     // An excluded file is a module only as long as it is the chosen one.
     m_project->setExcluded(first, true);
     m_project->setMainFile(first);
     EXPECT_EQ(m_project->getModules().size(), 2U);
-    EXPECT_EQ(m_project->findMainFile(Type::Executable), second);
+    EXPECT_EQ(find(Type::Executable), second);
+    EXPECT_EQ(find(Type::StaticLibrary, Method::MainFile), second);
+    EXPECT_EQ(find(Type::Executable, Method::Makefile), nullptr);
     EXPECT_EQ(mainFile(), first);
 }
 
@@ -2228,6 +2269,67 @@ TEST_F(ProjectModulesTest, StaticLibraryHasNoMainFile) {
     EXPECT_EQ(modules(), "main.bas");
 }
 
+TEST_F(ProjectModulesTest, OnlyTheMainFile) {
+    auto* main = add("main.bas", "#include \"used.bas\"\n");
+    add("used.bas", "#include \"deep.bas\"\n");
+    add("deep.bas");
+    auto* other = add("other.bas");
+    auto* resource = add("app.rc", "");
+    const auto used = [&] {
+        std::set<std::string> names; // the order doesn't matter
+        for (const auto* file : m_project->getUsedSources()) {
+            names.insert(toUtf8(file->path.lexically_relative(rootDir())));
+        }
+        return names;
+    };
+    EXPECT_EQ(modules(), "main.bas other.bas");
+    m_project->setExcluded(main, true);
+    EXPECT_EQ(modules(), "other.bas used.bas");
+
+    BuildSettings settings;
+    settings.method = BuildSettings::Method::MainFile;
+    m_project->setBuildSettings(settings);
+    EXPECT_EQ(modules(), "main.bas"); // what is excluded doesn't matter
+    EXPECT_EQ(used(), (std::set<std::string> { "deep.bas", "main.bas", "used.bas" }));
+    EXPECT_EQ(m_project->getMainFileChoices(), (std::vector<const Project::Node*> { main, other }));
+    EXPECT_FALSE(m_project->isUsed(*resource));
+    EXPECT_FALSE(m_project->supports(other, Project::Action::ExcludeFromBuild));
+    EXPECT_TRUE(m_project->supports(other, Project::Action::SetMainFile));
+
+    // #cmdline brings in more.
+    EXPECT_FALSE(m_project->mentionsCmdline());
+    writeFile("main.bas", "#cmdline \"other.bas app.rc\"\n#include \"used.bas\"\n");
+    EXPECT_TRUE(m_project->mentionsCmdline());
+    EXPECT_TRUE(m_project->setSourceOptions({ .files = { "other.bas", "app.rc" } }));
+    EXPECT_FALSE(m_project->setSourceOptions({ .files = { "other.bas", "app.rc" } }));
+    EXPECT_EQ(modules(), "main.bas other.bas");
+    EXPECT_TRUE(m_project->isUsed(*resource));
+    settings.useCmdline = false;
+    m_project->setBuildSettings(settings);
+    EXPECT_EQ(modules(), "main.bas");
+    EXPECT_FALSE(m_project->isUsed(*resource));
+
+    m_project->setMainFile(other);
+    EXPECT_EQ(modules(), "other.bas");
+}
+
+TEST_F(ProjectModulesTest, Makefile) {
+    using Capability = ProjectBase::Capability;
+    const auto can = [&](const Capability capability) { return (m_project->getCapabilities() & +capability) != 0; };
+    auto* main = add("main.bas");
+    BuildSettings settings;
+    settings.method = BuildSettings::Method::Makefile;
+    settings.type = BuildSettings::OutputType::StaticLibrary;
+    m_project->setBuildSettings(settings);
+    EXPECT_FALSE(m_project->supports(main, Project::Action::ExcludeFromBuild) || m_project->supports(main, Project::Action::SetMainFile));
+    EXPECT_FALSE(can(Capability::CompileFile) || can(Capability::Run));
+    EXPECT_FALSE(m_project->hasRunRule());
+    settings.defaults.makeRun = "test"; // may run something else than a library
+    m_project->setBuildSettings(settings);
+    EXPECT_TRUE(can(Capability::Run) && can(Capability::Compile));
+    EXPECT_TRUE(m_project->hasRunRule());
+}
+
 // --- compiling in one call --------------------------------------------------
 
 class ProjectCompileTest : public ProjectModulesTest {
@@ -2264,6 +2366,36 @@ protected:
 
     FbcSystem m_system { .name = "linux-x86_64", .family = FbcSystem::Family::Linux };
 };
+
+TEST_F(ProjectCompileTest, SourceSaysWhatIsMade) {
+    using Method = BuildSettings::Method;
+    add("main.bas");
+    add("util.bas");
+    add("more.bas");
+    BuildSettings settings;
+    settings.method = Method::OneCall;
+    settings.defaults.name = "app";
+    settings.defaults.output = "bin";
+    m_project->setBuildSettings(settings);
+    EXPECT_EQ(arguments(), "-x bin/app main.bas more.bas util.bas");
+    EXPECT_TRUE(m_project->setSourceOptions({ .type = BuildSettings::OutputType::DynamicLibrary, .output = "out/lib.so", .files = { "util.bas" } }));
+    EXPECT_EQ(output(), "out/lib.so");
+    EXPECT_EQ(toUtf8(m_project->getRunDirectory(m_system).lexically_relative(rootDir())), "out");
+    EXPECT_EQ(m_project->getOutputType(), BuildSettings::OutputType::DynamicLibrary);
+    EXPECT_FALSE((m_project->getCapabilities() & +ProjectBase::Capability::Run) != 0);
+    EXPECT_EQ(arguments(), "-dll -x out/lib.so main.bas more.bas"); // the source adds the other one
+
+    settings.method = Method::MainFile;
+    m_project->setBuildSettings(settings);
+    EXPECT_EQ(arguments(), "-dll -x out/lib.so main.bas");
+    settings.useCmdline = false;
+    m_project->setBuildSettings(settings);
+    EXPECT_EQ(arguments(), "-x bin/app main.bas");
+    settings.useCmdline = true;
+    settings.method = Method::Steps; // each module has its own there
+    m_project->setBuildSettings(settings);
+    EXPECT_EQ(output(), "bin/app");
+}
 
 TEST_F(ProjectCompileTest, OutputPath) {
     using Type = BuildSettings::OutputType;
