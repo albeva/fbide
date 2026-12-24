@@ -215,6 +215,10 @@ auto WorkspaceManager::readProject(const std::filesystem::path& path) const -> s
 }
 
 auto WorkspaceManager::installProject(std::unique_ptr<Project> project) -> Project* {
+    // The project tree is a visible child of the sidebar before it is a page there,
+    // and reads all the source files meanwhile. Without this it shows as an empty box.
+    const auto thaw = m_ctx.getUIManager().freeze();
+
     if (m_project != nullptr) {
         dropProject();
     }
@@ -905,7 +909,6 @@ auto WorkspaceManager::deletePath(const std::filesystem::path& path, const std::
 void WorkspaceManager::restoreProjectSession() {
     const auto* session = m_project->session();
     auto& docManager = m_ctx.getDocumentManager();
-    const auto thaw = m_ctx.getUIManager().freeze();
     pauseProjectSave(true); // not while only some of the documents are open
 
     // Reopen the documents that were open last session, in tab order.
