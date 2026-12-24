@@ -18,8 +18,8 @@ class Document;
  * documents come and go inside it, so there is no per-file project churn and
  * `Document::getProject()` is never null at runtime.
  *
- * It isn't a "project" in the persistent sense — its build context (sources,
- * capabilities, compiler-configuration dropdown) reflects the **currently
+ * It isn't a "project" in the persistent sense — its build context
+ * (capabilities, compiler-configuration dropdown) reflects the **currently
  * active** standalone document (`m_active`), so compile / run always target
  * the focused file. A non-FreeBASIC active document advertises no
  * capabilities and no build configurations. The build state itself (selected
@@ -53,26 +53,23 @@ public:
 
     /// Point the build context at the focused standalone document (or
     /// `nullptr` when the active document belongs elsewhere). Drives
-    /// `getSources` / `getCapabilities` / `getMenuConfigurations`.
+    /// `getCapabilities` / `getMenuConfigurations`.
     void setActive(Document* doc);
 
     /// Every standalone document currently open — for enumeration / close-all.
     [[nodiscard]] auto getDocuments() const -> std::vector<Document*> override;
 
-    /// The build target: the active document when it is FreeBASIC, else none.
-    [[nodiscard]] auto getSources() const -> std::vector<Document*> override;
-
     /// No tree, no root constraint — standalone files move freely.
     [[nodiscard]] auto isUnderRoot(const std::filesystem::path& /*candidate*/) const -> bool override { return true; }
 
     /// Artefact last built from `doc` — each standalone file has its own.
-    [[nodiscard]] auto getArtefact(const Document& doc) const -> std::filesystem::path override;
-    void setArtefact(const Document& doc, const std::filesystem::path& path) override;
+    [[nodiscard]] auto getArtefact(const Document* doc) const -> std::filesystem::path override;
+    void setArtefact(const Document* doc, const std::filesystem::path& path) override;
 
     /// Compiler-configuration slug pinned to `doc` — each standalone file has
     /// its own (empty = follow the active configuration).
-    [[nodiscard]] auto getConfigurationSlug(const Document& doc) const -> std::optional<wxString> override;
-    void setConfigurationSlug(const Document& doc, std::optional<wxString> slug) override;
+    [[nodiscard]] auto getConfigurationSlug(const Document* doc) const -> std::optional<wxString> override;
+    void setConfigurationSlug(const Document* doc, std::optional<wxString> slug) override;
 
     /// The catalog's menu-visible configurations when the active document is
     /// FreeBASIC; empty otherwise (no dropdown for a non-FB file).

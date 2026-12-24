@@ -15,7 +15,7 @@ struct ResolvedCompilerConfig;
 ///
 /// Replaces meta-tags in the config template:
 /// - `<$fbc>`  — compiler executable path
-/// - `<$file>` — source file path
+/// - `<$file>` — source file path, or all the arguments for building a project
 class CompileCommand final {
 public:
     /// Set the source file to compile.
@@ -31,6 +31,16 @@ public:
 
     /// Create a command for the given source file.
     [[nodiscard]] static auto makeDefault(const wxString& sourceFile) -> CompileCommand;
+
+    /// Create a command for building a project. The `arguments` name the output,
+    /// the files, and so on. They take the place of `<$file>` and of quotes around
+    /// it, and get quotes of their own where they need them.
+    [[nodiscard]] static auto makeProject(std::vector<wxString> arguments) -> CompileCommand;
+
+    /// The first argument of a project that doesn't reach fbc as it is, or an empty
+    /// text. On Windows it gets its command line in the code page of the system,
+    /// which doesn't have all characters.
+    [[nodiscard]] auto findUnreadable() const -> wxString;
 
     /// Extract the directories passed to fbc via `-i <path>` in a compile
     /// command template, in order. Mirrors fbc's syntax: `-i` is a
@@ -65,7 +75,8 @@ public:
     [[nodiscard]] static auto joinTokens(const std::vector<wxString>& tokens) -> wxString;
 
 private:
-    wxString m_sourceFile; ///< Source file to compile.
+    wxString m_sourceFile;             ///< Source file to compile.
+    std::vector<wxString> m_arguments; ///< For building a project, instead of a source file.
 };
 
 } // namespace fbide

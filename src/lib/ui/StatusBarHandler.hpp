@@ -49,14 +49,14 @@ public:
     /// change.
     void setDocumentFields(const Document& doc) const;
 
-    /// Wipe every per-document cell (cursor, type, EOL, encoding, and
-    /// the optional configuration cell) — used when there is no active
-    /// document.
+    /// Wipe every per-document cell (cursor, type, EOL and encoding) —
+    /// used when there is no active document. The optional configuration
+    /// cell then shows that of the open project.
     void clearDocumentFields() const;
 
     /// Refresh just the configuration field — called when the catalog
     /// changes (Add / Copy / Remove / Rename / Active toggle) or the
-    /// active document's pinned slug changes.
+    /// pinned slug of the active document or project changes.
     void refreshConfigurationField() const;
 
 private:

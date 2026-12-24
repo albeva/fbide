@@ -128,7 +128,7 @@ auto DocumentManager::openInclude(const Document& origin, const wxString& includ
     // (its fbc binary) — the same compiler a build of this document uses.
     const auto* originProject = origin.getProject();
     const auto& cfg = originProject != nullptr
-                        ? originProject->getCompilerConfig(origin)
+                        ? originProject->getCompilerConfig(&origin)
                         : m_ctx.getCompilerManager().catalog().resolveByPinnedSlug(std::nullopt);
 
     // Search order mirrors fbc's own resolution of `#include "..."`:
@@ -785,7 +785,7 @@ void DocumentManager::refreshIntellisenseConfig() {
         if (doc->getType() != DocumentType::FreeBASIC) {
             continue;
         }
-        const auto& cfg = doc->getProject()->getCompilerConfig(*doc);
+        const auto& cfg = doc->getProject()->getCompilerConfig(doc);
         signature += doc->isNew() ? std::string {} : toUtf8(doc->getFilePath());
         signature += '\n';
         signature += cfg.compileCommand.utf8_string();
@@ -818,7 +818,7 @@ void DocumentManager::refreshIntellisenseConfig() {
         if (doc->getType() != DocumentType::FreeBASIC) {
             continue;
         }
-        const auto& cfg = doc->getProject()->getCompilerConfig(*doc);
+        const auto& cfg = doc->getProject()->getCompilerConfig(doc);
         const auto base = doc->isNew() ? std::filesystem::path {} : doc->getFilePath().parent_path();
         const auto args = CompileCommand::extractIncludesAndDefines(cfg.compileCommand);
         // -i dirs: a relative one anchors to the document's folder (fbc's working

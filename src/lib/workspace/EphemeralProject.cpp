@@ -61,35 +61,26 @@ auto EphemeralProject::getDocuments() const -> std::vector<Document*> {
     return result;
 }
 
-auto EphemeralProject::getArtefact(const Document& doc) const -> std::filesystem::path {
-    const auto it = find(&doc);
+auto EphemeralProject::getArtefact(const Document* doc) const -> std::filesystem::path {
+    const auto it = find(doc);
     return it != m_entries.end() ? it->artefact : std::filesystem::path {};
 }
 
-void EphemeralProject::setArtefact(const Document& doc, const std::filesystem::path& path) {
-    if (const auto it = find(&doc); it != m_entries.end()) {
+void EphemeralProject::setArtefact(const Document* doc, const std::filesystem::path& path) {
+    if (const auto it = find(doc); it != m_entries.end()) {
         it->artefact = path;
     }
 }
 
-auto EphemeralProject::getConfigurationSlug(const Document& doc) const -> std::optional<wxString> {
-    const auto it = find(&doc);
+auto EphemeralProject::getConfigurationSlug(const Document* doc) const -> std::optional<wxString> {
+    const auto it = find(doc);
     return it != m_entries.end() ? it->configuration : std::nullopt;
 }
 
-void EphemeralProject::setConfigurationSlug(const Document& doc, std::optional<wxString> slug) {
-    if (const auto it = find(&doc); it != m_entries.end()) {
+void EphemeralProject::setConfigurationSlug(const Document* doc, std::optional<wxString> slug) {
+    if (const auto it = find(doc); it != m_entries.end()) {
         it->configuration = std::move(slug);
     }
-}
-
-auto EphemeralProject::getSources() const -> std::vector<Document*> {
-    // Build targets the focused standalone file — and only when it is
-    // FreeBASIC (other types aren't compilable).
-    if (m_active != nullptr && m_active->getType() == DocumentType::FreeBASIC) {
-        return { m_active };
-    }
-    return {};
 }
 
 auto EphemeralProject::getMenuConfigurations(const wxString& alwaysInclude) const

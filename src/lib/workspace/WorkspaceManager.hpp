@@ -160,10 +160,10 @@ public:
     [[nodiscard]] auto contains(const ProjectBase* project) const -> bool;
 
     /// The active document's project — the shared ephemeral for a standalone
-    /// document, or the persistent project for a project file; `nullptr` when
-    /// no document is active. Pure query: it does not touch the ephemeral's
-    /// build context — call `onActiveDocumentChanged` first to keep that in
-    /// sync.
+    /// document, or the persistent project for a project file. When no document
+    /// is active it is the open persistent project, or `nullptr` without one.
+    /// Pure query: it does not touch the ephemeral's build context — call
+    /// `onActiveDocumentChanged` first to keep that in sync.
     [[nodiscard]] auto getActiveProject() const -> ProjectBase*;
 
     /// Single funnel for an active-document change: point the shared
@@ -194,7 +194,12 @@ private:
     /// The second half of `closeProject`: close the tabs and drop the project.
     void dropProject();
 
-    /// The open project changed its name or tree: bring the rest up to date.
+    /// The active document may have another project now, or there is another
+    /// project to build without one: bring what depends on it up to date.
+    void syncActiveProject();
+
+    /// The open project changed its name, tree or build settings: bring the rest
+    /// up to date.
     void onProjectChanged();
 
     /// The delay of `scheduleProjectSave` is over.

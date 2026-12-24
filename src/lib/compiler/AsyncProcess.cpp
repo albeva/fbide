@@ -5,7 +5,29 @@
 // https://github.com/albeva/fbide
 //
 #include "AsyncProcess.hpp"
+#include <wx/mstream.h>
 using namespace fbide;
+
+namespace {
+/// Time between two looks at the pipes. When a pipe is full the process waits for
+/// the next one, so this is as short as timers on Windows get.
+constexpr int kReadIntervalMs = 10;
+
+/// The most that is read at once, so that a process which never stops writing
+/// can't block the UI.
+constexpr std::size_t kReadBlock = 65536;
+
+auto readBlock(wxInputStream* stream, std::string& bytes) -> bool {
+    if (stream == nullptr || !stream->CanRead()) {
+        return false;
+    }
+    const auto size = bytes.size();
+    bytes.resize(size + kReadBlock);
+    stream->Read(bytes.data() + size, kReadBlock); // returns what there is
+    bytes.resize(size + stream->LastRead());
+    return bytes.size() > size;
+}
+} // namespace
 
 auto AsyncProcess::exec(const wxString& command, const wxString& workingDir, const bool redirect, Callback&& callback) -> AsyncProcess* {
     auto* self = new AsyncProcess(std::move(callback));
@@ -19,7 +41,10 @@ auto AsyncProcess::exec(const wxString& command, const wxString& workingDir, con
 
 AsyncProcess::AsyncProcess(Callback&& callback)
 : wxProcess(nullptr)
-, m_callback(std::move(callback)) {}
+, m_callback(std::move(callback))
+, m_readTimer(this) {
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) { readPipes(); });
+}
 
 auto AsyncProcess::exec(
     const wxString& command,
@@ -38,6 +63,9 @@ auto AsyncProcess::exec(
         m_callback(ProcessResult {});
         delete this; // NOLINT(*-owning-memory)
         return false;
+    }
+    if (redirect) {
+        m_readTimer.Start(kReadIntervalMs);
     }
     return true;
 }
@@ -65,10 +93,11 @@ void AsyncProcess::OnTerminate(int /*pid*/, const int status) {
     result.exitCode = status;
     result.launched = true;
 
-    if (IsRedirected()) {
-        readStream(GetInputStream(), result.output);
-        readStream(GetErrorStream(), result.output);
+    m_readTimer.Stop(); // the callback may run an event loop
+    while (readPipes()) {
     }
+    addLines(m_stdout, result.output);
+    addLines(m_stderr, result.output);
 
     if (m_callback) {
         m_callback(std::move(result));
@@ -76,14 +105,18 @@ void AsyncProcess::OnTerminate(int /*pid*/, const int status) {
     delete this; // NOLINT(*-owning-memory)
 }
 
-void AsyncProcess::readStream(wxInputStream* stream, wxArrayString& output) {
-    if (stream == nullptr) {
-        return;
-    }
-    wxTextInputStream text(*stream);
-    while (!stream->Eof()) {
+auto AsyncProcess::readPipes() -> bool {
+    const bool out = readBlock(GetInputStream(), m_stdout);
+    const bool err = readBlock(GetErrorStream(), m_stderr);
+    return out || err;
+}
+
+void AsyncProcess::addLines(const std::string& bytes, wxArrayString& output) {
+    wxMemoryInputStream stream(bytes.data(), bytes.size());
+    wxTextInputStream text(stream);
+    while (!stream.Eof()) {
         auto line = text.ReadLine();
-        if (!line.Strip(wxString::both).empty() || !stream->Eof()) {
+        if (!line.Strip(wxString::both).empty() || !stream.Eof()) {
             output.Add(std::move(line));
         }
     }

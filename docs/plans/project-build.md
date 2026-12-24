@@ -11,8 +11,7 @@ Build, run and manage a multi-file FreeBASIC project from FBIde: compile what
 changed, in parallel, with settings that travel with the project, and with
 projects that use the output of other projects.
 
-Today a file in a project can't be compiled at all: `Project::getCapabilities()`
-returns 0, and `CompilerManager` handles exactly one source.
+A project is built with one `fbc` call so far, see [Phases](#phases).
 
 ## Terms
 
@@ -32,7 +31,7 @@ Tested with fbc 1.10.1 on Windows, 64-bit unless noted. Linux, macOS and DOS are
 | Finding | Consequence |
 |---|---|
 | `fbc -c main.bas` makes an object without an entry point; linking then fails with "undefined reference to `WinMain`". `-c -m main` fixes it. | The main file must be known before compiling. |
-| The main module is matched by file name without folder. In one call, `main.bas` and `a/main.bas` both become main, with or without `-m`, and linking fails. Compiled one by one it works. | Pass `-m` for the main file only. In one call, refuse a second file with that name and say why. |
+| The main module is matched by file name without folder and extension, and with case, on Windows too. In one call, `main.bas` and `a/main.BAS` both become main, with or without `-m`, and linking fails, also for a dynamic library (`DllMain`). Compiled one by one it works, and so do `a/Main.bas` and `-lib`. | Pass `-m` for the main file only. In one call the main file goes first, without `-m`; refuse a second file with exactly that name and say why. |
 | Code outside of procedures in the other modules runs **before** the main file. | A stray `.bas` in the build changes what the program does, without an error. |
 | `-showincludes` lists the files that were really included, during a normal compile and at hardly any cost (145 ms against 137 ms). Includes behind an inactive `#ifdef` are not listed. Available since fbc 1.02. | The compiler gives us the dependencies. No own preprocessor needed. |
 | Paths in messages and in that list are relative to the working directory or absolute, both in one run. | Resolve them against the directory `fbc` was started in. |
@@ -44,7 +43,7 @@ Tested with fbc 1.10.1 on Windows, 64-bit unless noted. Linux, macOS and DOS are
 | Libraries named by `#inclib` or `-l` are stored in a static library and linked for whoever uses it. | Users of a library project don't repeat its libraries. |
 | 32-bit and 64-bit objects or libraries don't link together. | One compiler configuration for a project and everything it depends on. |
 | `@file` reads arguments from a file, also with spaces in them. | No limit on the number of objects in a link. |
-| A name outside the system code page (`日本.bas`) is "not found". | Say so, instead of showing the compiler's message. |
+| A name outside the system code page (`日本.bas`) is "not found". Only the names in the command matter, not the folder `fbc` runs in. | Pass paths relative to the project root. Say so, instead of showing the compiler's message. |
 
 Time for 16 modules that each include `windows.bi`, on a machine with 32 threads:
 
@@ -66,7 +65,8 @@ Time for 16 modules that each include `windows.bi`, on a machine with 32 threads
   is stored by id.
 - A chosen main file is always compiled, also when it is in an excluded folder or
   included by another file.
-- A static library has no main file.
+- A static library has no main file. A dynamic library doesn't need one: without a
+  choice it is the first module, as for `fbc`, and nobody is asked.
 
 ### Which files are compiled
 
@@ -79,6 +79,11 @@ Every `.bas` in the project, except
 
 Details:
 
+- The older dialects write an include as a comment: `'$include: 'q.bas'` or
+  `Rem $include: 'q.bas'`. It counts in every file, whatever its dialect.
+- Not recognised, so that the included `.bas` is compiled too unless it is excluded:
+  `#include` with the name in a macro (`#define f "q.bas"`, `#include f`), and
+  `#cmdline "q.bas"`, which adds a module.
 - An `#include` is searched like `fbc` does: the folder of the including file, the
   project root (where `fbc` runs), then the include folders. Those of all layers count,
   so the answer doesn't depend on platform and profile.
@@ -89,7 +94,7 @@ Details:
 - A file that is missing on disk stays in the list, so the build reports it.
 - Files are scanned as they are on disk, not with unsaved changes.
 
-The tree shows files that are not compiled in grey, so it is visible what goes into
+The tree shows `.bas` files that are not compiled, and excluded folders, in grey, so it is visible what goes into
 the program. `.rc` files are compiled too when building for Windows.
 
 ### Build settings
@@ -197,7 +202,10 @@ first file with errors.
 | Stop | Ends all running compilers and scripts |
 | Quick Run | Not available: it runs a copy of one file, which isn't the program |
 
-A standalone file that is active still builds by itself, as today.
+Libraries can only be compiled, not run.
+
+A standalone file that is active still builds by itself, as today. When it is one that
+can't be compiled, such as a text file, the commands are off, also with a project open.
 
 Unsaved files of the project are saved before the build, after one question for all
 of them. A setting turns the question off.
@@ -424,10 +432,15 @@ Points to watch:
 - **No synchronous `wxExecute` in a build.** It runs a nested event loop, which already
   needs a workaround in `BuildTask::startCompiler` and was behind the startup crash in
   issue 127. Ask `fbc` for its version and target asynchronously, and cache that.
-- `AsyncProcess` reads output only when the process ends. Fine for modules. Scripts
+- A process that fills its pipe waits until someone reads, and a pipe holds 4 KB on
+  Windows. So `AsyncProcess` reads both streams every 10 ms while the process runs. That
+  costs nothing for `windows.bi` with `-showincludes` (7 KB: 96 ms, and 97 ms on the
+  command line), and about 25 ms for 150 warnings (9 KB: 80 ms, and 54 ms). With 50 ms
+  between the reads it is 150 ms and 179 ms.
+- `AsyncProcess` hands the output over when the process ends. Fine for modules. Scripts
   need it while they run.
 - `ProjectBase` asks for artefact and configuration per document. A `Project` answers
-  the same for all of its documents.
+  the same for all of its documents, and for null when none is open.
 - `WorkspaceManager` holds exactly one project, and several places rely on it.
 
 ## Phases

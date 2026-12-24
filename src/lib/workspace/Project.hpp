@@ -38,8 +38,8 @@ struct ResolvedCompilerConfig;
  * file, rename, move) but never touches wxWidgets UI — the view
  * drives the dialogs and renders the results.
  *
- * **Build configuration is still stubbed** — persistent build targets land
- * later; until then a project reports "nothing configurable".
+ * It is built as a whole: there is one artefact and one compiler configuration
+ * for all of its files. `CompilerManager` runs the build.
  */
 class Project final : public ProjectBase {
 public:
@@ -114,7 +114,9 @@ public:
         AddExisting,
         Rename, // for the root: the project's display name
         Remove,
-        Settings, // root-only: open the project settings dialog
+        SetMainFile,      // on or off, see `setMainFile`
+        ExcludeFromBuild, // on or off, see `setExcluded`
+        Settings,         // root-only: open the project settings dialog
     };
 
     /// One entry in the project tree — a file or a folder, always backed by a
@@ -269,21 +271,27 @@ public:
     /// Choose the main file, or null to have it found.
     void setMainFile(const Node* file);
 
-    /// The module where the program starts: the chosen one, else the only module,
-    /// else `main.bas` in the project root. Null when there is none, and for a
-    /// static library. It is always one of `getModules`.
-    [[nodiscard]] auto getMainFile() const -> const Node*;
+    /// The one of `modules`, which `getModules` has returned just now, where the
+    /// program starts: the chosen one, else the only one, else `main.bas` in the
+    /// project root. Null when there is none, and for a static library.
+    [[nodiscard]] auto getMainFile(const std::vector<const Node*>& modules) const -> const Node*;
 
     /// Whether the user excluded `node`, or a folder that it is in, from the build.
     [[nodiscard]] auto isExcluded(const Node* node) const -> bool;
     /// Exclude `node`, which is not the root, from the build or include it again.
     void setExcluded(Node* node, bool excluded);
 
+    /// Whether `node` is a file that can be compiled: a `.bas`, in any case.
+    [[nodiscard]] static auto isSource(const Node& node) -> bool;
+
     /// The `.bas` files to compile, in the order of the tree: those that are not
     /// excluded, and that no other file of the project includes. The chosen main
     /// file is always one. Reads files that changed on disk since the last call,
     /// and looks at the time stamp of the others.
     [[nodiscard]] auto getModules() const -> std::vector<const Node*>;
+
+    /// The file that a build makes. Absolute; its folder may not exist yet.
+    [[nodiscard]] auto getOutputPath() const -> std::filesystem::path;
 
     /// Whether `action` applies to `node`.
     [[nodiscard]] auto supports(const Node* node, Action action) const -> bool;
@@ -332,24 +340,22 @@ public:
     /// Every document in the tree (one per file node).
     [[nodiscard]] auto getDocuments() const -> std::vector<Document*> override;
 
-    /// The `.bas` documents in the tree, in whatever case that is written.
-    [[nodiscard]] auto getSources() const -> std::vector<Document*> override;
+    /// What was built last since the project was opened and its build settings
+    /// changed.
+    [[nodiscard]] auto getArtefact(const Document* /*doc*/) const -> std::filesystem::path override { return m_artefact; }
+    void setArtefact(const Document* /*doc*/, const std::filesystem::path& path) override { m_artefact = path; }
 
-    // Build configuration — stub (TBD).
-    [[nodiscard]] auto getArtefact(const Document& /*doc*/) const -> std::filesystem::path override { return {}; }
+    /// The slug is one of the project's options.
+    [[nodiscard]] auto getConfigurationSlug(const Document* doc) const -> std::optional<wxString> override;
+    void setConfigurationSlug(const Document* doc, std::optional<wxString> slug) override;
 
-    void setArtefact(const Document& /*doc*/, const std::filesystem::path& /*path*/) override {}
+    [[nodiscard]] auto getMenuConfigurations(const wxString& alwaysInclude) const
+        -> std::vector<const ResolvedCompilerConfig*> override;
 
-    [[nodiscard]] auto getConfigurationSlug(const Document& /*doc*/) const -> std::optional<wxString> override { return std::nullopt; }
-
-    void setConfigurationSlug(const Document& /*doc*/, std::optional<wxString> /*slug*/) override {}
-
-    [[nodiscard]] auto getMenuConfigurations(const wxString& /*alwaysInclude*/) const
-        -> std::vector<const ResolvedCompilerConfig*> override {
-        return {};
-    }
-
-    [[nodiscard]] auto getCapabilities() const -> std::uint8_t override { return 0; }
+    /// Everything but Quick Run, which runs a copy of one file. A library can only
+    /// be compiled. Doesn't check whether there is something to compile, as that
+    /// takes too long for being asked all the time.
+    [[nodiscard]] auto getCapabilities() const -> std::uint8_t override;
 
 private:
     /// Attaches nodes under their stored ids while loading.
@@ -437,6 +443,7 @@ private:
     ProjectOptions m_options;                      ///< What `options.ini` holds.
     BuildSettings m_buildSettings;                 ///< How to build, without the main file.
     const Node* m_mainFile = nullptr;              ///< Main file that the user chose, or null.
+    std::filesystem::path m_artefact;              ///< What was built last; empty when nothing was.
     std::function<void()> m_listener;              ///< Told about changes, see `onChange`.
     /// Owning node arena. The ids are keys in the `.fbp`, which ignores their case.
     std::unordered_map<Node::Id, std::unique_ptr<Node>, HashIgnoringCase, EqualIgnoringCase> m_nodes;

@@ -223,6 +223,7 @@ auto WorkspaceManager::installProject(std::unique_ptr<Project> project) -> Proje
     m_ctx.getUIManager().syncProjectCommands();
     claimOpenDocuments(); // before the session reopens the same files
     restoreProjectSession();
+    syncActiveProject(); // it may have opened no file
     return m_project.get();
 }
 
@@ -315,12 +316,16 @@ void WorkspaceManager::claimOpenDocuments() {
 
     // No tab changed, but the active document may now have another project —
     // refresh everything that is derived from it.
-    auto* active = docManager.getActive();
+    syncActiveProject();
+    docManager.updateActiveTabTitle();
+    docManager.refreshIntellisenseConfig();
+}
+
+void WorkspaceManager::syncActiveProject() {
+    auto* active = m_ctx.getDocumentManager().getActive();
     onActiveDocumentChanged(active);
     m_ctx.getUIManager().syncBuildCommands();
     m_ctx.getCompilerManager().onActiveDocumentChanged(active);
-    docManager.updateActiveTabTitle();
-    docManager.refreshIntellisenseConfig();
 }
 
 void WorkspaceManager::closeStandalone(Document* doc) {
@@ -377,6 +382,7 @@ void WorkspaceManager::dropProject() {
     const auto closed = std::move(m_project);
     m_ctx.getSideBarManager().hideProjectTree();
     m_ctx.getUIManager().syncProjectCommands();
+    syncActiveProject();
     pauseProjectSave(false);
 }
 
@@ -403,7 +409,7 @@ void WorkspaceManager::captureDocumentSession(Document& doc) {
 void WorkspaceManager::persistProjectFile(Document& doc) {
     if (doc.getNode() != nullptr) { // persistent-project member
         std::ignore = static_cast<Project*>(doc.getProject())->save();
-        m_ctx.getSideBarManager().projectFileSaved(doc);
+        m_ctx.getSideBarManager().projectFileSaved();
         // Also saves the caret and scroll position of the document, and reports
         // when the project could not be saved.
         scheduleProjectSave();
@@ -513,6 +519,7 @@ void WorkspaceManager::pauseProjectSave(const bool pause) {
 void WorkspaceManager::onProjectChanged() {
     m_ctx.getSideBarManager().refreshProjectTree();
     m_ctx.getUIManager().updateTitle(); // shows the project's name
+    m_ctx.getUIManager().syncBuildCommands(); // a library can't be run
     m_projectSaveProblemShown = false;  // this change is news to the user
     scheduleProjectSave();
 }
@@ -579,7 +586,7 @@ auto WorkspaceManager::contains(const ProjectBase* project) const -> bool {
 
 auto WorkspaceManager::getActiveProject() const -> ProjectBase* {
     auto* doc = m_ctx.getDocumentManager().getActive();
-    return doc != nullptr ? doc->getProject() : nullptr;
+    return doc != nullptr ? doc->getProject() : m_project.get();
 }
 
 void WorkspaceManager::onActiveDocumentChanged(Document* doc) {

@@ -5,6 +5,7 @@
 // https://github.com/albeva/fbide
 //
 #include "CompilerManager.hpp"
+#include <wx/choicdlg.h>
 #include <wx/dir.h>
 #include <wx/richmsgdlg.h>
 #include "AsyncProcess.hpp"
@@ -23,7 +24,6 @@
 #include "ui/CompilerLog.hpp"
 #include "ui/UIManager.hpp"
 #include "utils/PathConversions.hpp"
-#include "workspace/ProjectBase.hpp"
 #include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
 
@@ -51,62 +51,55 @@ CompilerManager::~CompilerManager() {
 // ---------------------------------------------------------------------------
 
 void CompilerManager::compile() {
-    auto* project = getActiveProject();
-    if (project == nullptr || !ensureSaved(*project)) {
-        return;
-    }
-
-    const auto sources = project->getSources();
-    if (sources.empty()) {
-        return;
-    }
-    assert(sources.size() == 1 && "currently only one file can be compiled");
-    auto* doc = sources.front();
-
-    const auto& cfg = project->getCompilerConfig(*doc);
-    if (!ensureCompilable(cfg)) {
-        return;
-    }
-
-    m_task = std::make_unique<BuildTask>(m_ctx, *project, *doc);
-    m_task->compile(toWxString(doc->getFilePath()));
+    build(false);
 }
 
 void CompilerManager::compileAndRun() {
-    auto* project = getActiveProject();
-    if (project == nullptr || !ensureSaved(*project)) {
-        return;
-    }
-
-    const auto sources = project->getSources();
-    if (sources.empty()) {
-        return;
-    }
-    assert(sources.size() == 1 && "currently only one file can be compiled");
-    auto* doc = sources.front();
-
-    const auto& cfg = project->getCompilerConfig(*doc);
-    if (!ensureCompilable(cfg) || !ensureRunnable(cfg)) {
-        return;
-    }
-
-    m_task = std::make_unique<BuildTask>(m_ctx, *project, *doc);
-    m_task->compileAndRun(toWxString(doc->getFilePath()), false);
+    build(true);
 }
 
-void CompilerManager::run() {
-    auto* project = getActiveProject();
+void CompilerManager::build(const bool run) {
+    const auto action = run ? ProjectBase::Capability::CompileAndRun : ProjectBase::Capability::Compile;
+    auto* project = getActiveProject(action);
     if (project == nullptr) {
         return;
     }
-    const auto sources = project->getSources();
-    if (sources.empty()) {
+
+    // Null when the project is built as a whole.
+    auto* doc = project->isEphemeral() ? m_ctx.getDocumentManager().getActive() : nullptr;
+    std::optional<CompileJob> job;
+    if (doc == nullptr) {
+        job = prepareProject(static_cast<Project&>(*project));
+    } else if (ensureSaved(*doc) && getActiveProject(action) == project) {
+        // Saved under another name it may be no source any more, or belong to
+        // the open project.
+        job = CompileJob::forFile(toWxString(doc->getFilePath()));
+    }
+    if (!job.has_value()) {
         return;
     }
-    assert(sources.size() == 1 && "currently only one file can be run");
-    auto* doc = sources.front();
 
-    const auto artefact = project->getArtefact(*doc);
+    const auto& cfg = project->getCompilerConfig(doc);
+    if (!ensureCompilable(cfg) || (run && !ensureRunnable(cfg))) {
+        return;
+    }
+
+    m_task = std::make_unique<BuildTask>(m_ctx, *project, doc);
+    if (run) {
+        m_task->compileAndRun(*job, false);
+    } else {
+        m_task->compile(*job);
+    }
+}
+
+void CompilerManager::run() {
+    auto* project = getActiveProject(ProjectBase::Capability::Run);
+    if (project == nullptr) {
+        return;
+    }
+    auto* doc = project->isEphemeral() ? m_ctx.getDocumentManager().getActive() : nullptr;
+
+    const auto artefact = project->getArtefact(doc);
     std::error_code ec;
     if (artefact.empty() || !std::filesystem::exists(artefact, ec)) {
         const auto res = wxMessageBox(
@@ -120,28 +113,24 @@ void CompilerManager::run() {
         return;
     }
 
-    const auto& cfg = project->getCompilerConfig(*doc);
+    const auto& cfg = project->getCompilerConfig(doc);
     if (!ensureRunnable(cfg)) {
         return;
     }
 
-    m_task = std::make_unique<BuildTask>(m_ctx, *project, *doc);
+    m_task = std::make_unique<BuildTask>(m_ctx, *project, doc);
     m_task->run(toWxString(artefact), false);
 }
 
 void CompilerManager::quickRun() {
-    auto* project = getActiveProject();
+    auto* project = getActiveProject(ProjectBase::Capability::QuickRun);
     if (project == nullptr) {
         return;
     }
-    const auto sources = project->getSources();
-    if (sources.empty()) {
-        return;
-    }
-    assert(sources.size() == 1 && "Currently only 1 source supported");
-    auto* doc = sources.front();
+    // Only a standalone file can be run like this, so there is an active one.
+    auto* doc = m_ctx.getDocumentManager().getActive();
 
-    const auto& cfg = project->getCompilerConfig(*doc);
+    const auto& cfg = project->getCompilerConfig(doc);
     if (!ensureCompilable(cfg) || !ensureRunnable(cfg)) {
         return;
     }
@@ -163,8 +152,8 @@ void CompilerManager::quickRun() {
         return;
     }
 
-    m_task = std::make_unique<BuildTask>(m_ctx, *project, *doc);
-    m_task->compileAndRun(toWxString(tempFile), true);
+    m_task = std::make_unique<BuildTask>(m_ctx, *project, doc);
+    m_task->compileAndRun(CompileJob::forFile(toWxString(tempFile)), true);
 }
 
 void CompilerManager::killProcess() const {
@@ -457,41 +446,141 @@ void CompilerManager::goToError(const int line, const wxString& fileName) const 
 // Helpers
 // ---------------------------------------------------------------------------
 
-auto CompilerManager::getActiveProject() -> ProjectBase* {
+auto CompilerManager::getActiveProject(const ProjectBase::Capability action) const -> ProjectBase* {
     if (m_task && m_task->isRunning()) {
         return nullptr;
     }
-    return m_ctx.getWorkspaceManager().getActiveProject();
+    auto* project = m_ctx.getWorkspaceManager().getActiveProject();
+    return project != nullptr && (project->getCapabilities() & +action) != 0 ? project : nullptr;
 }
 
-auto CompilerManager::ensureSaved(ProjectBase& project) -> bool {
-    // Walk every currently-bound document and ensure it's saved.
-    // For Ephemeral projects this is a single doc; Persistent projects
-    // (future) will iterate over every modified member.
-    return std::ranges::all_of(project.getSources(), [this](Document* doc) {
-        if (doc == nullptr) {
-            return true;
-        }
-        if (!doc->isModified()) {
-            // An unmodified, untitled document hasn't been saved at all
-            // — that's still a blocker for compile.
-            return !doc->isNew();
-        }
+auto CompilerManager::prepareProject(Project& project) const -> std::optional<CompileJob> {
+    if (!ensureSaved(project)) {
+        return std::nullopt;
+    }
+    const auto modules = project.getModules();
+    if (modules.empty()) {
+        showBuildProblem(m_ctx.tr("project.build.noModules"));
+        return std::nullopt;
+    }
 
-        const auto res = wxMessageBox(
-            m_ctx.tr("messages.saveFile"),
-            m_ctx.tr("messages.saveFileTitle"),
-            wxICON_EXCLAMATION | wxYES_NO
+    const auto type = project.getBuildSettings().type;
+    const auto* main = project.getMainFile(modules);
+    if (main == nullptr && type == BuildSettings::OutputType::Executable) {
+        main = askMainFile(project, modules);
+        if (main == nullptr) {
+            return std::nullopt;
+        }
+    } else if (main == nullptr && type == BuildSettings::OutputType::DynamicLibrary) {
+        main = modules.front(); // for fbc it is the first one, and there is no program to start
+    }
+    if (main != nullptr) {
+        if (const auto* clash = findNameClash(modules, *main)) {
+            const auto& root = project.getRoot()->path;
+            showBuildProblem(wxString::Format(
+                m_ctx.tr("project.build.sameName"),
+                toWxString(clash->path.lexically_relative(root)), toWxString(main->path.lexically_relative(root))
+            ));
+            return std::nullopt;
+        }
+    }
+
+    auto job = CompileJob::forProject(project, modules, main);
+    if (const auto unreadable = job.command.findUnreadable(); !unreadable.empty()) {
+        showBuildProblem(wxString::Format(m_ctx.tr("project.build.unreadable"), unreadable));
+        return std::nullopt;
+    }
+    std::error_code ec;
+    const auto folder = toFsPath(job.output).parent_path();
+    std::filesystem::create_directories(folder, ec);
+    if (ec) {
+        showBuildProblem(wxString::Format(m_ctx.tr("project.build.outputFolder"), toWxString(folder)));
+        return std::nullopt;
+    }
+    return job;
+}
+
+auto CompilerManager::askMainFile(Project& project, const std::vector<const Project::Node*>& modules) const -> const Project::Node* {
+    wxArrayString names;
+    for (const auto* module : modules) {
+        names.Add(toWxString(module->path.lexically_relative(project.getRoot()->path)));
+    }
+    wxSingleChoiceDialog dlg(
+        m_ctx.getUIManager().getMainFrame(),
+        m_ctx.tr("project.build.chooseMain"),
+        m_ctx.tr("project.build.title"),
+        names
+    );
+    const auto id = project.getId();
+    if (dlg.ShowModal() != wxID_OK || !isOpen(project, id)) {
+        return nullptr;
+    }
+    const auto* main = modules[static_cast<std::size_t>(dlg.GetSelection())];
+    project.setMainFile(main);
+    return main;
+}
+
+auto CompilerManager::isOpen(const Project& project, const ProjectBase::Id id) const -> bool {
+    // The id, as a project that is opened later may get the same address.
+    return m_ctx.getWorkspaceManager().getProject() == &project && project.getId() == id;
+}
+
+void CompilerManager::showBuildProblem(const wxString& message) const {
+    wxMessageBox(message, m_ctx.tr("project.build.title"), wxICON_EXCLAMATION | wxOK, m_ctx.getUIManager().getMainFrame());
+}
+
+auto CompilerManager::ensureSaved(Document& doc) const -> bool {
+    if (!doc.isModified()) {
+        // An unmodified, untitled document hasn't been saved at all
+        // — that's still a blocker for compile.
+        return !doc.isNew();
+    }
+
+    const auto res = wxMessageBox(
+        m_ctx.tr("messages.saveFile"),
+        m_ctx.tr("messages.saveFileTitle"),
+        wxICON_EXCLAMATION | wxYES_NO
+    );
+    if (res != wxYES) {
+        return false;
+    }
+    return m_ctx.getDocumentManager().saveFile(doc);
+}
+
+auto CompilerManager::ensureSaved(const Project& project) const -> bool {
+    auto& docManager = m_ctx.getDocumentManager();
+    auto docs = docManager.documentsInTabOrder();
+    std::erase_if(docs, [&project](const Document* doc) { return doc->getProject() != &project || !doc->isModified(); });
+    if (docs.empty()) {
+        return true;
+    }
+
+    const auto id = project.getId();
+    auto& configManager = m_ctx.getConfigManager();
+    if (!configManager.config().get_or("alerts.ignore.saveProjectFiles", false)) {
+        wxRichMessageDialog dlg(
+            m_ctx.getUIManager().getMainFrame(),
+            m_ctx.tr("project.build.save"),
+            m_ctx.tr("project.build.title"),
+            wxYES_NO | wxICON_QUESTION
         );
-        if (res != wxYES) {
+        dlg.ShowCheckBox(m_ctx.tr("messages.dontShowAgain"));
+        if (dlg.ShowModal() != wxID_YES) {
             return false;
         }
-        return m_ctx.getDocumentManager().saveFile(*doc);
-    });
+        if (dlg.IsCheckBoxChecked()) {
+            configManager.config()["alerts"]["ignore"]["saveProjectFiles"] = true;
+            configManager.save(ConfigManager::Category::Config);
+        }
+        if (!isOpen(project, id)) {
+            return false; // `docs` are gone with it
+        }
+    }
+    return docManager.saveFiles(docs) && isOpen(project, id);
 }
 
-void CompilerManager::setDocumentConfiguration(Document& doc, const wxString& pickedSlug) const {
-    doc.getProject()->setConfigurationSlug(doc, m_catalog->normalizeForStorage(pickedSlug));
+void CompilerManager::setConfiguration(const wxString& pickedSlug) const {
+    configurationProject()->setConfigurationSlug(m_lastActiveDoc, m_catalog->normalizeForStorage(pickedSlug));
     // Both the toolbar combobox and the status-bar field need to
     // reflect the new selection. The combobox already shows the picked
     // entry (it's the source of the event when picked from there); for
@@ -523,8 +612,8 @@ auto CompilerManager::createConfigurationCombo(wxAuiToolBar* parent) -> wxComboB
     });
     populateConfigurationCombo();
     // Sync to the remembered active document: disabled with no selection
-    // when there's no FreeBASIC document (e.g. at first build), enabled
-    // and selected when the toolbar is rebuilt while one is open.
+    // when there's nothing to compile (e.g. at first build), enabled
+    // and selected when the toolbar is rebuilt while there is.
     onActiveDocumentChanged(m_lastActiveDoc);
     return m_configCombo;
 }
@@ -557,11 +646,8 @@ void CompilerManager::refreshConfigurationCombo() {
 }
 
 auto CompilerManager::configurationProject() const -> ProjectBase* {
-    // Driven polymorphically by the active document's project: an ephemeral
-    // project exposes the active compiler configuration; a persistent project
-    // (future) will expose its own targets and report an empty set until then.
     if (m_lastActiveDoc == nullptr) {
-        return nullptr;
+        return m_ctx.getWorkspaceManager().getProject();
     }
     auto* project = m_lastActiveDoc->getProject();
     // Every standalone document now belongs to the shared ephemeral project,
@@ -586,8 +672,7 @@ void CompilerManager::onActiveDocumentChanged(Document* doc) {
             // reads the active project to decide which slug to force-include.
             populateConfigurationCombo();
             m_configCombo->Enable();
-            const auto& resolved = m_catalog->resolveByPinnedSlug(project->getConfigurationSlug(*m_lastActiveDoc));
-            if (const auto index = comboIndexForSlug(resolved.slug); index >= 0) {
+            if (const auto index = comboIndexForSlug(currentSlug(*project)); index >= 0) {
                 m_configCombo->SetSelection(index);
             }
         }
@@ -604,16 +689,14 @@ void CompilerManager::populateConfigurationCombo() const {
         return;
     }
     m_configCombo->Clear();
-    // The dropdown contents are driven by the active project: Ephemeral
-    // projects pass the catalog's menu-visible compiler configurations
-    // through. The project's pinned slug is forwarded so a
-    // hidden-but-selected entry still appears.
+    // The project passes the catalog's menu-visible compiler configurations
+    // through. Its pinned slug is forwarded so a hidden-but-selected entry
+    // still appears.
     auto* project = configurationProject();
     if (project == nullptr) {
         return;
     }
-    const auto keepSlug = m_catalog->resolveByPinnedSlug(project->getConfigurationSlug(*m_lastActiveDoc)).slug;
-    for (const auto* cfg : project->getMenuConfigurations(keepSlug)) {
+    for (const auto* cfg : project->getMenuConfigurations(currentSlug(*project))) {
         m_configCombo->Append(cfg->displayName, new wxStringClientData(cfg->slug));
     }
 }
@@ -632,8 +715,7 @@ auto CompilerManager::comboIndexForSlug(const wxString& slug) const -> int {
 }
 
 void CompilerManager::onConfigurationComboSelected() const {
-    auto* project = configurationProject();
-    if (project == nullptr || m_configCombo == nullptr) {
+    if (configurationProject() == nullptr || m_configCombo == nullptr) {
         return;
     }
     const auto sel = m_configCombo->GetSelection();
@@ -641,16 +723,17 @@ void CompilerManager::onConfigurationComboSelected() const {
         return;
     }
     if (const auto* data = dynamic_cast<wxStringClientData*>(m_configCombo->GetClientObject(static_cast<unsigned>(sel)))) {
-        setDocumentConfiguration(*m_lastActiveDoc, data->GetData());
+        setConfiguration(data->GetData());
     }
 }
 
 auto CompilerManager::configurationStatusLabel() const -> wxString {
-    auto* project = configurationProject();
-    if (project == nullptr) {
-        return wxString {};
-    }
-    return m_catalog->resolveByPinnedSlug(project->getConfigurationSlug(*m_lastActiveDoc)).displayName;
+    const auto* project = configurationProject();
+    return project != nullptr ? project->getCompilerConfig(m_lastActiveDoc).displayName : wxString {};
+}
+
+auto CompilerManager::currentSlug(const ProjectBase& project) const -> wxString {
+    return project.getCompilerConfig(m_lastActiveDoc).slug;
 }
 
 auto CompilerManager::buildConfigurationMenu() const -> std::unique_ptr<wxMenu> {
@@ -659,25 +742,24 @@ auto CompilerManager::buildConfigurationMenu() const -> std::unique_ptr<wxMenu> 
     if (project == nullptr) {
         return menu;
     }
-    const auto currentSlug = m_catalog->resolveByPinnedSlug(project->getConfigurationSlug(*m_lastActiveDoc)).slug;
+    const auto current = currentSlug(*project);
     // Menu item ID = base + the slug's index within `catalog().all()`,
     // not within the filtered subset — that way the ID still maps back
     // through `catalog().at()` in `applyConfigurationMenuSelection` even
     // though some entries were skipped.
-    for (const auto* cfg : project->getMenuConfigurations(currentSlug)) {
+    for (const auto* cfg : project->getMenuConfigurations(current)) {
         const auto catalogIndex = m_catalog->indexOf(cfg->slug);
         auto* item = menu->AppendRadioItem(kStatusMenuIdBase + catalogIndex, cfg->displayName);
-        item->Check(cfg->slug == currentSlug);
+        item->Check(cfg->slug == current);
     }
     return menu;
 }
 
 void CompilerManager::applyConfigurationMenuSelection(const int menuId) const {
-    auto* project = configurationProject();
-    if (project == nullptr) {
+    if (configurationProject() == nullptr) {
         return;
     }
     if (const auto* cfg = m_catalog->at(menuId - kStatusMenuIdBase)) {
-        setDocumentConfiguration(*m_lastActiveDoc, cfg->slug);
+        setConfiguration(cfg->slug);
     }
 }

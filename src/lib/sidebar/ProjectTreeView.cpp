@@ -43,12 +43,18 @@ auto extensionFor(const Project::Action kind) -> wxString {
     return kind == Project::Action::AddHeaderFile ? ".bi" : ".bas";
 }
 
-/// Leave only what works on a file or folder that is not on disk: Remove, and
-/// the submenu that copies its path.
+constexpr auto menuId(const Project::Action action) -> int {
+    return kMenuActionBase + static_cast<int>(action);
+}
+
+/// Leave only what works on a file or folder that is not on disk: Remove, the
+/// build settings, and the submenu that copies its path.
 void disableDiskItems(const wxMenu& menu) {
-    constexpr int kRemove = kMenuActionBase + static_cast<int>(Project::Action::Remove);
+    constexpr std::array kept {
+        menuId(Project::Action::Remove), menuId(Project::Action::SetMainFile), menuId(Project::Action::ExcludeFromBuild)
+    };
     for (auto* item : menu.GetMenuItems()) {
-        if (!item->IsSeparator() && !item->IsSubMenu() && item->GetId() != kRemove) {
+        if (!item->IsSeparator() && !item->IsSubMenu() && std::ranges::find(kept, item->GetId()) == kept.end()) {
             item->Enable(false);
         }
     }
@@ -134,7 +140,7 @@ void ProjectTreeView::sync() {
     std::vector<Node::Id> expanded;
     collectExpanded(root, expanded);
     const auto* selected = nodeFor(GetSelection());
-    m_missing = m_project.findMissing();
+    readFileStates();
 
     const FreezeLock freeze { this };
     if (!GetRootItem().IsOk()) {
@@ -196,41 +202,62 @@ void ProjectTreeView::updateItem(const wxTreeItemId& item, const Node& node) {
         SetItemText(item, label);
     }
     if (const auto icon = iconFor(node); GetItemImage(item) != icon) {
-        const bool missing = m_missing.contains(node.id);
         SetItemImage(item, icon);
         if (node.isFolder() && node.parent != nullptr) {
-            SetItemImage(item, missing ? icon : FileIcons::folder(true), wxTreeItemIcon_Expanded);
+            SetItemImage(item, m_missing.contains(node.id) ? icon : FileIcons::folder(true), wxTreeItemIcon_Expanded);
         }
-        if (missing) {
-            const bool isDark = GetBackgroundColour().GetLuminance() < 0.5;
-            SetItemTextColour(item, wxColour(isDark ? kMissingOnDark : kMissingOnLight));
-        } else if (GetItemTextColour(item).IsOk()) {
-            SetItemTextColour(item, wxNullColour);
-        }
+    }
+    if (const auto colour = colourFor(node); GetItemTextColour(item) != colour) {
+        SetItemTextColour(item, colour);
+    }
+    if (const bool isMain = node.id == m_mainFile; IsBold(item) != isMain) {
+        SetItemBold(item, isMain);
     }
 }
 
-void ProjectTreeView::updateMissing() {
-    const auto previous = std::exchange(m_missing, m_project.findMissing());
-    for (const auto* ids : { &previous, &std::as_const(m_missing) }) {
-        for (const auto id : *ids) {
-            if (const auto it = m_nodeToItem.find(id); it != m_nodeToItem.end()) {
-                updateItem(it->second, *m_project.findNode(id));
-            }
-        }
-    }
-}
-
-void ProjectTreeView::onFileSaved(const Node& node) {
+auto ProjectTreeView::colourFor(const Node& node) const -> wxColour {
     if (m_missing.contains(node.id)) {
-        updateMissing();
+        const bool isDark = GetBackgroundColour().GetLuminance() < 0.5;
+        return wxColour(isDark ? kMissingOnDark : kMissingOnLight);
+    }
+    const bool isBuilt = node.isFolder() ? !m_project.isExcluded(&node) : m_modules.contains(node.id) || !Project::isSource(node);
+    return isBuilt ? wxNullColour : wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT);
+}
+
+void ProjectTreeView::readFileStates() {
+    m_missing = m_project.findMissing();
+    const auto modules = m_project.getModules();
+    m_modules.clear();
+    for (const auto* file : modules) {
+        m_modules.insert(file->id);
+    }
+    const auto* main = m_project.getMainFile(modules);
+    m_mainFile = main != nullptr ? main->id : Node::Id {};
+}
+
+void ProjectTreeView::updateFileStates() {
+    readFileStates();
+    for (const auto& [id, item] : m_nodeToItem) {
+        if (const auto* node = m_project.findNode(id)) {
+            updateItem(item, *node);
+        }
+    }
+}
+
+void ProjectTreeView::onFileSaved() {
+    if (!std::exchange(m_updatePending, true)) {
+        // Dropped when the tree is destroyed, which is before the project is.
+        CallAfter([this] {
+            m_updatePending = false;
+            updateFileStates();
+        });
     }
 }
 
 void ProjectTreeView::onActivateApp(wxActivateEvent& event) {
     event.Skip();
     if (event.GetActive()) {
-        updateMissing();
+        updateFileStates();
     }
 }
 
@@ -313,6 +340,10 @@ auto ProjectTreeView::labelFor(const Action action) const -> wxString {
         return m_ctx.tr("project.menu.rename") + "\tF2";
     case Action::Remove:
         return m_ctx.tr("project.menu.remove") + "\tDel";
+    case Action::SetMainFile:
+        return m_ctx.tr("project.menu.setMainFile");
+    case Action::ExcludeFromBuild:
+        return m_ctx.tr("project.menu.excludeFromBuild");
     case Action::Settings:
         return m_ctx.tr("project.menu.settings");
     }
@@ -333,7 +364,7 @@ void ProjectTreeView::openFile(const Node& node) {
         m_actions.open(pathOf(node));
         return;
     }
-    updateMissing();
+    updateFileStates();
     if (auto* doc = node.document(); doc->hasView()) { // its text is still there
         m_ctx.getDocumentManager().openEditorFor(*doc);
     } else {
@@ -352,7 +383,7 @@ void ProjectTreeView::onItemMenu(wxTreeEvent& event) {
     const auto append = [&](const std::initializer_list<Action> group) {
         for (const auto action : group) {
             if (m_project.supports(node, action)) {
-                menu.Append(kMenuActionBase + static_cast<int>(action), labelFor(action));
+                menu.Append(menuId(action), labelFor(action));
             }
         }
     };
@@ -363,6 +394,7 @@ void ProjectTreeView::onItemMenu(wxTreeEvent& event) {
     } else {
         m_actions.appendOpenItems(menu, pathOf(*node));
     }
+    appendBuildItems(menu, *node);
     menu.AppendSeparator();
     append({ Action::Rename, Action::Remove });
     menu.AppendSeparator();
@@ -375,6 +407,23 @@ void ProjectTreeView::onItemMenu(wxTreeEvent& event) {
         disableDiskItems(menu);
     }
     PopupMenu(&menu);
+}
+
+void ProjectTreeView::appendBuildItems(wxMenu& menu, const Node& node) const {
+    const bool canBeMain = m_project.supports(&node, Action::SetMainFile);
+    const bool canBeExcluded = m_project.supports(&node, Action::ExcludeFromBuild);
+    if (canBeMain || canBeExcluded) {
+        menu.AppendSeparator();
+    }
+    if (canBeMain) {
+        menu.AppendCheckItem(menuId(Action::SetMainFile), labelFor(Action::SetMainFile))
+            ->Check(m_project.getChosenMainFile() == &node);
+    }
+    if (canBeExcluded) {
+        auto* item = menu.AppendCheckItem(menuId(Action::ExcludeFromBuild), labelFor(Action::ExcludeFromBuild));
+        item->Check(m_project.isExcluded(&node));
+        item->Enable(!m_project.isExcluded(node.parent)); // else the folder has the say
+    }
 }
 
 void ProjectTreeView::onMenuAction(wxCommandEvent& event) {
@@ -431,6 +480,12 @@ void ProjectTreeView::runAction(const Action action, Node* node) {
         break;
     case Action::Remove:
         removeNode(node);
+        break;
+    case Action::SetMainFile:
+        m_project.setMainFile(m_project.getChosenMainFile() == node ? nullptr : node);
+        break;
+    case Action::ExcludeFromBuild:
+        m_project.setExcluded(node, !node->excluded);
         break;
     case Action::Settings:
         openSettings();
@@ -823,7 +878,7 @@ auto ProjectTreeView::endDrag() -> std::optional<Drag> {
             SetItemDropHighlight(itemFor(*target), false);
         }
         if (const auto* source = m_project.findNode(drag->source)) {
-            SetItemTextColour(itemFor(*source), wxNullColour);
+            updateItem(itemFor(*source), *source); // gives it its colour back
             SelectItem(itemFor(*source));
         }
         SetCursor(wxNullCursor);

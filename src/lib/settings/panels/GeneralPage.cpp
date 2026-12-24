@@ -117,6 +117,7 @@ GeneralPage::GeneralPage(Context& ctx, wxWindow* parent)
     m_splashScreen = cfg.get_or("general.splashScreen", true);
     m_configurationInStatusBar = cfg.get_or("commands.configurationInStatusBar", false);
     m_checkUpdatesOnLoad = cfg.get_or("update.checkOnStartup", true);
+    m_askToSaveProject = !cfg.get_or("alerts.ignore.saveProjectFiles", false);
     m_language = currentLocaleFileName(cfg);
     m_appearance = cfg.get_or("appearance", "");
 }
@@ -240,6 +241,7 @@ void GeneralPage::create() {
             checkBox(m_splashScreen, tr("dialogs.settings.general.splashScreen"));
             checkBox(m_checkUpdatesOnLoad, tr("dialogs.settings.general.checkUpdatesOnLoad"));
             checkBox(m_configurationInStatusBar, tr("dialogs.settings.general.configurationInStatusBar"));
+            checkBox(m_askToSaveProject, tr("dialogs.settings.general.askToSaveProject"));
         });
     });
 
@@ -272,6 +274,7 @@ void GeneralPage::apply() {
     cfg["general"]["splashScreen"] = m_splashScreen;
     cfg["commands"]["configurationInStatusBar"] = m_configurationInStatusBar;
     cfg["update"]["checkOnStartup"] = m_checkUpdatesOnLoad;
+    cfg["alerts"]["ignore"]["saveProjectFiles"] = !m_askToSaveProject;
 
     // Appearance is read once at startup (wx can't switch it once windows
     // are shown), so a change is saved now and applies on the next start —

@@ -10,6 +10,7 @@
 #include "analyses/lexer/StyleLexer.hpp"
 #include "analyses/lexer/StyledSource.hpp"
 #include "analyses/symbols/SymbolTable.hpp"
+#include "compiler/CompilerConfigCatalog.hpp"
 #include "config/ConfigManager.hpp"
 #include "document/Document.hpp"
 #include "document/DocumentIO.hpp"
@@ -91,16 +92,12 @@ void collectMissing(const Project::Node& folder, std::unordered_set<Project::Nod
     }
 }
 
-auto isBasFile(const Project::Node& node) -> bool {
-    return node.isFile() && toWxString(node.path.extension()).IsSameAs(".bas", false);
-}
-
 // Add the files below `folder` that may hold code, in the order of the tree.
 void collectSources(const Project::Node& folder, std::vector<const Project::Node*>& files) {
     for (const auto* child : folder.getFolder()->children) {
         if (child->isFolder()) {
             collectSources(*child, files);
-        } else if (isBasFile(*child) || child->document()->getType() == DocumentType::FreeBASIC) {
+        } else if (Project::isSource(*child) || child->document()->getType() == DocumentType::FreeBASIC) {
             files.push_back(child);
         }
     }
@@ -121,7 +118,9 @@ auto scanIncludes(const Document& doc) -> std::optional<std::vector<wxString>> {
     if (last.empty()) {
         return std::vector<wxString> {};
     }
-    source.erase(std::ranges::find(last.end(), source.end(), '\n'), source.end());
+    const auto name = std::ranges::find(last.end(), source.end(), '"'); // may be on one of the next lines
+    source.erase(std::ranges::find(name, source.end(), '\n'), source.end());
+    source += '\n'; // the lexer needs it to finish the last line
 
     MemoryDocument text;
     text.Set(std::move(source));
@@ -153,6 +152,30 @@ auto followLinks(const FileLinks& links, const Project::Node* start) -> std::uno
         }
     }
     return found;
+}
+
+// The file name of an output. It depends on the platform that is built for, which
+// so far is the one that FBIde runs on.
+auto outputFileName(const wxString& name, const BuildSettings::OutputType type) -> wxString {
+    switch (type) {
+    case BuildSettings::OutputType::Executable:
+#ifdef __WXMSW__
+        return name + ".exe";
+#else
+        return name;
+#endif
+    case BuildSettings::OutputType::StaticLibrary:
+        return "lib" + name + ".a";
+    case BuildSettings::OutputType::DynamicLibrary:
+#if defined(__WXMSW__)
+        return name + ".dll";
+#elif defined(__WXOSX__)
+        return "lib" + name + ".dylib";
+#else
+        return "lib" + name + ".so";
+#endif
+    }
+    return name;
 }
 
 } // namespace
@@ -613,6 +636,7 @@ void Project::destroySubtree(Node* node) {
 void Project::setBuildSettings(BuildSettings settings) {
     if (settings != m_buildSettings) {
         m_buildSettings = std::move(settings);
+        m_artefact.clear(); // no longer what a build makes
         changed();
     }
 }
@@ -626,19 +650,18 @@ void Project::setMainFile(const Node* file) {
 }
 
 auto Project::usableMainFile() const -> const Node* {
-    const bool usable = m_mainFile != nullptr && isBasFile(*m_mainFile)
+    const bool usable = m_mainFile != nullptr && isSource(*m_mainFile)
                      && m_buildSettings.type != BuildSettings::OutputType::StaticLibrary;
     return usable ? m_mainFile : nullptr;
 }
 
-auto Project::getMainFile() const -> const Node* {
+auto Project::getMainFile(const std::vector<const Node*>& modules) const -> const Node* {
     if (m_buildSettings.type == BuildSettings::OutputType::StaticLibrary) {
         return nullptr;
     }
     if (const auto* chosen = usableMainFile()) {
         return chosen;
     }
-    const auto modules = getModules();
     if (modules.size() == 1) {
         return modules.front();
     }
@@ -663,6 +686,10 @@ void Project::setExcluded(Node* node, const bool excluded) {
         node->excluded = excluded;
         changed();
     }
+}
+
+auto Project::isSource(const Node& node) -> bool {
+    return node.isFile() && toWxString(node.path.extension()).IsSameAs(".bas", false);
 }
 
 auto Project::getModules() const -> std::vector<const Node*> {
@@ -723,7 +750,7 @@ auto Project::findModules(const std::vector<const Node*>& files) const -> std::v
         });
     };
     for (const auto* file : files) {
-        if (file == main || (isBasFile(*file) && !isExcluded(file) && !isIncluded(file))) {
+        if (file == main || (isSource(*file) && !isExcluded(file) && !isIncluded(file))) {
             modules.push_back(file);
         }
     }
@@ -773,6 +800,13 @@ auto Project::resolveInclude(const wxString& target, const std::vector<fs::path>
     return nullptr;
 }
 
+auto Project::getOutputPath() const -> fs::path {
+    const auto& layer = m_buildSettings.all;
+    const auto name = layer.name.empty() ? toWxString(m_projectFile.stem()) : layer.name;
+    const auto file = toFsPath(outputFileName(name, m_buildSettings.type));
+    return (m_root->path / toFsPath(layer.output) / file).lexically_normal();
+}
+
 auto Project::supports(const Node* node, const Action action) const -> bool {
     assert(node != nullptr);
     switch (action) {
@@ -785,6 +819,11 @@ auto Project::supports(const Node* node, const Action action) const -> bool {
         return true;
     case Action::Remove:
         return node != m_root;
+    case Action::SetMainFile:
+        return isSource(*node) && m_buildSettings.type != BuildSettings::OutputType::StaticLibrary;
+    case Action::ExcludeFromBuild:
+        // The main file is always compiled.
+        return node != m_root && (node->isFolder() || isSource(*node)) && node != usableMainFile();
     case Action::Settings:
         return node == m_root;
     }
@@ -812,14 +851,25 @@ auto Project::getDocuments() const -> std::vector<Document*> {
     return result;
 }
 
-auto Project::getSources() const -> std::vector<Document*> {
-    std::vector<Document*> result;
-    for (const auto& node : m_nodes | std::views::values) {
-        if (isBasFile(*node)) {
-            result.push_back(node->document());
-        }
+auto Project::getConfigurationSlug(const Document* /*doc*/) const -> std::optional<wxString> {
+    return m_options.configuration.empty() ? std::nullopt : std::optional { m_options.configuration };
+}
+
+void Project::setConfigurationSlug(const Document* /*doc*/, std::optional<wxString> slug) {
+    auto options = m_options;
+    options.configuration = std::move(slug).value_or(wxString {});
+    setOptions(std::move(options));
+}
+
+auto Project::getMenuConfigurations(const wxString& alwaysInclude) const -> std::vector<const ResolvedCompilerConfig*> {
+    return catalog().menuConfigs(alwaysInclude);
+}
+
+auto Project::getCapabilities() const -> std::uint8_t {
+    if (m_buildSettings.type != BuildSettings::OutputType::Executable) {
+        return +Capability::Compile;
     }
-    return result;
+    return +Capability::Compile | +Capability::CompileAndRun | +Capability::Run;
 }
 
 // --- Persistence -----------------------------------------------------------

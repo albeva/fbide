@@ -46,7 +46,23 @@ public:
     }
 };
 
+// Plays the part of a compiler for the tests of AsyncProcess: writes `count` lines
+// to each of stdout and stderr, in turns, and creates the file `done` at the end.
+// With a count of 0 it never stops.
+auto writeOutput(const int count, const char* done) -> int {
+    for (int line = 1; count == 0 || line <= count; line++) {
+        std::fprintf(stdout, "out %d gr\xC3\xBC\xC3\x9F \xE6\x97\xA5\xE6\x9C\xAC\n", line);
+        std::fprintf(stderr, "err %d gr\xC3\xBC\xC3\x9F \xE6\x97\xA5\xE6\x9C\xAC\n", line);
+    }
+    std::fputs("no line end", stdout);
+    std::ofstream { done } << "done";
+    return 7;
+}
+
 auto main(int argc, char** argv) -> int {
+    if (argc == 4 && std::string_view(argv[1]) == "--write-output") {
+        return writeOutput(std::atoi(argv[2]), argv[3]);
+    }
     ::testing::InitGoogleTest(&argc, argv);
     ::testing::AddGlobalTestEnvironment(new WxTestEnvironment);
     return RUN_ALL_TESTS();

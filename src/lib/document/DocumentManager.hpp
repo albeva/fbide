@@ -103,6 +103,10 @@ public:
     /// Save all modified documents. Returns false if any save was cancelled.
     auto saveAllFiles() -> bool;
 
+    /// Save those of `docs` that are modified. Returns false, leaving the rest
+    /// unsaved, if a save fails or is cancelled.
+    auto saveFiles(const std::vector<Document*>& docs) -> bool;
+
     /// Close a document. Returns false if user cancelled (unsaved changes).
     auto closeFile(Document& doc) -> bool;
 
@@ -296,10 +300,6 @@ public:
     void setMinimapVisible(bool visible);
 
 private:
-    /// Save those of `docs` that are modified. Returns false, leaving the rest
-    /// unsaved, if a save fails or is cancelled.
-    auto saveFiles(const std::vector<Document*>& docs) -> bool;
-
     /// Config-derived default encoding used for freshly opened files.
     [[nodiscard]] auto defaultEncoding() const -> TextEncoding;
 

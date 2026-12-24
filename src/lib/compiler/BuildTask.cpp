@@ -6,8 +6,6 @@
 //
 #include "BuildTask.hpp"
 #include <cmake/config.hpp>
-#include "CompileCommand.hpp"
-#include "CompilerConfigCatalog.hpp"
 #include "CompilerManager.hpp"
 #include "FbcOutput.hpp"
 #include "RunCommand.hpp"
@@ -20,18 +18,86 @@
 #include "ui/CompilerLog.hpp"
 #include "ui/OutputConsole.hpp"
 #include "ui/UIManager.hpp"
-#include "workspace/ProjectBase.hpp"
 #include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
+
+// ---------------------------------------------------------------------------
+// Compile job
+// ---------------------------------------------------------------------------
+
+auto CompileJob::forFile(const wxString& source) -> CompileJob {
+    wxFileName exe(source);
+    const auto ext = exe.GetExt().Lower();
+    if (ext == "bas" || ext == "bi") {
+#ifdef __WXMSW__
+        exe.SetExt("exe");
+#else
+        exe.SetExt("");
+#endif
+    }
+    return {
+        .command = CompileCommand::makeDefault(source),
+        .directory = wxPathOnly(source),
+        .output = exe.GetFullPath(),
+    };
+}
+
+auto CompileJob::forProject(
+    const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main
+) -> CompileJob {
+    if (const auto it = std::ranges::find(modules, main); it != modules.end()) {
+        std::rotate(modules.begin(), it, std::next(it));
+    }
+
+    const auto& root = project.getRoot()->path;
+    const auto relative = [&root](const std::filesystem::path& path) {
+        const auto result = path.lexically_relative(root);
+        return toWxString(result.empty() ? path : result); // empty: on another drive
+    };
+    std::vector<wxString> arguments;
+    switch (project.getBuildSettings().type) {
+    case BuildSettings::OutputType::Executable:
+        break;
+    case BuildSettings::OutputType::StaticLibrary:
+        arguments.emplace_back("-lib");
+        break;
+    case BuildSettings::OutputType::DynamicLibrary:
+        arguments.emplace_back("-dll");
+        break;
+    }
+    const auto output = project.getOutputPath();
+    arguments.emplace_back("-x");
+    arguments.push_back(relative(output));
+    for (const auto* module : modules) {
+        arguments.push_back(relative(module->path));
+    }
+    return {
+        .command = CompileCommand::makeProject(std::move(arguments)),
+        .directory = toWxString(root),
+        .output = toWxString(output),
+    };
+}
+
+auto fbide::findNameClash(const std::vector<const Project::Node*>& modules, const Project::Node& main) -> const Project::Node* {
+    const auto it = std::ranges::find_if(modules, [&main](const Project::Node* module) {
+        return module != &main && module->path.stem() == main.path.stem();
+    });
+    return it != modules.end() ? *it : nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// Construction
+// ---------------------------------------------------------------------------
 
 auto BuildTask::compilerLog() const -> CompilerLog& {
     return m_ctx.getUIManager().getCompilerLog();
 }
 
-BuildTask::BuildTask(Context& ctx, ProjectBase& project, Document& source)
+BuildTask::BuildTask(Context& ctx, ProjectBase& project, Document* source)
 : m_ctx(ctx)
 , m_project(&project)
-, m_document(&source)
+, m_projectId(project.getId())
+, m_document(source)
 , m_config(project.getCompilerConfig(source)) {}
 
 BuildTask::~BuildTask() {
@@ -44,16 +110,16 @@ BuildTask::~BuildTask() {
 // Public API
 // ---------------------------------------------------------------------------
 
-void BuildTask::compile(const wxString& sourceFile) {
+void BuildTask::compile(const CompileJob& job) {
     m_shouldRun = false;
     m_isQuickRun = false;
-    startCompiler(sourceFile);
+    startCompiler(job);
 }
 
-void BuildTask::compileAndRun(const wxString& sourceFile, const bool quickRun) {
+void BuildTask::compileAndRun(const CompileJob& job, const bool quickRun) {
     m_shouldRun = true;
     m_isQuickRun = quickRun;
-    startCompiler(sourceFile);
+    startCompiler(job);
 }
 
 void BuildTask::run(const wxString& executablePath, const bool quickRun) {
@@ -91,14 +157,14 @@ void BuildTask::run(const wxString& executablePath, const bool quickRun) {
 // Compile pipeline
 // ---------------------------------------------------------------------------
 
-void BuildTask::startCompiler(const wxString& sourceFile) {
+void BuildTask::startCompiler(const CompileJob& job) {
     auto* project = getProject();
     if (project == nullptr) {
         return;
     }
 
-    m_sourceFile = sourceFile;
-    m_buildDir = wxPathOnly(sourceFile);
+    m_buildDir = job.directory;
+    m_compiledFile = job.output;
 
     // Prepare UI
     auto& ui = m_ctx.getUIManager();
@@ -109,7 +175,7 @@ void BuildTask::startCompiler(const wxString& sourceFile) {
     // half-apply across compile and run steps. Validation (reachable fbc
     // + non-empty template) is done up front in CompilerManager via
     // ensureCompilable before this task is created.
-    const auto cmdStr = CompileCommand::makeDefault(sourceFile).build(m_config, m_ctx.getConfigManager());
+    const auto cmdStr = job.command.build(m_config, m_ctx.getConfigManager());
 
     compilerLog().clear();
     compilerLog().add(CompilerLogSection::CompilerCommand, cmdStr);
@@ -162,7 +228,6 @@ void BuildTask::onCompileFinished(const ProcessResult& result) {
         return;
     }
 
-    m_compiledFile = deriveExecutablePath(m_sourceFile);
     auto generatedLine = m_ctx.tr("dialogs.log.generatedExecutable");
     generatedLine.Replace("{path}", m_compiledFile);
     compilerLog().add(
@@ -172,15 +237,16 @@ void BuildTask::onCompileFinished(const ProcessResult& result) {
 
     appendSystemInfo();
 
-    // Record the produced executable against the document it was built from, so
+    // Record the produced executable with the project it was built for, so
     // subsequent run() invocations (without a fresh compile) can find it. The
     // user may have switched to another document while the compiler ran.
-    if (const auto* doc = getDocument()) {
-        doc->getProject()->setArtefact(*doc, toFsPath(m_compiledFile));
+    auto* project = getProject();
+    if (project != nullptr) {
+        project->setArtefact(getDocument(), toFsPath(m_compiledFile));
     }
 
-    if (!m_shouldRun) {
-        clearStatus(); // compile-only: nothing more runs
+    if (!m_shouldRun || project == nullptr) {
+        clearStatus(); // compile-only, or closed since: nothing more runs
         return;
     }
 
@@ -242,7 +308,7 @@ void BuildTask::showErrors(const wxArrayString& output) {
     const auto thaw = FreezeLock(&console);
 
     const auto directory = toFsPath(m_buildDir);
-    bool navigated = false;
+    bool navigated = getProject() == nullptr; // closed since: leave its files closed
 
     for (const auto& line : output) {
         if (line.empty()) {
@@ -268,19 +334,6 @@ void BuildTask::showErrors(const wxArrayString& output) {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-auto BuildTask::deriveExecutablePath(const wxString& sourceFile) -> wxString {
-    wxFileName exe(sourceFile);
-    const auto ext = exe.GetExt().Lower();
-    if (ext == "bas" || ext == "bi") {
-#ifdef __WXMSW__
-        exe.SetExt("exe");
-#else
-        exe.SetExt("");
-#endif
-    }
-    return exe.GetFullPath();
-}
 
 auto BuildTask::buildRunCommand(const wxString& executablePath) const -> wxString {
     // The resolved config (captured at construction) carries the run
@@ -325,7 +378,7 @@ void BuildTask::cleanupTempFiles() {
 }
 
 auto BuildTask::getProject() const -> ProjectBase* {
-    return m_ctx.getWorkspaceManager().contains(m_project) ? m_project : nullptr;
+    return m_ctx.getWorkspaceManager().contains(m_project) && m_project->getId() == m_projectId ? m_project : nullptr;
 }
 
 auto BuildTask::getDocument() const -> Document* {

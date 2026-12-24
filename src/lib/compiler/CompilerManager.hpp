@@ -6,14 +6,15 @@
 //
 #pragma once
 #include "pch.hpp"
+#include "workspace/Project.hpp"
 
 namespace fbide {
 class BuildTask;
+struct CompileJob;
 class CompilerConfigCatalog;
 struct ResolvedCompilerConfig;
 class Document;
 class Context;
-class ProjectBase;
 class AsyncProcess;
 #ifdef __WXMSW__
 class FbcAsyncDetect;
@@ -30,7 +31,9 @@ class FbcAsyncDetect;
  * **Threading:** UI thread only. `BuildTask` spawns `AsyncProcess`,
  * which is async with a UI-thread callback — there is no
  * compiler-side worker.
- * **Single in-flight:** while a task is running, the active-document
+ * **What is built:** the active standalone file, or the open project when
+ * one of its files or no file at all is active.
+ * **Single in-flight:** while a task is running, the active-project
  * guard reports none, so a new build can't start and `m_task` is only
  * ever replaced when idle. Two builds cannot race. Shutdown kills an
  * in-flight build explicitly (`UIManager::onClose` → `killProcess`);
@@ -48,10 +51,10 @@ public:
     /// Out-of-line so the destructor sees the full `BuildTask` definition.
     ~CompilerManager();
 
-    /// Compile the active document.
+    /// Compile the active document or project.
     void compile();
 
-    /// Compile and run the active document.
+    /// Compile and run the active document or project.
     void compileAndRun();
 
     /// Run the previously compiled executable (or offer to compile first).
@@ -141,11 +144,6 @@ public:
     [[nodiscard]] auto catalog() -> CompilerConfigCatalog& { return *m_catalog; }
     [[nodiscard]] auto catalog() const -> const CompilerConfigCatalog& { return *m_catalog; }
 
-    /// Apply the "matches active → empty" normalisation and store the
-    /// resulting selection for `doc` with its project. The configuration
-    /// dropdown handlers are the only callers.
-    void setDocumentConfiguration(Document& doc, const wxString& pickedSlug) const;
-
     /// Create the toolbar configuration combobox and sync it to the
     /// active document. Called by `UIManager::configureToolBar` when it
     /// sees the reserved `CommandId::Configuration` entry — but only in
@@ -173,9 +171,9 @@ public:
     /// selection and enabled state.
     void onActiveDocumentChanged(Document* doc);
 
-    /// Resolve the display label for the active document's
-    /// configuration (empty when the active document isn't a
-    /// FreeBASIC source — the status-bar selector hides in that case).
+    /// Resolve the display label for the configuration of the active
+    /// document or project (empty when that is a standalone file other
+    /// than a FreeBASIC source — the status-bar selector hides in that case).
     [[nodiscard]] auto configurationStatusLabel() const -> wxString;
 
     /// Build a popup menu listing every catalog entry as a radio item
@@ -193,28 +191,58 @@ public:
     static constexpr int kStatusMenuIdBase = wxID_HIGHEST + 10500;
 
 private:
-    /// Get the active project to build, or nullptr if unavailable
+    /// Get the active project if it supports `action`, or nullptr if not
     /// (no active project, or a build is already in-flight).
-    [[nodiscard]] auto getActiveProject() -> ProjectBase*;
+    [[nodiscard]] auto getActiveProject(ProjectBase::Capability action) const -> ProjectBase*;
 
-    /// Ensure every bound document in `project` is saved. Returns
-    /// false if any save was cancelled or skipped.
-    auto ensureSaved(ProjectBase& project) -> bool;
+    /// Compile what is active, and run it if wanted.
+    void build(bool run);
 
-    /// The project whose compiler configuration the dropdown reflects:
-    /// the active document's project when it is an ephemeral (FreeBASIC)
-    /// project, else `nullptr`. Persistent projects don't drive the
-    /// configuration UI yet. Read live from the active document so the
-    /// dropdown always tracks the current build target.
+    /// The job of building `project` with one call of fbc, once its files are
+    /// saved. Asks for the main file when there is no telling. Returns nullopt
+    /// when the user cancelled, or was told why it can't be built.
+    [[nodiscard]] auto prepareProject(Project& project) const -> std::optional<CompileJob>;
+
+    /// Let the user choose the main file of `project` from its `modules`, and
+    /// store the answer. Null when cancelled.
+    [[nodiscard]] auto askMainFile(Project& project, const std::vector<const Project::Node*>& modules) const -> const Project::Node*;
+
+    /// Whether `project`, which had this `id`, is still the open one. While a message
+    /// box is shown another FBIde can have a file opened here that replaces it.
+    [[nodiscard]] auto isOpen(const Project& project, ProjectBase::Id id) const -> bool;
+
+    /// Tell the user why `project` can't be built.
+    void showBuildProblem(const wxString& message) const;
+
+    /// Ensure the standalone file `doc` is saved. Returns false if that was
+    /// cancelled or skipped.
+    [[nodiscard]] auto ensureSaved(Document& doc) const -> bool;
+
+    /// The same for all open files of `project`, with one question that the
+    /// user can turn off.
+    [[nodiscard]] auto ensureSaved(const Project& project) const -> bool;
+
+    /// The project whose compiler configuration the dropdown reflects: that
+    /// of the active document, or the open one without a document. `nullptr`
+    /// for a standalone file that isn't FreeBASIC. Read live from the active
+    /// document so the dropdown always tracks the current build target.
     [[nodiscard]] auto configurationProject() const -> ProjectBase*;
+
+    /// Slug of the configuration that builds the active document or
+    /// `project`, which is `configurationProject()`.
+    [[nodiscard]] auto currentSlug(const ProjectBase& project) const -> wxString;
+
+    /// Apply the "matches active → empty" normalisation and store the
+    /// resulting selection with the active document or project. The
+    /// configuration dropdown handlers are the only callers.
+    void setConfiguration(const wxString& pickedSlug) const;
 
     /// Rebuild the combobox display names from the current catalog
     /// state. Item order mirrors `catalog().all()`, so a selection index
     /// maps straight back through `catalog().at()`.
     void populateConfigurationCombo() const;
 
-    /// React to the user picking an entry in the toolbar combobox —
-    /// apply the normalisation and store on the active document.
+    /// React to the user picking an entry in the toolbar combobox.
     void onConfigurationComboSelected() const;
 
     /// Look up a combobox item index by slug — uses the per-item

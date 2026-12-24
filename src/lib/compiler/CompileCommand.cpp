@@ -11,6 +11,16 @@
 #include "utils/PathConversions.hpp"
 using namespace fbide;
 
+namespace {
+// Quotes also what only means something to a shell: a template may start one.
+auto quoteIfNeeded(const wxString& argument) -> wxString {
+    const bool plain = !argument.empty() && std::ranges::all_of(argument.utf8_string(), [](const char ch) {
+        return std::isalnum(static_cast<unsigned char>(ch)) != 0 || std::string_view("-_./\\:=").contains(ch);
+    });
+    return plain ? argument : "\"" + escapeQuotes(argument) + "\"";
+}
+} // namespace
+
 auto CompileCommand::build(const ResolvedCompilerConfig& cfg, const ConfigManager& cm) const -> wxString {
     wxFileName path { toWxString(cfg.path) };
     path.MakeAbsolute(toWxString(cm.getAppDir()));
@@ -21,7 +31,16 @@ auto CompileCommand::build(const wxString& compileTemplate, const wxString& comp
     auto cmd = compileTemplate;
 
     cmd.Replace("<$fbc>", escapeQuotes(compiler));
-    cmd.Replace("<$file>", escapeQuotes(m_sourceFile));
+    if (m_arguments.empty()) {
+        cmd.Replace("<$file>", escapeQuotes(m_sourceFile));
+    } else {
+        wxString arguments;
+        for (const auto& argument : m_arguments) {
+            arguments += (arguments.empty() ? "" : " ") + quoteIfNeeded(argument);
+        }
+        cmd.Replace("\"<$file>\"", arguments);
+        cmd.Replace("<$file>", arguments);
+    }
 
     return cmd.Strip(wxString::both);
 }
@@ -30,6 +49,23 @@ auto CompileCommand::makeDefault(const wxString& sourceFile) -> CompileCommand {
     CompileCommand cmd;
     cmd.setSourceFile(sourceFile);
     return cmd;
+}
+
+auto CompileCommand::makeProject(std::vector<wxString> arguments) -> CompileCommand {
+    CompileCommand cmd;
+    cmd.m_arguments = std::move(arguments);
+    return cmd;
+}
+
+auto CompileCommand::findUnreadable() const -> wxString {
+#ifdef __WXMSW__
+    for (const auto& argument : m_arguments) {
+        if (wxConvLocal.FromWChar(nullptr, 0, argument.wc_str()) == wxCONV_FAILED) {
+            return argument;
+        }
+    }
+#endif
+    return {};
 }
 
 auto CompileCommand::tokenizeTemplate(const wxString& compileTemplate) -> std::vector<wxString> {

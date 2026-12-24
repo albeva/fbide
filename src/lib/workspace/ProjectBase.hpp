@@ -40,9 +40,9 @@ public:
 
     /// Build / run actions a project supports — bitfield used by
     /// `UIManager::syncBuildCommands` to gate the matching toolbar /
-    /// menu commands. `EphemeralProject` is always a single-file
-    /// executable (every capability); a persistent `Project` derives it
-    /// from its output kind.
+    /// menu commands, and by `CompilerManager` before running one.
+    /// `EphemeralProject` is always a single-file executable (every
+    /// capability); a persistent `Project` derives it from its output type.
     enum class Capability : std::uint8_t {
         Compile = 1U << 0,
         CompileAndRun = 1U << 1,
@@ -74,9 +74,6 @@ public:
     /// Documents currently bound to this project.
     [[nodiscard]] virtual auto getDocuments() const -> std::vector<Document*> = 0;
 
-    /// Documents to compile (the project's `.bas` sources).
-    [[nodiscard]] virtual auto getSources() const -> std::vector<Document*> = 0;
-
     /// Whether `candidate` may live inside this project — backs the
     /// Save-As out-of-tree gate. Ephemeral: always true (the single file
     /// moves freely); persistent: true only under the project root.
@@ -84,36 +81,37 @@ public:
 
     // --- Build / run state ------------------------------------------------
     //
-    // Always asked for a specific document: standalone files share one
-    // project, yet each is its own build target with its own state.
+    // Asked for the document that is being worked on: standalone files share
+    // one project, yet each is its own build target with its own state. A
+    // persistent project is built as a whole. It gives the same answer for all
+    // of its documents, and for null, which stands for no open document.
 
     /// Path of the artefact (executable, library, …) most recently built
     /// from `doc`. Empty until its first successful build.
-    [[nodiscard]] virtual auto getArtefact(const Document& doc) const -> std::filesystem::path = 0;
+    [[nodiscard]] virtual auto getArtefact(const Document* doc) const -> std::filesystem::path = 0;
 
     /// Record the artefact freshly built from `doc` — called only by the
     /// build flow (`BuildTask`).
-    virtual void setArtefact(const Document& doc, const std::filesystem::path& path) = 0;
+    virtual void setArtefact(const Document* doc, const std::filesystem::path& path) = 0;
 
     /// Compiler-configuration slug selected for `doc` — empty means "follow
     /// the active configuration". Drives the toolbar/status-bar dropdown and
     /// the build.
-    [[nodiscard]] virtual auto getConfigurationSlug(const Document& doc) const -> std::optional<wxString> = 0;
+    [[nodiscard]] virtual auto getConfigurationSlug(const Document* doc) const -> std::optional<wxString> = 0;
 
     /// Set (or clear) the configuration slug selected for `doc`. The caller
     /// owns the "matches active → empty" normalisation.
-    virtual void setConfigurationSlug(const Document& doc, std::optional<wxString> slug) = 0;
+    virtual void setConfigurationSlug(const Document* doc, std::optional<wxString> slug) = 0;
 
     /// Resolve the compiler configuration that builds `doc` against the
     /// injected catalog (empty slug → the active configuration). The returned
     /// reference is owned by the catalog and stays valid until it reloads.
-    [[nodiscard]] auto getCompilerConfig(const Document& doc) const -> const ResolvedCompilerConfig&;
+    [[nodiscard]] auto getCompilerConfig(const Document* doc) const -> const ResolvedCompilerConfig&;
 
-    /// Entries to populate the build-configuration dropdown with — driven
-    /// entirely by the project. `EphemeralProject` passes the catalog's
-    /// menu-visible compiler configurations through (`alwaysInclude` keeps
-    /// a hidden-but-selected slug visible); a persistent `Project` will
-    /// return its own build targets.
+    /// Entries to populate the build-configuration dropdown with: the
+    /// catalog's menu-visible compiler configurations (`alwaysInclude` keeps
+    /// a hidden-but-selected slug visible), or none for a file that can't be
+    /// compiled.
     [[nodiscard]] virtual auto getMenuConfigurations(const wxString& alwaysInclude) const
         -> std::vector<const ResolvedCompilerConfig*> = 0;
 

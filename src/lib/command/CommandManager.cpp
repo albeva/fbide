@@ -451,14 +451,16 @@ void CommandManager::onCmdPrompt(wxCommandEvent&) {
         if (std::filesystem::is_directory(parent, ec)) {
             dir = toWxString(parent);
         }
+    } else if (const auto* open = m_ctx.getWorkspaceManager().getProject(); doc == nullptr && open != nullptr) {
+        dir = toWxString(open->getRoot()->path);
     }
     // Resolve which configuration's terminal launcher to invoke: the
-    // active doc's pinned config when there's a FreeBASIC source open,
+    // active doc's or the open project's when there is one,
     // otherwise the catalog's active config. Fall back to the platform
     // default when the resolved terminal field is empty.
-    const auto* docProject = (doc != nullptr) ? doc->getProject() : nullptr;
-    const auto& cfg = docProject != nullptr
-                        ? docProject->getCompilerConfig(*doc)
+    const auto* project = m_ctx.getWorkspaceManager().getActiveProject();
+    const auto& cfg = project != nullptr
+                        ? project->getCompilerConfig(doc)
                         : m_ctx.getCompilerManager().catalog().resolveByPinnedSlug(std::nullopt);
     const auto terminal = cfg.terminal.IsEmpty() ? ConfigManager::getTerminal() : cfg.terminal;
     SystemShell::openTerminal(dir, terminal);

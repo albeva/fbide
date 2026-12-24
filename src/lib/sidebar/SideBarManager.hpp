@@ -83,8 +83,8 @@ public:
     /// changed. No-op when no project tree is shown.
     void refreshProjectTree();
 
-    /// `doc`, a file of the open project, was saved.
-    void projectFileSaved(const Document& doc);
+    /// A file of the open project was saved.
+    void projectFileSaved();
 
     /// Capture the project tree's expanded folders + selected node into the
     /// project session. No-op when no project tree is shown. Called by

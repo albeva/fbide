@@ -6,13 +6,14 @@
 //
 #pragma once
 #include "pch.hpp"
+#include <wx/timer.h>
 
 namespace fbide {
 
 /// Result of an async process execution.
 struct ProcessResult final {
     int exitCode = -1;    ///< Process exit code (`-1` when launch failed).
-    wxArrayString output; ///< Captured stdout/stderr lines (when redirected).
+    wxArrayString output; ///< Captured lines (when redirected): stdout, then stderr.
 
     /// True if the process was launched successfully and terminated.
     /// False if wxExecute failed to start the process.
@@ -27,6 +28,11 @@ struct ProcessResult final {
 /// Launches a command asynchronously, optionally captures stdout/stderr,
 /// and invokes a callback with the result. Always calls the callback
 /// exactly once, even if the process fails to launch.
+///
+/// The output is read while the process runs, as a pipe holds only a few KB and
+/// a process that writes more waits until there is room. That is polled: wx gives
+/// no notice of new data, and a thread that blocks on the pipe would hang for as
+/// long as any descendant of the process keeps it open.
 ///
 /// Self-managing lifetime — caller must allocate with new,
 /// the process deletes itself after invoking the callback.
@@ -83,10 +89,17 @@ private:
     // ReSharper disable once CppOverrideWithDifferentVisibility
     void OnTerminate(int pid, int status) override;
 
-    /// Drain `stream` line-by-line into `output`.
-    static void readStream(wxInputStream* stream, wxArrayString& output);
+    /// Append a block of what is in the pipe now to `m_stdout` and `m_stderr`,
+    /// without waiting for more. Returns false when both are empty.
+    auto readPipes() -> bool;
 
-    Callback m_callback; ///< User-supplied termination callback.
+    /// Decode `bytes` and append the lines to `output`.
+    static void addLines(const std::string& bytes, wxArrayString& output);
+
+    Callback m_callback;  ///< User-supplied termination callback.
+    wxTimer m_readTimer;  ///< Calls `readPipes` while the process runs.
+    std::string m_stdout; ///< What it wrote so far. Raw, as a block may end inside a character.
+    std::string m_stderr; ///< The same for the error stream.
 };
 
 } // namespace fbide

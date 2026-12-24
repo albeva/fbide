@@ -314,8 +314,8 @@ void Document::setSessionAttributes(wxConfigBase& cfg, const SessionScope scope)
     // Pinned compiler configuration — part of a standalone file's session only;
     // project files don't persist a per-document configuration. Empty optional
     // = "follow active", which needs no on-disk representation.
-    if (scope == SessionScope::Ephemeral && m_project != nullptr) {
-        if (const auto slug = m_project->getConfigurationSlug(*this); slug.has_value()) {
+    if (scope == SessionScope::Ephemeral && m_project != nullptr && m_project->isEphemeral()) {
+        if (const auto slug = m_project->getConfigurationSlug(this); slug.has_value()) {
             cfg.Write("configuration", *slug);
         }
     }
@@ -383,8 +383,8 @@ void Document::loadSessionAttributes(const wxConfigBase& cfg, const SessionScope
     if (scope == SessionScope::Ephemeral) {
         wxString configSlug;
         if (cfg.Read("configuration", &configSlug) && !configSlug.empty()) {
-            if (m_project != nullptr) {
-                m_project->setConfigurationSlug(*this, configSlug);
+            if (m_project != nullptr && m_project->isEphemeral()) {
+                m_project->setConfigurationSlug(this, configSlug);
             }
         }
     }

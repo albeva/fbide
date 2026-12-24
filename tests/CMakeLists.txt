@@ -84,6 +84,7 @@ gtest_discover_tests(tests
 # GUI dependency).
 add_executable(ui-tests
     ui/uimain.cpp
+    ui/AsyncProcessTests.cpp
     ui/EditorChangeMarginTests.cpp
     ui/EditorKeywordMatchTests.cpp
     ui/EditorTests.cpp

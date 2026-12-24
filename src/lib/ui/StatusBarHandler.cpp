@@ -85,17 +85,15 @@ void StatusBarHandler::clearDocumentFields() const {
     if (m_bar == nullptr) {
         return;
     }
-    // Wipe every per-document cell — cursor, type, EOL, encoding, and the
-    // optional configuration cell. Driven by the field-index helpers so
-    // both the 5- and 6-field layouts clear the right cells (the 6-field
-    // layout shifts encoding to index 5, which a hardcoded sweep misses).
+    // Wipe every per-document cell — cursor, type, EOL and encoding. Driven
+    // by the field-index helpers so both the 5- and 6-field layouts clear the
+    // right cells (the 6-field layout shifts encoding to index 5, which a
+    // hardcoded sweep misses). An open project still has a configuration.
     m_bar->SetStatusText("", cursorField());
     m_bar->SetStatusText("", typeField());
     m_bar->SetStatusText("", eolField());
     m_bar->SetStatusText("", encodingField());
-    if (const auto cfgField = configurationField(); cfgField >= 0) {
-        m_bar->SetStatusText("", cfgField);
-    }
+    refreshConfigurationField();
 }
 
 void StatusBarHandler::refreshConfigurationField() const {
@@ -114,11 +112,25 @@ void StatusBarHandler::onClick(wxMouseEvent& event) {
     if (m_bar == nullptr) {
         return;
     }
-    auto* doc = m_ctx.getDocumentManager().getActive();
-    if (doc == nullptr) {
+
+    // The configuration may be that of the open project, without a document.
+    wxRect rect;
+    if (const auto cfgField = configurationField();
+        cfgField >= 0 && m_bar->GetFieldRect(cfgField, rect) && rect.Contains(event.GetPosition())) {
+        const auto menu = m_ctx.getCompilerManager().buildConfigurationMenu();
+        if (menu->GetMenuItemCount() == 0) {
+            return; // a standalone file that can't be compiled
+        }
+        menu->Bind(wxEVT_MENU, [this](const wxCommandEvent& evt) {
+            m_ctx.getCompilerManager().applyConfigurationMenuSelection(evt.GetId());
+        });
+        m_bar->PopupMenu(menu.get());
         return;
     }
-    handleClickAt(event.GetPosition(), *doc);
+
+    if (auto* doc = m_ctx.getDocumentManager().getActive()) {
+        handleClickAt(event.GetPosition(), *doc);
+    }
 }
 
 auto StatusBarHandler::handleClickAt(const wxPoint& position, Document& doc) -> bool {
@@ -132,22 +144,6 @@ auto StatusBarHandler::handleClickAt(const wxPoint& position, Document& doc) -> 
                 doc.getEditor()->updateStatusBar();
                 m_ctx.getDocumentManager().updateActiveTabTitle();
             }
-        });
-        m_bar->PopupMenu(menu.get());
-        return true;
-    }
-
-    // Configuration field — only when the 6-field layout is active and
-    // the document is a FreeBASIC source (the selector hides for any
-    // other document type, mirroring the toolbar combobox).
-    if (const auto cfgField = configurationField();
-        cfgField >= 0
-        && doc.getType() == DocumentType::FreeBASIC
-        && m_bar->GetFieldRect(cfgField, rect)
-        && rect.Contains(position)) {
-        auto menu = m_ctx.getCompilerManager().buildConfigurationMenu();
-        menu->Bind(wxEVT_MENU, [this](const wxCommandEvent& evt) {
-            m_ctx.getCompilerManager().applyConfigurationMenuSelection(evt.GetId());
         });
         m_bar->PopupMenu(menu.get());
         return true;

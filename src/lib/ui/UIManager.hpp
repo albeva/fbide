@@ -240,11 +240,7 @@ private:
         CommandId::Format,
         CommandId::Reformat,
         // CommandId::Result,
-        CommandId::CompilerLog,
         CommandId::Subs,
-        CommandId::CmdPrompt,
-        CommandId::Parameters,
-        CommandId::ShowExitCode,
     };
 
     /// FB-only edit operations — disabled when the active document
@@ -265,6 +261,15 @@ private:
         CommandId::CompileAndRun,
         CommandId::Run,
         CommandId::QuickRun,
+    };
+
+    /// What goes along with building, whatever the capabilities and also during
+    /// a build — enabled by `syncBuildCommands` while there is an active project.
+    static constexpr std::array kBuildToolCommandIds = {
+        CommandId::CompilerLog,
+        CommandId::CmdPrompt,
+        CommandId::Parameters,
+        CommandId::ShowExitCode,
     };
 
     wxDECLARE_EVENT_TABLE();

@@ -104,9 +104,9 @@ void SideBarManager::refreshProjectTree() {
     }
 }
 
-void SideBarManager::projectFileSaved(const Document& doc) {
+void SideBarManager::projectFileSaved() {
     if (m_projectTree != nullptr) {
-        m_projectTree->onFileSaved(*doc.getNode());
+        m_projectTree->onFileSaved();
     }
 }
 

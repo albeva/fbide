@@ -38,6 +38,33 @@ TEST_F(CompileCommandTests, TemplateWithExtraFlags) {
         R"("/usr/bin/fbc" -lang fb "main.bas")");
 }
 
+// --- projects --------------------------------------------------------------
+
+TEST_F(CompileCommandTests, ProjectArgumentsReplaceFileAndItsQuotes) {
+    const auto cmd = CompileCommand::makeProject({ "-x", "bin/my app", "main.bas", "src/a.bas" });
+    EXPECT_EQ(cmd.build(R"("<$fbc>" "<$file>")", "/my bin/fbc"), R"("/my bin/fbc" -x "bin/my app" main.bas src/a.bas)");
+    EXPECT_EQ(cmd.build(R"(wrap "<$fbc>" -g <$file> -mt)", "fbc"), R"(wrap "fbc" -g -x "bin/my app" main.bas src/a.bas -mt)");
+}
+
+TEST_F(CompileCommandTests, ProjectArgumentsAreQuotedWhenNeeded) {
+    const auto cmd = CompileCommand::makeProject({ "d (x86)/a.bas", "it's.bas", "a&b.bas", "", wxString::FromUTF8("\xC3\xA4.bas"), R"(say "hi".bas)" });
+    EXPECT_EQ(cmd.build("<$file>", "fbc"), wxString::FromUTF8("\"d (x86)/a.bas\" \"it's.bas\" \"a&b.bas\" \"\" \"\xC3\xA4.bas\" ") + R"("say \"hi\".bas")");
+}
+
+TEST_F(CompileCommandTests, ArgumentsOutsideTheCodePage) {
+    EXPECT_EQ(CompileCommand::makeProject({ "-x", "bin/app", "src\\a b.bas" }).findUnreadable(), "");
+    // No code page has Japanese and Thai, except for UTF-8.
+    const auto name = wxString::FromUTF8("\xE6\x97\xA5\xE0\xB8\x81.bas");
+    const auto found = CompileCommand::makeProject({ "main.bas", name }).findUnreadable();
+#ifdef __WXMSW__
+    if (wxLocale::GetSystemEncoding() != wxFONTENCODING_UTF8) {
+        EXPECT_EQ(found, name);
+    }
+#else
+    EXPECT_EQ(found, "");
+#endif
+}
+
 // --- extractIncludePaths ---------------------------------------------------
 
 TEST_F(CompileCommandTests, IncludePaths_DefaultTemplateHasNone) {

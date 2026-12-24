@@ -7,7 +7,9 @@
 #include "pch.hpp"
 #include <filesystem>
 #include <fstream>
+#include <wx/choicdlg.h>
 #include <wx/modalhook.h>
+#include <wx/richmsgdlg.h>
 #ifdef __WXMSW__
 #include <commctrl.h>
 #include <wx/msw/wrapwin.h>
@@ -15,6 +17,9 @@
 #include <wx/uiaction.h>
 #endif
 #include "IdeTest.hpp"
+#include "command/CommandEntry.hpp"
+#include "command/CommandManager.hpp"
+#include "compiler/CompilerConfigCatalog.hpp"
 #include "compiler/CompilerManager.hpp"
 #include "document/Document.hpp"
 #include "document/DocumentManager.hpp"
@@ -95,6 +100,32 @@ private:
         return wxID_OK;
     }
     wxString m_path;
+};
+
+/// Answers message boxes with Yes and ticks their checkbox, and picks the second
+/// entry of a list. Doesn't open the settings for the compiler that is missing.
+class BuildAnswers final : public wxModalDialogHook {
+public:
+    BuildAnswers() { Register(); }
+    /// The titles and texts of all dialogs, one per line.
+    [[nodiscard]] auto log() const -> const wxString& { return m_log; }
+
+private:
+    auto Enter(wxDialog* dialog) -> int override {
+        if (auto* list = dynamic_cast<wxSingleChoiceDialog*>(dialog)) {
+            m_log += "list\n";
+            list->SetSelection(1);
+            return wxID_OK;
+        }
+        if (auto* message = dynamic_cast<wxRichMessageDialogBase*>(dialog)) {
+            message->ShowCheckBox("", true);
+        }
+        const auto* message = dynamic_cast<wxMessageDialogBase*>(dialog);
+        const auto text = message != nullptr ? message->GetMessage() : dialog->GetTitle();
+        m_log += text + "\n";
+        return text.Contains("compiler not found") ? wxID_NO : wxID_YES;
+    }
+    wxString m_log;
 };
 
 /// Works with the tree of an open project the way a user does.
@@ -1087,6 +1118,7 @@ TEST_F(ProjectTreeTests, OpeningAMissingFileSaysSo) {
     EXPECT_EQ(m_tree->GetItemImage(item("src/util.bas")), FileIcons::missing(false));
     util->setModified(true);
     EXPECT_TRUE(documents().saveFile(*util));
+    pump(20);
     EXPECT_NE(m_tree->GetItemImage(item("src/util.bas")), FileIcons::missing(false));
     EXPECT_EQ(ok.count(), 2);
 }
@@ -1113,6 +1145,327 @@ TEST_F(ProjectTreeTests, ChangedIncludeWithoutTabIsReadAgain) {
     EXPECT_TRUE(pumpUntil([&] { return knows("secondOne"); }));
     EXPECT_FALSE(knows("first"));
 }
+
+// --- building ----------------------------------------------------------------
+
+/// Looks at how the tree shows what is compiled, and starts builds.
+class ProjectBuildTests : public ProjectTreeTests {
+protected:
+    /// 'b' for bold, 'g' for grey, 'r' for the red of missing files, or nothing.
+    [[nodiscard]] auto look(const wxString& path) const -> std::string {
+        const auto target = item(path);
+        std::string result = m_tree->IsBold(target) ? "b" : "";
+        if (const auto colour = m_tree->GetItemTextColour(target); colour == wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT)) {
+            result += "g";
+        } else if (colour.IsOk()) {
+            result += "r";
+        }
+        return result;
+    }
+
+    void setType(const BuildSettings::OutputType type) const {
+        auto settings = m_project->getBuildSettings();
+        settings.type = type;
+        m_project->setBuildSettings(settings);
+    }
+
+    /// Which of Compile, Compile and Run, Run, Quick Run are enabled.
+    [[nodiscard]] auto commands() const -> std::string {
+        std::string result;
+        for (const auto [id, name] : { std::pair { CommandId::Compile, 'c' }, { CommandId::CompileAndRun, 'b' }, { CommandId::Run, 'r' }, { CommandId::QuickRun, 'q' } }) {
+            if (m_ctx->getCommandManager().find(+id)->enabled) {
+                result += name;
+            }
+        }
+        return result;
+    }
+
+    [[nodiscard]] auto compiler() const -> CompilerManager& { return m_ctx->getCompilerManager(); }
+};
+
+TEST_F(ProjectBuildTests, TreeShowsWhatIsCompiled) {
+    EXPECT_EQ(look("main.bas"), "b"); // found, not chosen
+    EXPECT_EQ(look("src/util.bas"), "");
+    EXPECT_EQ(look("src"), "");
+    write("src/util.bi", "");
+    ASSERT_TRUE(m_project->addExisting(m_root / "src" / "util.bi").has_value());
+
+    // An include that is typed counts once it is saved.
+    auto* main = m_ctx->getWorkspaceManager().openFile(m_root / "main.bas");
+    main->getEditor()->SetText("#include \"src/util.bas\"\n");
+    EXPECT_EQ(look("src/util.bas"), "");
+    ASSERT_TRUE(documents().saveFile(*main));
+    pump(20);
+    EXPECT_EQ(look("src/util.bas"), "g");
+    EXPECT_EQ(look("src/util.bi"), ""); // never compiled, so that says nothing
+
+    choose(item("src"), Action::ExcludeFromBuild);
+    EXPECT_EQ(look("src") + look("src/net") + look("src/net/socket.bas") + look("src/util.bi"), "ggg");
+    fs::remove(m_root / "src" / "net" / "socket.bas");
+    fs::remove(m_root / "main.bas");
+    wxActivateEvent event(wxEVT_ACTIVATE_APP, true);
+    wxTheApp->ProcessEvent(event);
+    EXPECT_EQ(look("src/net/socket.bas"), "r");
+    EXPECT_EQ(look("main.bas"), "br");
+
+    choose(item("src"), Action::ExcludeFromBuild); // again: back in
+    EXPECT_EQ(look("src") + look("src/net"), "");
+}
+
+TEST_F(ProjectBuildTests, TreeIsUpdatedOnceForAllSavedFiles) {
+    auto& workspace = m_ctx->getWorkspaceManager();
+    const auto change = [&] {
+        workspace.openFile(m_root / "main.bas")->getEditor()->SetText("#include \"src/util.bas\"\n");
+        workspace.openFile(m_root / "src" / "util.bas")->getEditor()->SetText("#include \"net/socket.bas\"\n");
+    };
+    change();
+    ASSERT_TRUE(documents().saveAllFiles());
+    EXPECT_EQ(look("src/util.bas") + look("src/net/socket.bas"), ""); // not for each file
+    pump(20);
+    EXPECT_EQ(look("src/util.bas") + look("src/net/socket.bas"), "gg");
+
+    // The project may be gone before that.
+    change();
+    ASSERT_TRUE(documents().saveAllFiles());
+    ASSERT_TRUE(workspace.closeProject());
+    pump(20);
+}
+
+TEST_F(ProjectBuildTests, MainFileIsChosenInTheMenu) {
+    const auto* util = item("src/util.bas").IsOk() ? m_project->findByPath(m_root / "src" / "util.bas") : nullptr;
+    choose(item("src/util.bas"), Action::SetMainFile);
+    EXPECT_EQ(m_project->getChosenMainFile(), util);
+    EXPECT_EQ(look("src/util.bas") + look("main.bas"), "b");
+    EXPECT_NE(read("demo.fbp").find("main=e8Tz3kP\n"), std::string::npos);
+
+    choose(item("src/util.bas"), Action::SetMainFile); // again: found by itself
+    EXPECT_EQ(m_project->getChosenMainFile(), nullptr);
+    EXPECT_EQ(look("main.bas"), "b");
+    EXPECT_EQ(look("src/util.bas"), "");
+
+    setType(BuildSettings::OutputType::StaticLibrary);
+    EXPECT_EQ(look("main.bas"), "");
+}
+
+TEST_F(ProjectBuildTests, MenuOffersWhatMakesSense) {
+    auto* util = m_project->findByPath(m_root / "src" / "util.bas");
+    const auto offered = [&](const Project::Node* node) {
+        return std::string(m_project->supports(node, Action::SetMainFile) ? "main " : "")
+             + (m_project->supports(node, Action::ExcludeFromBuild) ? "exclude" : "");
+    };
+    EXPECT_EQ(offered(util), "main exclude");
+    EXPECT_EQ(offered(util->parent), "exclude");
+    EXPECT_EQ(offered(m_project->getRoot()), "");
+    write("util.bi", "");
+    EXPECT_EQ(offered(m_project->addExisting(m_root / "util.bi").value()), "");
+    m_project->setMainFile(util);
+    EXPECT_EQ(offered(util), "main "); // it is always compiled
+    setType(BuildSettings::OutputType::StaticLibrary);
+    EXPECT_EQ(offered(util), "exclude");
+}
+
+TEST_F(ProjectBuildTests, DraggedItemKeepsItsLook) {
+    choose(item("src/util.bas"), Action::ExcludeFromBuild);
+    m_tree->Expand(item("src"));
+    m_tree->Expand(item("src/net"));
+    beginDrag(item("src/util.bas"));
+    wxKeyEvent escape(wxEVT_KEY_DOWN);
+    escape.m_keyCode = WXK_ESCAPE;
+    m_tree->ProcessWindowEvent(escape);
+    EXPECT_EQ(look("src/util.bas"), "g");
+    beginDrag(item("src/net/socket.bas"));
+    m_tree->ProcessWindowEvent(escape);
+    EXPECT_EQ(look("src/net/socket.bas"), "");
+}
+
+TEST_F(ProjectBuildTests, CommandsFollowTheProject) {
+    auto& workspace = m_ctx->getWorkspaceManager();
+    ASSERT_EQ(documents().getCount(), 0U);
+    EXPECT_EQ(commands(), "cbr"); // without any open file
+    EXPECT_TRUE(m_ctx->getCommandManager().find(+CommandId::CompilerLog)->enabled);
+    setType(BuildSettings::OutputType::DynamicLibrary);
+    EXPECT_EQ(commands(), "c");
+    setType(BuildSettings::OutputType::Executable);
+
+    write("readme.txt", "");
+    ASSERT_TRUE(m_project->addExisting(m_root / "readme.txt").has_value());
+    ASSERT_NE(workspace.openFile(m_root / "readme.txt"), nullptr);
+    EXPECT_EQ(commands(), "cbr"); // whichever of its files is active
+
+    std::ofstream(m_dir / "alone.bas") << "print 1\n";
+    auto* alone = workspace.openFile(m_dir / "alone.bas");
+    ASSERT_NE(alone, nullptr);
+    EXPECT_EQ(commands(), "cbrq"); // builds by itself
+    ASSERT_TRUE(documents().closeFile(*alone));
+
+    ASSERT_TRUE(workspace.closeProject());
+    EXPECT_EQ(commands(), "");
+    EXPECT_FALSE(m_ctx->getCommandManager().find(+CommandId::CompilerLog)->enabled);
+    open(); // has "readme.txt" open again
+    ASSERT_TRUE(documents().closeAllFiles());
+    EXPECT_EQ(commands(), "cbr");
+}
+
+TEST_F(ProjectBuildTests, ConfigurationIsThatOfTheProject) {
+    auto& catalog = compiler().catalog();
+    const auto slug = catalog.createFromCanonical("Other");
+    compiler().refreshConfigurationCombo();
+    EXPECT_EQ(compiler().configurationStatusLabel(), catalog.canonical().displayName);
+    EXPECT_EQ(compiler().buildConfigurationMenu()->GetMenuItemCount(), 2U);
+    compiler().applyConfigurationMenuSelection(CompilerManager::kStatusMenuIdBase + catalog.indexOf(slug));
+    EXPECT_EQ(m_project->getOptions().configuration, slug);
+    EXPECT_EQ(compiler().configurationStatusLabel(), "Other");
+    EXPECT_NE(read(".fbide/options.ini").find("configuration=" + slug.utf8_string()), std::string::npos);
+
+    std::ofstream(m_dir / "alone.bas") << "print 1\n";
+    auto* alone = m_ctx->getWorkspaceManager().openFile(m_dir / "alone.bas");
+    EXPECT_EQ(compiler().configurationStatusLabel(), catalog.canonical().displayName); // has its own
+    ASSERT_TRUE(documents().closeFile(*alone));
+    EXPECT_EQ(compiler().configurationStatusLabel(), "Other");
+    catalog.remove(slug);
+    EXPECT_EQ(compiler().configurationStatusLabel(), catalog.canonical().displayName);
+    ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
+    EXPECT_EQ(compiler().configurationStatusLabel(), "");
+}
+
+TEST_F(ProjectBuildTests, OneQuestionSavesAllFilesOfTheProject) {
+    const auto save = m_ctx->tr("project.build.save");
+    auto& workspace = m_ctx->getWorkspaceManager();
+    write("readme.txt", "");
+    ASSERT_TRUE(m_project->addExisting(m_root / "readme.txt").has_value());
+    std::ofstream(m_dir / "alone.bas") << "print 1\n";
+    auto* alone = workspace.openFile(m_dir / "alone.bas");
+    alone->getEditor()->SetText("changed");
+    const std::array docs { workspace.openFile(m_root / "readme.txt"), workspace.openFile(m_root / "main.bas") };
+    const auto change = [&] {
+        for (auto* doc : docs) {
+            doc->getEditor()->AppendText("'x");
+        }
+    };
+    change();
+    {
+        const DialogAnswer no(wxID_NO);
+        compiler().compile();
+        EXPECT_EQ(no.count(), 1);
+        EXPECT_TRUE(docs[0]->isModified() && docs[1]->isModified());
+    }
+    {
+        const BuildAnswers yes; // and don't ask again
+        compiler().compile();
+        EXPECT_EQ(yes.log().Freq('\n'), 2) << yes.log(); // the other is about the missing compiler
+        EXPECT_TRUE(yes.log().StartsWith(save)) << yes.log();
+        EXPECT_FALSE(docs[0]->isModified() || docs[1]->isModified());
+        EXPECT_TRUE(alone->isModified());
+    }
+    change();
+    const BuildAnswers yes;
+    compiler().compile();
+    EXPECT_EQ(yes.log().Freq('\n'), 1) << yes.log();
+    EXPECT_FALSE(docs[0]->isModified() || docs[1]->isModified());
+    alone->markSaved(); // else closing FBIde asks
+}
+
+TEST_F(ProjectBuildTests, ProjectIsReplacedDuringTheQuestion) {
+    // Does what another FBIde can do while the message is shown.
+    class Replace final : public wxModalDialogHook {
+    public:
+        explicit Replace(std::function<void()> action)
+        : m_action(std::move(action)) { Register(); }
+
+    private:
+        auto Enter(wxDialog*) -> int override {
+            if (const auto action = std::exchange(m_action, nullptr)) {
+                action();
+            }
+            return wxID_YES;
+        }
+        std::function<void()> m_action;
+    };
+    auto* main = m_ctx->getWorkspaceManager().openFile(m_root / "main.bas");
+    main->getEditor()->SetText("'changed");
+    const auto before = read("main.bas");
+    {
+        const Replace replace([&] {
+            main->markSaved();
+            ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
+            open();
+        });
+        compiler().compile();
+    }
+    EXPECT_EQ(commands(), "cbr"); // nothing was started
+    EXPECT_EQ(read("main.bas"), before);
+}
+
+TEST_F(ProjectBuildTests, MainFileIsAskedForOnce) {
+    choose(item("main.bas"), Action::ExcludeFromBuild);
+    const BuildAnswers answers;
+    compiler().compile();
+    EXPECT_TRUE(answers.log().StartsWith("list\n")) << answers.log();
+    ASSERT_NE(m_project->getChosenMainFile(), nullptr);
+    EXPECT_EQ(m_project->getChosenMainFile()->name(), "util.bas");
+    EXPECT_EQ(look("src/util.bas"), "b");
+    compiler().compileAndRun();
+    EXPECT_FALSE(answers.log().AfterFirst('\n').Contains("list")) << answers.log();
+}
+
+TEST_F(ProjectBuildTests, SaysWhyItCannotBeBuilt) {
+    const auto first = [](const wxString& log) { return log.BeforeFirst('\n'); };
+    write("src/net/main.BAS", "print 1\n");
+    ASSERT_TRUE(m_project->addExisting(m_root / "src" / "net" / "main.BAS").has_value());
+    {
+        const BuildAnswers answers;
+        compiler().compile();
+        EXPECT_TRUE(first(answers.log()).Contains(toWxString(fs::path("src") / "net" / "main.BAS"))) << answers.log();
+        EXPECT_EQ(answers.log().Freq('\n'), 1);
+    }
+    choose(item("src"), Action::ExcludeFromBuild);
+    choose(item("main.bas"), Action::ExcludeFromBuild);
+    {
+        const BuildAnswers answers;
+        compiler().compile();
+        EXPECT_EQ(first(answers.log()), m_ctx->tr("project.build.noModules"));
+        EXPECT_EQ(answers.log().Freq('\n'), 1);
+    }
+    choose(item("main.bas"), Action::ExcludeFromBuild);
+    write("blocked", "");
+    auto settings = m_project->getBuildSettings();
+    settings.all.output = "blocked/bin";
+    m_project->setBuildSettings(settings);
+    const BuildAnswers answers;
+    compiler().compile();
+    EXPECT_TRUE(first(answers.log()).Contains("blocked")) << answers.log();
+    EXPECT_EQ(answers.log().Freq('\n'), 1);
+}
+
+#ifdef __WXMSW__
+TEST_F(ProjectBuildTests, ProjectIsReplacedWhileItIsCompiled) {
+    // Takes the place of fbc: a program that ends at once when asked for a version,
+    // and a command that takes a second and writes a message.
+    auto& config = m_ctx->getConfigManager().config();
+    config["compiler"]["path"] = "C:\\Windows\\System32\\where.exe";
+    config["compiler"]["compileCommand"] = R"(cmd /C "ping -n 2 127.0.0.1 >nul & echo main.bas(1) error 1: broken")";
+    compiler().catalog().reload();
+    const BuildAnswers answers;
+
+    compiler().compile();
+    EXPECT_EQ(commands(), ""); // runs
+    EXPECT_TRUE(pumpUntil([&] { return !commands().empty(); }));
+    EXPECT_FALSE(m_project->getArtefact(nullptr).empty());
+    EXPECT_EQ(documents().getCount(), 1U); // the error is shown in its file
+    ASSERT_NE(documents().getActive(), nullptr);
+    EXPECT_EQ(documents().getActive()->getProject(), m_project);
+    ASSERT_TRUE(documents().closeAllFiles());
+
+    compiler().compileAndRun();
+    ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
+    open();
+    EXPECT_EQ(commands(), "");
+    EXPECT_TRUE(pumpUntil([&] { return !commands().empty(); }));
+    EXPECT_TRUE(m_project->getArtefact(nullptr).empty()); // what was built is not its own
+    EXPECT_EQ(documents().getCount(), 0U);
+    EXPECT_EQ(answers.log(), "");
+}
+#endif
 
 TEST_F(ProjectTreeTests, UnreadableFileIsNotOpened) {
     // An empty tab would wipe the file when it is saved. A folder can't be read

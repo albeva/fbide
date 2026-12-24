@@ -50,8 +50,10 @@ public:
     /// session.
     void captureSession();
 
-    /// The document of `node` was saved, so a file that was missing exists again.
-    void onFileSaved(const Node& node);
+    /// A file of the project was saved. It may have been missing until now, or
+    /// include other files than before. Looks at the files once for all that are
+    /// saved at the same time.
+    void onFileSaved();
 
 #ifdef __WXMSW__
 protected:
@@ -86,10 +88,14 @@ private:
     // Items ----------------------------------------------------------------
     /// Bring the items below `item`, which shows `folder`, up to date.
     void syncChildren(const wxTreeItemId& item, const Node& folder);
-    /// Show the current label and icon of `node` on `item`.
+    /// Show the current label, icon and font of `node` on `item`.
     void updateItem(const wxTreeItemId& item, const Node& node);
-    /// Look at the disk again, and mark what is missing now.
-    void updateMissing();
+    /// The colour for the name of `node`; not a valid one for the usual colour.
+    [[nodiscard]] auto colourFor(const Node& node) const -> wxColour;
+    /// Look at the disk again for what is missing, and for what is compiled.
+    void readFileStates();
+    /// Do that, and show what is different now.
+    void updateFileStates();
     /// The user came back to FBIde, maybe after deleting or restoring files.
     void onActivateApp(wxActivateEvent& event);
     /// Delete `item` and everything below it from the tree.
@@ -117,6 +123,8 @@ private:
     /// Open the file of `node`, or tell the user that it is missing.
     void openFile(const Node& node);
     void onItemMenu(wxTreeEvent& event);
+    /// Append Set as Main File and Exclude from Build, as far as they apply.
+    void appendBuildItems(wxMenu& menu, const Node& node) const;
     /// EVT_MENU_RANGE handler for the context-menu items, which act on the
     /// selected node.
     void onMenuAction(wxCommandEvent& event);
@@ -178,6 +186,9 @@ private:
     std::unordered_map<wxTreeItemId::Type, Node::Id> m_itemToNode; ///< Tree item → node.
     std::unordered_map<Node::Id, wxTreeItemId> m_nodeToItem;       ///< Node → tree item.
     std::unordered_set<Node::Id> m_missing;                        ///< Nodes that were not on disk last time.
+    std::unordered_set<Node::Id> m_modules;                        ///< Files that a build compiles.
+    bool m_updatePending = false;                                  ///< `onFileSaved` was called, the update is to come.
+    Node::Id m_mainFile;                                           ///< The main file, if there is one.
     std::optional<Draft> m_draft;                                  ///< New item being named, if any.
     std::optional<Drag> m_drag;                                    ///< What the user is dragging, if anything.
     wxTimer m_dragTimer;                                           ///< Runs while dragging.

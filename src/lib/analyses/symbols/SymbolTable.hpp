@@ -59,7 +59,8 @@ struct Include {
 };
 
 /// The targets of all `#include` directives in `tokens`, in order. Unlike
-/// `SymbolTable::getIncludes` this has those in inactive `#if` branches too.
+/// `SymbolTable::getIncludes` this has those in inactive `#if` branches too, and
+/// the ones that the older dialects write as a comment: `'$include: 'file.bas'`.
 [[nodiscard]] auto findIncludes(std::span<const lexer::Token> tokens) -> std::vector<wxString>;
 
 /// One branch of a `#if` / `#elseif` / `#else` chain: its content span, the

@@ -16,6 +16,7 @@
 #include <wx/filefn.h>
 #include <wx/filename.h>
 #include <gtest/gtest.h>
+#include "compiler/BuildTask.hpp"
 #include "compiler/CompilerConfigCatalog.hpp"
 #include "config/ConfigManager.hpp"
 #include "config/Version.hpp"
@@ -228,11 +229,10 @@ TEST_F(ProjectTest, EphemeralRemoveDestroysDocument) {
     EXPECT_TRUE(project.getDocuments().empty());
 }
 
-TEST_F(ProjectTest, EphemeralSourcesAndCapabilitiesFollowActiveFreeBasic) {
+TEST_F(ProjectTest, EphemeralCapabilitiesFollowActiveFreeBasic) {
     auto project = makeEphemeral();
     auto* doc = project.adopt(makeDoc(DocumentType::FreeBASIC));
     project.setActive(doc);
-    EXPECT_EQ(project.getSources(), std::vector<Document*> { doc });
     EXPECT_TRUE(project.getCapabilities() & +ProjectBase::Capability::Compile);
 }
 
@@ -240,14 +240,12 @@ TEST_F(ProjectTest, EphemeralNoBuildContextForNonFreeBasicActive) {
     auto project = makeEphemeral();
     auto* doc = project.adopt(makeDoc(DocumentType::Text));
     project.setActive(doc);
-    EXPECT_TRUE(project.getSources().empty());
     EXPECT_EQ(project.getCapabilities(), 0U);
 }
 
 TEST_F(ProjectTest, EphemeralNoBuildContextWithoutActive) {
     auto project = makeEphemeral();
     project.adopt(makeDoc(DocumentType::FreeBASIC));
-    EXPECT_TRUE(project.getSources().empty());
     EXPECT_EQ(project.getCapabilities(), 0U);
 }
 
@@ -264,26 +262,26 @@ TEST_F(ProjectTest, EphemeralArtefactIsPerDocument) {
     auto project = makeEphemeral();
     const auto* first = project.adopt(makeDoc());
     const auto* second = project.adopt(makeDoc());
-    project.setArtefact(*first, "/out/first.exe");
-    EXPECT_EQ(project.getArtefact(*first), fs::path { "/out/first.exe" });
-    EXPECT_TRUE(project.getArtefact(*second).empty());
+    project.setArtefact(first, "/out/first.exe");
+    EXPECT_EQ(project.getArtefact(first), fs::path { "/out/first.exe" });
+    EXPECT_TRUE(project.getArtefact(second).empty());
 }
 
 TEST_F(ProjectTest, EphemeralConfigurationIsPerDocument) {
     auto project = makeEphemeral();
     const auto* first = project.adopt(makeDoc());
     const auto* second = project.adopt(makeDoc());
-    project.setConfigurationSlug(*first, "cfg-1");
-    EXPECT_EQ(project.getConfigurationSlug(*first), std::optional<wxString> { "cfg-1" });
-    EXPECT_FALSE(project.getConfigurationSlug(*second).has_value());
+    project.setConfigurationSlug(first, "cfg-1");
+    EXPECT_EQ(project.getConfigurationSlug(first), std::optional<wxString> { "cfg-1" });
+    EXPECT_FALSE(project.getConfigurationSlug(second).has_value());
 }
 
 TEST_F(ProjectTest, EphemeralSessionRestoresConfigurationPerDocument) {
     auto project = makeEphemeral();
     auto* first = project.adopt(makeDoc());
     auto* second = project.adopt(makeDoc());
-    project.setConfigurationSlug(*first, "cfg-1");
-    project.setConfigurationSlug(*second, "cfg-2");
+    project.setConfigurationSlug(first, "cfg-1");
+    project.setConfigurationSlug(second, "cfg-2");
 
     wxFileConfig cfg(wxEmptyString, wxEmptyString, wxEmptyString, wxEmptyString, 0);
     cfg.SetPath("/first");
@@ -298,21 +296,20 @@ TEST_F(ProjectTest, EphemeralSessionRestoresConfigurationPerDocument) {
     restoredFirst->loadSessionAttributes(cfg, SessionScope::Ephemeral);
     cfg.SetPath("/second");
     restoredSecond->loadSessionAttributes(cfg, SessionScope::Ephemeral);
-    EXPECT_EQ(restored.getConfigurationSlug(*restoredFirst), std::optional<wxString> { "cfg-1" });
-    EXPECT_EQ(restored.getConfigurationSlug(*restoredSecond), std::optional<wxString> { "cfg-2" });
+    EXPECT_EQ(restored.getConfigurationSlug(restoredFirst), std::optional<wxString> { "cfg-1" });
+    EXPECT_EQ(restored.getConfigurationSlug(restoredSecond), std::optional<wxString> { "cfg-2" });
 }
 
 TEST_F(ProjectTest, EphemeralReleaseHandsDocumentOver) {
     auto project = makeEphemeral();
     auto* doc = project.adopt(makeDoc());
     project.setActive(doc);
-    project.setArtefact(*doc, "/out/a.exe");
+    project.setArtefact(doc, "/out/a.exe");
 
     const auto released = project.release(doc);
     EXPECT_EQ(released.get(), doc);
     EXPECT_TRUE(project.getDocuments().empty());
-    EXPECT_TRUE(project.getSources().empty());
-    EXPECT_TRUE(project.getArtefact(*doc).empty());
+    EXPECT_TRUE(project.getArtefact(doc).empty());
     EXPECT_EQ(project.release(doc), nullptr); // no longer owned
 }
 
@@ -759,17 +756,6 @@ TEST_F(ProjectTest, GetDocumentsReflectsFileNodes) {
     EXPECT_EQ(file->document()->getProject(), &project);
 }
 
-TEST_F(ProjectTest, GetSourcesFiltersByExtension) {
-    auto project = makePersistent();
-    const auto* lower = project.addFile(nullptr, "a.bas").value();
-    const auto* upper = project.addFile(nullptr, "B.BAS").value();
-    for (const auto* name : { "notes.txt", "util.bi", "bas" }) {
-        ASSERT_TRUE(project.addFile(nullptr, name).has_value());
-    }
-    const auto sources = project.getSources();
-    EXPECT_EQ((std::set<Document*> { sources.begin(), sources.end() }), (std::set { lower->document(), upper->document() }));
-}
-
 TEST_F(ProjectTest, AdoptDocumentReplacesTheNodesDocument) {
     auto ephemeral = makeEphemeral();
     auto project = makePersistent();
@@ -912,9 +898,64 @@ TEST_F(ProjectTest, IsUnderRootEphemeralAcceptsEverything) {
 
 // --- capabilities ----------------------------------------------------------
 
-TEST_F(ProjectTest, PersistentAdvertisesNoCapabilities) {
-    const auto project = makePersistent();
-    EXPECT_EQ(project.getCapabilities(), 0U);
+TEST_F(ProjectTest, PersistentCapabilitiesFollowTheOutputType) {
+    using Capability = ProjectBase::Capability;
+    auto project = makePersistent();
+    EXPECT_EQ(project.getCapabilities(), +Capability::Compile | +Capability::CompileAndRun | +Capability::Run);
+    for (const auto type : { BuildSettings::OutputType::StaticLibrary, BuildSettings::OutputType::DynamicLibrary }) {
+        BuildSettings settings;
+        settings.type = type;
+        project.setBuildSettings(settings);
+        EXPECT_EQ(project.getCapabilities(), +Capability::Compile);
+    }
+}
+
+// --- build state -----------------------------------------------------------
+
+TEST_F(ProjectTest, PersistentHasOneArtefact) {
+    auto project = makePersistent();
+    const auto* file = project.addFile(nullptr, "a.bas").value();
+    EXPECT_TRUE(project.getArtefact(nullptr).empty());
+    project.setArtefact(nullptr, "/out/demo.exe");
+    EXPECT_EQ(project.getArtefact(nullptr), fs::path { "/out/demo.exe" });
+    EXPECT_EQ(project.getArtefact(file->document()), fs::path { "/out/demo.exe" });
+
+    BuildSettings settings;
+    settings.all.name = "other";
+    project.setBuildSettings(settings);
+    EXPECT_TRUE(project.getArtefact(nullptr).empty()); // Run must compile first
+}
+
+TEST_F(ProjectTest, PersistentConfigurationIsAnOption) {
+    const auto fbp = rootDir() / "proj.fbp";
+    ASSERT_TRUE(makePersistent().saveTo(fbp).has_value());
+    {
+        const auto project = Project::loadFrom(fbp, *m_catalog, *m_config).value();
+        EXPECT_FALSE(project->getConfigurationSlug(nullptr).has_value()); // follows the active one
+        project->setConfigurationSlug(nullptr, "cfg-1");
+        EXPECT_EQ(project->getOptions().configuration, "cfg-1");
+    }
+    const auto project = Project::loadFrom(fbp, *m_catalog, *m_config).value();
+    EXPECT_EQ(project->getConfigurationSlug(nullptr), std::optional<wxString> { "cfg-1" });
+    // Not defined on this computer: like for documents, the active one is used.
+    EXPECT_EQ(project->getCompilerConfig(nullptr).slug, m_catalog->activeSlug());
+    project->setConfigurationSlug(nullptr, std::nullopt);
+    EXPECT_FALSE(project->getConfigurationSlug(nullptr).has_value());
+}
+
+TEST_F(ProjectTest, SessionOfAStandaloneFileDoesNotSetTheConfigurationOfAProject) {
+    // A session file may list a file that belongs to the open project.
+    auto project = makePersistent();
+    const auto* file = project.addFile(nullptr, "a.bas").value();
+    wxFileConfig cfg(wxEmptyString, wxEmptyString, wxEmptyString, wxEmptyString, 0);
+    cfg.Write("configuration", "cfg-1");
+    file->document()->loadSessionAttributes(cfg, SessionScope::Ephemeral);
+    EXPECT_FALSE(project.getConfigurationSlug(nullptr).has_value());
+
+    project.setConfigurationSlug(nullptr, "cfg-2");
+    wxFileConfig saved(wxEmptyString, wxEmptyString, wxEmptyString, wxEmptyString, 0);
+    file->document()->setSessionAttributes(saved, SessionScope::Ephemeral);
+    EXPECT_FALSE(saved.HasEntry("configuration"));
 }
 
 // --- .fbp persistence ------------------------------------------------------
@@ -1636,7 +1677,7 @@ TEST_F(ProjectBuildFileTest, MainFileIsForgottenOnlyWhenItIsRemoved) {
     auto* main = (*project)->findByPath(rootDir() / "src" / "main.bas");
     ASSERT_TRUE((*project)->renameNode(main, "start.bas").has_value());
     ASSERT_TRUE((*project)->moveNode(main, (*project)->getRoot()).has_value());
-    EXPECT_EQ((*project)->getMainFile(), main);
+    EXPECT_EQ((*project)->getMainFile((*project)->getModules()), main);
     EXPECT_TRUE(read().Contains("main=d4Rb9nW\n"));
 
     (*project)->removeNode(main);
@@ -1739,6 +1780,10 @@ protected:
         return names;
     }
 
+    [[nodiscard]] auto mainFile() const -> const Project::Node* {
+        return m_project->getMainFile(m_project->getModules());
+    }
+
     void setIncludes(std::vector<wxString> folders) const {
         BuildSettings settings;
         settings.all.includes = std::move(folders);
@@ -1765,6 +1810,14 @@ TEST_F(ProjectModulesTest, IncludedFilesAreNoModules) {
     add("src/other.bas", "' #include \"../free.bas\"\n/' \n#include \"../free.bas\"\n'/ print \"#include\"\n");
     add("free.bas");
     EXPECT_EQ(modules(), "src/other.bas free.bas main.bas");
+}
+
+TEST_F(ProjectModulesTest, UnusualIncludes) {
+    add("main.bas", "'$include: 'old.bas'\n#include _\n    \"next.bas\"\n");
+    add("old.bas", "Rem $INCLUDE: 'older.bas'"); // whatever the dialect
+    add("older.bas");
+    add("next.bas");
+    EXPECT_EQ(modules(), "main.bas");
 }
 
 TEST_F(ProjectModulesTest, InactiveBranchesAndHeadersCount) {
@@ -1834,7 +1887,7 @@ TEST_F(ProjectModulesTest, OneOfFilesThatIncludeEachOtherIsCompiled) {
     add("c.bi", "#include \"a.bas\"\n#include \"aa.bas\"\n");
     add("aa.bas"); // not in the loop, but included by it
     EXPECT_EQ(modules(), "a.bas");
-    EXPECT_EQ(m_project->getMainFile(), a);
+    EXPECT_EQ(mainFile(), a);
     m_project->setMainFile(b);
     EXPECT_EQ(modules(), "b.bas");
     m_project->setMainFile(nullptr);
@@ -1865,18 +1918,18 @@ TEST_F(ProjectModulesTest, ChangedFilesAreReadAgain) {
 }
 
 TEST_F(ProjectModulesTest, MainFile) {
-    EXPECT_EQ(m_project->getMainFile(), nullptr);
+    EXPECT_EQ(mainFile(), nullptr);
     const auto* util = add("src/util.bas");
-    EXPECT_EQ(m_project->getMainFile(), util); // the only one
+    EXPECT_EQ(mainFile(), util); // the only one
     const auto* inner = add("src/main.bas");
-    EXPECT_EQ(m_project->getMainFile(), nullptr);
+    EXPECT_EQ(mainFile(), nullptr);
     auto* main = add("main.bas");
-    EXPECT_EQ(m_project->getMainFile(), main);
+    EXPECT_EQ(mainFile(), main);
     m_project->setMainFile(inner);
-    EXPECT_EQ(m_project->getMainFile(), inner);
+    EXPECT_EQ(mainFile(), inner);
     m_project->setMainFile(nullptr);
     m_project->setExcluded(main, true);
-    EXPECT_EQ(m_project->getMainFile(), nullptr);
+    EXPECT_EQ(mainFile(), nullptr);
 }
 
 TEST_F(ProjectModulesTest, TheChosenMainFileIsAlwaysCompiled) {
@@ -1886,12 +1939,12 @@ TEST_F(ProjectModulesTest, TheChosenMainFileIsAlwaysCompiled) {
     m_project->setExcluded(test->parent, true);
     m_project->setMainFile(test);
     EXPECT_EQ(modules(), "tests/one.bas impl.bas");
-    EXPECT_EQ(m_project->getMainFile(), test);
+    EXPECT_EQ(mainFile(), test);
 
     // Renamed to something that is no source, it has no use as main file.
     ASSERT_TRUE(m_project->renameNode(test, "one.txt").has_value());
     EXPECT_EQ(modules(), "impl.bas");
-    EXPECT_EQ(m_project->getMainFile()->name(), "impl.bas");
+    EXPECT_EQ(mainFile()->name(), "impl.bas");
 }
 
 TEST_F(ProjectModulesTest, StaticLibraryHasNoMainFile) {
@@ -1900,9 +1953,99 @@ TEST_F(ProjectModulesTest, StaticLibraryHasNoMainFile) {
     BuildSettings settings;
     settings.type = BuildSettings::OutputType::StaticLibrary;
     m_project->setBuildSettings(settings);
-    EXPECT_EQ(m_project->getMainFile(), nullptr);
+    EXPECT_EQ(mainFile(), nullptr);
     EXPECT_EQ(m_project->getChosenMainFile(), main); // for when the type changes back
     EXPECT_EQ(modules(), "main.bas");
+}
+
+// --- compiling in one call --------------------------------------------------
+
+class ProjectCompileTest : public ProjectModulesTest {
+protected:
+    void SetUp() override {
+        ProjectModulesTest::SetUp();
+        ASSERT_TRUE(m_project->saveTo(rootDir() / "my demo.fbp").has_value());
+        m_project = Project::loadFrom(rootDir() / "my demo.fbp", *m_catalog, *m_config).value();
+    }
+
+    void setOutput(const BuildSettings::OutputType type, const wxString& name = {}, const wxString& folder = {}) const {
+        BuildSettings settings;
+        settings.type = type;
+        settings.all.name = name;
+        settings.all.output = folder;
+        m_project->setBuildSettings(settings);
+    }
+
+    /// The path of the output, relative to the root.
+    [[nodiscard]] auto output() const -> std::string {
+        return toUtf8(m_project->getOutputPath().lexically_relative(rootDir()));
+    }
+
+    /// The arguments for the default template, with '/' in paths.
+    [[nodiscard]] auto arguments() const -> wxString {
+        const auto files = m_project->getModules();
+        const auto job = CompileJob::forProject(*m_project, files, m_project->getMainFile(files));
+        EXPECT_EQ(toFsPath(job.directory), rootDir());
+        EXPECT_EQ(toFsPath(job.output), m_project->getOutputPath());
+        auto command = job.command.build(R"("<$fbc>" "<$file>")", "fbc");
+        command.Replace("\\", "/");
+        return command.Mid(6); // "fbc" and a space
+    }
+
+#ifdef __WXMSW__
+    static constexpr auto kExe = ".exe";
+#else
+    static constexpr auto kExe = "";
+#endif
+};
+
+TEST_F(ProjectCompileTest, OutputPath) {
+    using Type = BuildSettings::OutputType;
+    EXPECT_EQ(output(), std::string("my demo") + kExe); // named like the project file
+    setOutput(Type::Executable, "app.v2", "bin/out");
+    EXPECT_EQ(output(), std::string("bin/out/app.v2") + kExe);
+    setOutput(Type::StaticLibrary, "engine", "lib");
+    EXPECT_EQ(output(), "lib/libengine.a");
+    setOutput(Type::DynamicLibrary, "engine", "../shared");
+#if defined(__WXMSW__)
+    EXPECT_EQ(output(), "../shared/engine.dll");
+#elif defined(__WXOSX__)
+    EXPECT_EQ(output(), "../shared/libengine.dylib");
+#else
+    EXPECT_EQ(output(), "../shared/libengine.so");
+#endif
+}
+
+TEST_F(ProjectCompileTest, MainFileGoesFirst) {
+    add("a.bas");
+    add("lib (x86)/util.bas");
+    add("zz/util.bas");
+    EXPECT_EQ(arguments(), wxString::Format(R"(-x "my demo%s" "lib (x86)/util.bas" zz/util.bas a.bas)", kExe));
+    m_project->setMainFile(add("src/start.bas"));
+    setOutput(BuildSettings::OutputType::Executable, "demo", "bin");
+    EXPECT_EQ(arguments(), wxString::Format(R"(-x bin/demo%s src/start.bas "lib (x86)/util.bas" zz/util.bas a.bas)", kExe));
+}
+
+TEST_F(ProjectCompileTest, OutputTypes) {
+    add("b.bas");
+    add("main.bas");
+    setOutput(BuildSettings::OutputType::StaticLibrary, "demo");
+    EXPECT_EQ(arguments(), "-lib -x libdemo.a b.bas main.bas"); // has no main file
+    setOutput(BuildSettings::OutputType::DynamicLibrary, "demo");
+    EXPECT_TRUE(arguments().StartsWith("-dll -x "));
+    EXPECT_TRUE(arguments().EndsWith(" main.bas b.bas"));
+}
+
+TEST_F(ProjectCompileTest, NameClashWithTheMainFile) {
+    const auto* main = add("main.bas");
+    add("a/util.bas");
+    add("b/util.bas"); // only the main file has to be unique
+    EXPECT_EQ(findNameClash(m_project->getModules(), *main), nullptr);
+    add("b/Main.bas"); // is another name for fbc
+    EXPECT_EQ(findNameClash(m_project->getModules(), *main), nullptr);
+    const auto* other = add("a/main.BAS");
+    EXPECT_EQ(findNameClash(m_project->getModules(), *main), other);
+    EXPECT_EQ(findNameClash(m_project->getModules(), *other), main);
 }
 
 TEST_F(ProjectModulesTest, EncodingOfTheProjectIsUsed) {

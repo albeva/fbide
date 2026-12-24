@@ -620,6 +620,11 @@ void UIManager::syncDocCommands() {
 }
 
 void UIManager::syncBuildCommands() {
+    const auto* project = m_ctx.getWorkspaceManager().getActiveProject();
+    for (const auto id : kBuildToolCommandIds) {
+        setEnabled(id, project != nullptr);
+    }
+
     // Compiler in flight: build set frozen, KillProcess is the only
     // route out. Overrides project capabilities.
     if (m_compilerState != UIState::None) {
@@ -634,7 +639,6 @@ void UIManager::syncBuildCommands() {
     // declared capabilities. No active project → all build commands
     // disabled.
     setEnabled(CommandId::KillProcess, false);
-    const auto* project = m_ctx.getWorkspaceManager().getActiveProject();
     const std::uint8_t caps = project != nullptr ? project->getCapabilities() : 0U;
     setEnabled(CommandId::Compile, (caps & +ProjectBase::Capability::Compile) != 0);
     setEnabled(CommandId::CompileAndRun, (caps & +ProjectBase::Capability::CompileAndRun) != 0);

@@ -608,6 +608,62 @@ TEST_F(SymbolTableTests, FindDefinitionPrefersDefinitionOverDeclaration) {
     EXPECT_FALSE(table.findDefinition("nope").has_value());
 }
 
+TEST_F(SymbolTableTests, IncludeWithTokensBetween) {
+    for (const char* source : {
+             "#include _\n\"a.bi\"\n",
+             "#include _ ' why\n  \"a.bi\"\n",
+             "#include once _\n\"a.bi\"\n",
+             "#include _\nonce \"a.bi\"\n",
+             "#include /' why '/ \"a.bi\"\n",
+             "#include /' why '/ once /' why\n '/ \"a.bi\"\n",
+             "#include !\"a.bi\"\n",
+             "#include $\"a.bi\"\n",
+         }) {
+        EXPECT_EQ(findIncludes(tests::tokenise(*m_lexer, source)), std::vector<wxString> { "a.bi" }) << source;
+    }
+}
+
+TEST_F(SymbolTableTests, IncludeWithPrefixedString) {
+    const auto table = extract("#include !\"a.bi\"\n");
+    ASSERT_EQ(table.getIncludes().size(), 1U);
+    EXPECT_EQ(table.getIncludes()[0].path, "a.bi");
+}
+
+TEST_F(SymbolTableTests, FindIncludesInComments) {
+    const auto found = [&](const std::string& source) {
+        const auto includes = findIncludes(tests::tokenise(*m_lexer, source.c_str()));
+        return includes.empty() ? wxString("-") : includes.front();
+    };
+    // What fbc accepts with -lang qb, fblite and deprecated ...
+    for (const char* source : {
+             "'$include: 'a.bas'\n",
+             "'$INCLUDE:'a.bas'\n",
+             "'$include: \"a.bas\"\n",
+             "'$include once: 'a.bas'\n",
+             "'  $ include : 'a.bas' trailing\n",
+             "REM $include: 'a.bas'\n",
+             "rem\t$include: 'a.bas'\n",
+             "print 1 '$include: 'a.bas'\n",
+         }) {
+        EXPECT_EQ(found(source), "a.bas") << source;
+    }
+    // ... and what it doesn't.
+    for (const char* source : {
+             "'$include 'a.bas'\n",
+             "'$include: a.bas\n",
+             "'$include: 'a.bas\n",
+             "'$include:\n",
+             "'$\n",
+             "'x $include: 'a.bas'\n",
+             "''$include: 'a.bas'\n",
+             "'$dynamic $include: 'a.bas'\n",
+             "/' $include: 'a.bas' '/\n",
+             "#include f\n",
+         }) {
+        EXPECT_EQ(found(source), "-") << source;
+    }
+}
+
 TEST_F(SymbolTableTests, FindDefinitionAcrossIncludeClosure) {
     auto header = extractShared("Declare Function Compute() As Integer\n");
     header->setSourcePath("/inc/lib.bi");

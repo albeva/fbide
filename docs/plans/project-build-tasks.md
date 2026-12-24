@@ -10,7 +10,7 @@ its state and adds what the next one needs to know under [Notes](#notes).
 |---|---|---|
 | [1A](#1a-settings-storage-and-modules) | Settings, storage, modules | done |
 | [1B](#1b-compiler-output) | Compiler output parser | done |
-| [1C](#1c-build-and-run-a-project) | Build and run a project | open |
+| [1C](#1c-build-and-run-a-project) | Build and run a project | done |
 | [2A](#2a-layers-profile-and-intellisense) | Layers, profile, IntelliSense | open |
 | [2B](#2b-settings-dialog) | Settings dialog | open |
 | [3A](#3a-build-plan) | Build plan and dependency store | open |
@@ -145,6 +145,8 @@ build.
 - `BuildRunner` runs the plan with several processes. Progress, messages per module and log
   as described under *Feedback*. Stop ends everything.
 - Rebuild, Clean and Compile File in menu, shortcuts and layout.
+- `BuildTask::startCompiler` asks `fbc` for its version synchronously at the start of each
+  build. That has to go when the build runner replaces it.
 - Setting for the number of processes, next to the other compiler settings of FBIde.
 
 *Accepted when* a change to a `.bi` compiles exactly the modules that include it, a second
@@ -189,7 +191,7 @@ All in `src/lib/workspace/`.
 | Values of `[build]` and `[dependencies]`; `BuildProfile`, `BuildPlatform` and their names | `BuildSettings.hpp` |
 | Layers | `BuildSettings::all`, `platforms[std::to_underlying(BuildPlatform)]`, `profiles[std::to_underlying(BuildProfile)]` |
 | Read and change settings | `Project::getBuildSettings`, `setBuildSettings` (assigns a whole copy) |
-| Main file to build with | `Project::getMainFile`; null means ask the user, or a static library |
+| Main file to build with | `Project::getMainFile(modules)`; null means ask the user, or a static library |
 | Main file the user chose, for the dialog | `Project::getChosenMainFile`, `setMainFile` |
 | Files to compile, in tree order | `Project::getModules` |
 | Exclude from Build | `Project::isExcluded` (looks at the folders too), `setExcluded`, `Node::excluded` (own value) |
@@ -202,20 +204,19 @@ All in `src/lib/workspace/`.
   doesn't call it. The caller has to update the toolbar.
 - The main file is in `Project`, not in `BuildSettings`: it is a pointer to a node that is
   cleared when the node goes. A dialog that changes both saves twice.
-- `getMainFile` is always one of `getModules`, so a tree can use both without checks.
+- `getMainFile` takes what `getModules` returned, and is always one of these.
 - `getModules` reads files from disk, not from open editors: the tree is redrawn when a
   file is saved, not while typing, and a build saves first.
 - Cost with 2000 files of 20 KB in a release build: 55 ms per call when nothing changed (it
   asks for the time stamp of each file), 0.3 s for the first call, and 5 s when the files
   are new to the system, probably as the virus scanner checks them. Call it once per
-  redraw and keep the result; `getMainFile` calls it too when no main file is chosen.
+  redraw and keep the result.
 - The result of `getModules` is kept until the project or the includes of a file change. A
   file *outside* the project that appears on disk and hides a member is noticed only then.
 - Files are searched for `#include` when they are `.bas` or their document type is
   FreeBASIC, which depends on the file patterns in FBIde's settings (`.bas`, `.bi`, `.inc`).
 - Not covered by the scan: include folders with tags such as `inc/<$target>`, and the `-i`
   folders of the compiler configuration's template.
-- `Project::getSources` still returns every `.bas`. The build stubs are untouched.
 
 ### Finding included files
 
@@ -263,3 +264,61 @@ src/multi.bas
   name something that doesn't exist: 3B should record only files that are there.
 - `BuildTask::showErrors` resolves against `m_buildDir`, so that has to be the folder `fbc`
   runs in (1C: the project root). It jumps to the first error that has a line and a file.
+
+### From 1C: build and run a project
+
+| What | Where |
+|---|---|
+| Start a build: which project or file, saving, questions, checks | `CompilerManager::build`, `prepareProject` |
+| Command, folder and output of one `fbc` call | `CompileJob::forProject`, `forFile` (`compiler/BuildTask.hpp`) |
+| Arguments in place of `<$file>`, with quotes | `CompileCommand::makeProject` |
+| Path of the output | `Project::getOutputPath`; the extension and `lib` come from `outputFileName` in `Project.cpp` |
+| What the commands can do | `Project::getCapabilities`; `UIManager::syncBuildCommands` shows it |
+| What the toolbar and status bar configure | `CompilerManager::configurationProject` |
+| Look of the tree | `ProjectTreeView::readFileStates`, `colourFor`, `updateItem` |
+
+For all packages:
+
+- `WorkspaceManager::getActiveProject` is the open project when no document is active. A
+  null document in the functions of `ProjectBase` and in `BuildTask` means the project as a
+  whole.
+- `getCapabilities` is called all the time, so it must not call `getModules`. That there is
+  nothing to compile is found when the build starts.
+- While a message box is shown, another FBIde can have a file opened here that replaces the
+  project (`InstanceHandler` refuses that only for a modal `wxDialog`). Use nothing of the
+  project after a question before `CompilerManager::isOpen` says it is still there.
+- `BuildTask::getProject` compares the id too, as a new project can get the same address.
+- After a failed build the previous program is still there, and Run starts it.
+
+For 2A:
+
+- Only `type`, and `name` and `output` of the layer *all*, are used. Put the other arguments
+  before the files in `CompileJob::forProject`. Refused flags and tags are not handled: a
+  folder such as `bin/<$profile>` can't be created on Windows, which the user is told.
+- `outputFileName` uses the platform FBIde runs on. Change it to the target platform.
+- The artefact of a project is cleared by `Project::setBuildSettings`. A change of profile or
+  compiler configuration doesn't clear it, so Run would start the program of the other one.
+- `CompileCommand::findUnreadable` checks all arguments, so also defines and folders.
+- The template of the compiler configuration isn't changed. Its flags stand where it has them.
+
+For 2B:
+
+- Run parameters: the dialog behind *Parameters* keeps its text in `CommandManager`, and
+  nobody calls `CompilerManager::setParameters`. So `<$param>` is always empty, for files as
+  well.
+- `Project::setOptions` doesn't update the dropdown. Call
+  `CompilerManager::refreshConfigurationCombo` after changing the configuration.
+- `alerts.ignore.saveProjectFiles` in FBIde's settings turns off the question before a build.
+
+For 3B:
+
+- `CompilerManager::prepareProject` has all that has to happen before `fbc` starts. The check
+  for a second file named like the main file is needed for one call only.
+- The length of the command line is not checked. Windows allows 32767 characters.
+
+- `AsyncProcess` has the output of a process only at its end, stdout before stderr. Each
+  running process looks at its pipes every 10 ms, on the UI thread.
+- The tree looks at the files once after several were saved: not at once, but as soon as the
+  event loop runs again (`ProjectTreeView::onFileSaved`).
+
+For 5A: `-dll` also makes the import library `lib<name>.dll.a` next to the `.dll`.
