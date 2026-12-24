@@ -22,6 +22,33 @@ void Panel::makeTitle(const wxString& labelText) {
     separator();
 }
 
+void Panel::alignLabels(const std::vector<wxStaticText*>& labels) {
+    int width = 0;
+    for (const auto* label : labels) {
+        if (label != nullptr) {
+            width = std::max(width, label->GetBestSize().x);
+        }
+    }
+    for (auto* label : labels) {
+        if (label != nullptr) {
+            label->SetMinSize(wxSize(width, -1));
+        }
+    }
+}
+
+void Panel::selectTab() {
+    if (auto* book = dynamic_cast<wxNotebook*>(GetParent())) {
+        book->SetSelection(static_cast<std::size_t>(book->FindPage(this)));
+    }
+}
+
+auto Panel::iconButton(const wxArtID& art, const wxString& tooltip, const wxWindowID id) -> Unowned<wxBitmapButton> {
+    const auto btn = make_unowned<wxBitmapButton>(currentParent(), id, wxArtProvider::GetBitmap(art, wxART_BUTTON));
+    btn->SetToolTip(tooltip);
+    add(btn);
+    return btn;
+}
+
 auto Panel::text(const wxString& labelText, const LayoutItemOptions opts, const wxWindowID id, const long style) -> Unowned<wxStaticText> {
     return label(labelText, opts, id, style);
 }

@@ -6,6 +6,7 @@
 //
 #pragma once
 #include "pch.hpp"
+#include "FileActions.hpp"
 #include "ui/controls/Layout.hpp"
 
 class wxTreeEvent;
@@ -85,6 +86,9 @@ private:
     /// Enable or disable filesystem watching (driven by panel visibility):
     /// enabling watches the currently-expanded folders, disabling drops them.
     void setWatchEnabled(bool enabled);
+    /// Call `action`, which renames or deletes a file or folder, while nothing is
+    /// watched. See `DocumentWatcher::withoutWatching` for the reason.
+    void withoutWatching(const std::function<void()>& action);
 
     /// Start watching `path` (a single folder, non-recursive). No-op when
     /// disabled, already watched, or the folder no longer exists.
@@ -116,14 +120,7 @@ private:
     /// Build and show the per-node context menu, then run the chosen action.
     void onItemMenu(wxTreeEvent& event);
 
-    /// Open a file: in fbide when it is a supported document type, otherwise via
-    /// the OS default application.
-    void openNode(const wxString& path);
-    /// True when `path` is a file type fbide edits directly. Drives the default
-    /// open action and whether the explicit "Open in FBIde" override is offered.
-    [[nodiscard]] auto isSupportedFile(const wxString& path) const -> bool;
-    /// Prompt for a new name and rename the file/dir (validates the name and
-    /// confirms an extension change for files).
+    /// Prompt for a new name and rename the file/dir.
     void renameNode(const wxString& path);
     /// Confirm, then send the file/dir to the recycle bin (permanent fallback).
     void deleteNode(const wxString& path, bool isDir);
@@ -134,8 +131,6 @@ private:
     void newDocumentIn(const wxString& dir, std::string_view typeKey);
     /// Create an arbitrarily-named empty file in `dir` (does not open it).
     void newEmptyFileIn(const wxString& dir);
-    /// Open the configured terminal with its working directory at `dir`.
-    static void openTerminalIn(const wxString& dir);
     /// Show `dir` as the tree root (focused view).
     void focusFolder(const wxString& dir);
     /// Leave the focused view — restore the full tree, re-expanding the
@@ -147,36 +142,24 @@ private:
     /// showing the full tree.
     void updateFocusButton();
 #ifdef __WXOSX__
-    /// macOS: replace the generic dir-ctrl tree icons with native (NSWorkspace)
-    /// file-type icons. `reiconTree` walks the whole visible tree; the others do
-    /// one node / item. Icons are cached per extension in `m_fileIconIndex`.
+    /// macOS: replace the generic dir-ctrl tree icons with the native ones of
+    /// `FileIcons`. `reiconTree` walks the whole visible tree; the others do one
+    /// node / item.
     void reiconTree();
     void reiconChildren(wxTreeItemId parent);
     void reiconItem(wxTreeItemId item);
-    /// Image-list index for a native icon, creating and caching it on first use.
-    [[nodiscard]] auto nativeIconIndex(const wxString& ext, bool isDir) -> int;
 #endif
 
     /// Create `name` in `dir` as an empty file; returns its full path, or ""
     /// on an invalid/conflicting name or I/O failure (an error is shown).
     [[nodiscard]] auto createFileIn(const wxString& dir, const wxString& name) -> wxString;
-    /// Validate a new file/dir name and check it does not collide with a
-    /// sibling in `dir`. `ignorePath`, when set, is the item being renamed and
-    /// is excluded from the collision check (so a no-op or case-only rename is
-    /// allowed). Shows an error and returns false when rejected.
-    [[nodiscard]] auto validateName(const wxString& name, const wxString& dir, const wxString& ignorePath = {}) -> bool;
     /// Re-read `parentDir` after a mutation and select `revealPath` if given.
     void afterMutation(const wxString& parentDir, const wxString& revealPath);
     /// First extension for an editor file-type key ("freebasic" → ".bas").
     [[nodiscard]] auto firstExtension(std::string_view typeKey) const -> wxString;
-    /// Platform label for the "reveal in file manager" entry.
-    [[nodiscard]] auto revealLabel() const -> wxString;
-    /// Localized `fileBrowserContext.<key>` string with an English fallback.
-    [[nodiscard]] auto menuText(const char* key, const wxString& fallback) const -> wxString;
-    /// Put `text` on the clipboard.
-    static void copyToClipboard(const wxString& text);
 
     Context& m_ctx;
+    FileActions m_actions;                             ///< Menu entries shared with the project tree.
     Unowned<FocusableDirCtrl> m_dirCtrl;               ///< The directory tree (child of this panel).
     Unowned<wxPanel> m_focusBar;                       ///< Toolbar above the tree (always shown).
     Unowned<FlatButton> m_focusButton;                 ///< Focus / Unfocus button inside the toolbar.
@@ -185,12 +168,6 @@ private:
     std::set<wxString> m_watchedDirs;                  ///< Folders currently watched (the expanded ones).
     std::set<wxString> m_pendingDirs;                  ///< Changed folders awaiting a debounced refresh.
     bool m_suppressWatch = false;                      ///< Ignore expand/collapse churn during a rebuild.
-#ifdef __WXOSX__
-    /// Cached native folder icon (image-list index); -1 until first built.
-    int m_folderIconIndex = -1;
-    /// Lowercased extension -> native file-icon image-list index.
-    std::unordered_map<wxString, int> m_fileIconIndex;
-#endif
 
     wxDECLARE_EVENT_TABLE();
 };

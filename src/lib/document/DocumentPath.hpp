@@ -30,4 +30,37 @@ namespace fbide {
 /// unchanged.
 [[nodiscard]] auto canonicalizePath(const std::filesystem::path& path) -> std::filesystem::path;
 
+/// The same text for paths that `samePath` calls the same. Doesn't access the
+/// disk, so it can't tell that a link or `..` leads to the same file.
+[[nodiscard]] auto spellingKey(const std::filesystem::path& path) -> wxString;
+
+/// Whether two paths are spelled the same, ignoring case where file names do.
+/// Unlike `std::filesystem::equivalent` this works for paths that no longer
+/// exist, such as the old path of a file that was just renamed or deleted.
+[[nodiscard]] auto samePath(const std::filesystem::path& lhs, const std::filesystem::path& rhs) -> bool;
+
+/// Whether `child` is somewhere below the folder `parent`. Compares spelling,
+/// like `samePath`.
+[[nodiscard]] auto underPath(const std::filesystem::path& child, const std::filesystem::path& parent) -> bool;
+
+/// The same text for every path to one file: symbolic links are resolved, and
+/// case doesn't count where file names ignore it. Accesses the disk once, so to
+/// find files in a list, compare keys instead of asking
+/// `std::filesystem::equivalent` about each pair.
+[[nodiscard]] auto pathKey(const std::filesystem::path& path) -> wxString;
+
+/// Where `path` is after `from` was renamed to `to`. `nullopt` when `path` is
+/// neither `from` nor below it, so the rename doesn't affect it.
+[[nodiscard]] auto rebasePath(
+    const std::filesystem::path& path, const std::filesystem::path& from, const std::filesystem::path& to
+) -> std::optional<std::filesystem::path>;
+
+/// Whether `path`, as it is written, is on another computer, such as `//server/share`. Only looking there
+/// blocks for many seconds when that is off, and else sends it the login of the user. So don't, when the
+/// path comes from a project, which may be from anybody.
+[[nodiscard]] auto isNetworkPath(const wxString& path) -> bool;
+
+/// `path` as an argument for fbc running in `root`: relative, unless it is on another drive.
+[[nodiscard]] auto makePathArgument(const std::filesystem::path& path, const std::filesystem::path& root) -> wxString;
+
 } // namespace fbide

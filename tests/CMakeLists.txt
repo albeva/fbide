@@ -17,10 +17,16 @@ add_executable(tests
     unit/main.cpp
     unit/AppearanceTests.cpp
     unit/AutoIndentTests.cpp
+    unit/BackgroundWorkerTests.cpp
     unit/BasicTests.cpp
+    unit/BuildCommandsTests.cpp
+    unit/BuildFlagsTests.cpp
+    unit/BuildPlanTests.cpp
+    unit/BuildSettingsTests.cpp
     unit/CodeHighlighterTests.cpp
     unit/CompileCommandTests.cpp
     unit/FbcDefinesTests.cpp
+    unit/FbcOutputTests.cpp
     unit/CompilerConfigCatalogTests.cpp
     unit/ConfigManagerTests.cpp
     unit/ConfigStrategyTests.cpp
@@ -30,6 +36,8 @@ add_executable(tests
     unit/FbcAutoDetectTests.cpp
     unit/FBSciLexerTests.cpp
     unit/LineHistoryTests.cpp
+    unit/ProjectDependenciesTests.cpp
+    unit/ProjectTests.cpp
     unit/MarkdownDocumentTests.cpp
     unit/MarkdownImageCacheTests.cpp
     unit/MarkdownLayoutTests.cpp
@@ -43,6 +51,8 @@ add_executable(tests
     unit/RunCommandTests.cpp
     unit/SymbolBrowserFilterTests.cpp
     unit/PpConditionalTests.cpp
+    unit/ResourceScriptTests.cpp
+    unit/SettingsTextTests.cpp
     unit/SourceGraphTests.cpp
     unit/SymbolTableTests.cpp
     unit/TextEncodingTests.cpp
@@ -82,9 +92,14 @@ gtest_discover_tests(tests
 # GUI dependency).
 add_executable(ui-tests
     ui/uimain.cpp
+    ui/AsyncProcessTests.cpp
     ui/EditorChangeMarginTests.cpp
+    ui/EditorKeywordMatchTests.cpp
     ui/EditorTests.cpp
     ui/EditorPerfTests.cpp
+    ui/ProjectSettingsTests.cpp
+    ui/ProjectTreeTests.cpp
+    ui/StoredEncodingTests.cpp
 )
 
 # Embed the Win32 application manifest so the GUI test runner gets the
@@ -96,6 +111,7 @@ endif ()
 target_compile_definitions(ui-tests PRIVATE
     FBIDE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/"
     FBIDE_TEST_RESOURCES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/resources/"
+    FBIDE_SHIPPED_RESOURCES_DIR="${PROJECT_SOURCE_DIR}/resources/"
 )
 
 target_link_libraries(ui-tests PRIVATE fbide_lib compiler_options gtest)

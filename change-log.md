@@ -1,3 +1,20 @@
+# Changes since 0.5.3
+
+- Added projects (`.fbp`): a tree in the sidebar to add, move, rename and delete files and folders. Each project remembers its open tabs.
+- Added building a project: only what changed is compiled, several files at once, in the background. A progress bar in the status bar shows how far it is.
+- Added project settings: main file, program or library, targets such as Debug and Release, compiler flags, defines, include folders and libraries.
+- Added projects that use other projects. They are built first, and the toolbar lets you choose which one to build.
+- Added commands that run before and after a build, and resource scripts (`.rc`) on Windows.
+- Added "Rebuild", "Clean" and "Compile file" for projects to the Run menu.
+- Added messages of gcc and the assembler to the list of errors.
+- Changed the compiler log from a window to a tab next to the messages, with one line for each step, colours and a summary.
+- Changed the names of "Compile" and "Compile & run" to "Build" and "Build & Run".
+- Changed saving a configuration file of FBIde in the editor: it now offers a restart, as not every option was applied without one.
+- Fixed high processor use while the cursor is on a block keyword (e.g. `Sub`, `If`, `Return`).
+- Fixed files of a session not being opened with the encoding that they were saved with.
+- Fixed a crash on Windows when opening a file whose path has characters outside the system code page (e.g. Japanese on a Western system).
+- Fixed the log file not being written on Windows when its path has such characters.
+
 # Changes since 0.5.2
 
 - Added current line highlight, with an option in General settings and a "Current line" colour in themes; existing themes get a matching default (#139).

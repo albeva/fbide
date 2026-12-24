@@ -3,9 +3,9 @@
 The analyses subsystem turns editor text into a per-document
 `SymbolTable` for the sidebar's Sub/Function browser, the Ctrl+click
 `#include` jump, and any other tooling that wants a structural view of
-the buffer. It is the only piece of FBIde that runs on a worker
-thread, and the trickiest threading and lifetime work in the codebase
-lives here.
+the buffer. It has its own worker thread, and the trickiest threading
+and lifetime work in the codebase lives here. (The only other one is
+that of a project build, see @ref compiler.)
 
 ## The model
 

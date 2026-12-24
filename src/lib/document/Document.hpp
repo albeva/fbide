@@ -8,25 +8,72 @@
 #include "pch.hpp"
 #include "DocumentType.hpp"
 #include "TextEncoding.hpp"
-#include "analyses/symbols/SymbolTable.hpp"
-
-class wxStyledTextCtrlMiniMap;
+#include "workspace/Project.hpp"
 
 namespace fbide {
-class Context;
+class ConfigManager;
+class Document;
+class DocumentTypeChangedEvent;
 class Editor;
-class DocumentInfoBar;
+class SymbolTable;
+
+/// Fired by `Document::setType` after the type transition is committed
+/// and the view (if any) has been updated. The event carries the
+/// document pointer and the previous type so subscribers can detect
+/// transitions in either direction (entering / leaving FreeBASIC).
+/// Dispatched synchronously to the sink wxEvtHandler passed to the
+/// document's constructor — view-less / sink-less documents fire
+/// nothing.
+wxDECLARE_EVENT(EVT_DOCUMENT_TYPE_CHANGED, DocumentTypeChangedEvent);
+
+class DocumentTypeChangedEvent final : public wxEvent {
+public:
+    DocumentTypeChangedEvent(Document* doc, DocumentType previous)
+    : wxEvent(0, EVT_DOCUMENT_TYPE_CHANGED)
+    , m_doc(doc)
+    , m_previous(previous) {}
+
+    [[nodiscard]] auto getDocument() const -> Document* { return m_doc; }
+    [[nodiscard]] auto getPreviousType() const -> DocumentType { return m_previous; }
+
+    [[nodiscard]] auto Clone() const -> wxEvent* override {
+        // wxEvent::Clone contract: caller (wxWidgets event loop) takes ownership.
+        // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+        return new DocumentTypeChangedEvent(*this);
+    }
+
+private:
+    Document* m_doc;
+    DocumentType m_previous;
+};
+
+/// Which slice of a document's persistable attributes `set/loadSessionAttributes`
+/// reads or writes — chosen by the persistence target so each value lands in
+/// the right file.
+enum class SessionScope : std::uint8_t {
+    /// Everything (including the pinned compiler configuration). Standalone
+    /// files store all their state in the `.fbs` session — their only
+    /// persistence.
+    Ephemeral,
+    /// Per-user runtime UI state only — scroll, caret, folds. Lives in the
+    /// project's session file (safe to delete / gitignore).
+    Session,
+    /// Project-meaningful, version-controlled state — encoding, EOL, and the
+    /// type override. Lives in the `.fbp` so the project builds without the
+    /// session file.
+    Project,
+};
 
 /**
- * One open file (or untitled buffer): editor widget plus the metadata
- * that lets us round-trip to disk — path, type, encoding, EOL,
- * mod-time, latest symbol table.
+ * One open file (or untitled buffer) — the data model: file path,
+ * type, encoding, EOL, mod-time.
  *
- * **Owns:** the wx-parented container panel (`Unowned<wxPanel>`) that
- * holds the `Editor` widget and the experimental minimap, plus the
- * `shared_ptr<const SymbolTable>` published by intellisense.
+ * Pairs with an `EditorPanel` view that hosts the actual `Editor`
+ * widget + the optional minimap; `Document` keeps a non-owning back
+ * link to the panel. The `EditorPanel` is wx-parented to the
+ * notebook — `Document` does not own it.
+ *
  * **Owned by:** `DocumentManager` via `unique_ptr<Document>`.
- * **Lifetime:** matches the notebook tab.
  *
  * `m_metaModified` tracks encoding/EOL changes separately from the
  * editor's own dirty bit so metadata-only edits round-trip through
@@ -36,28 +83,83 @@ class DocumentInfoBar;
  */
 class Document final {
 public:
+    /// Where this document's on-disk identity lives. `m_source` holds a
+    /// `std::filesystem::path` (empty for untitled) for every document
+    /// except those bound to a **persistent** `Project`, where it instead
+    /// carries a non-owning `Project::Node*` and the path lives on that
+    /// node. Standalone documents (owned by the shared `EphemeralProject`)
+    /// keep their own path here. Invariant held by `bindToProject`:
+    /// `m_source` holds `Project::Node*` iff bound to a persistent `Project`.
+    using Source = std::variant<std::filesystem::path, Project::Node*>;
+
     NO_COPY_AND_MOVE(Document)
 
-    /// Pending external-change state, surfaced via the page's info bar and
-    /// a tab marker until the user resolves it.
+    /// Pending external-change state, surfaced via the page's info bar
+    /// until the user resolves it (Reload or Keep).
     enum class ExternalChange : std::uint8_t {
         None,     ///< In sync with disk.
         Conflict, ///< Changed on disk while the buffer has unsaved edits.
         Deleted,  ///< Removed from disk while still open.
     };
 
-    /// Create a new document. Editor is created as child of parent.
-    Document(wxWindow* parent, Context& ctx, DocumentType type = DocumentType::FreeBASIC);
+    /// Create a new document. View-less by default — call
+    /// `attachView()` (typically driven by `EditorPanel`'s ctor) to
+    /// pair the document with a hosted editor. `sink`, if non-null,
+    /// receives `EVT_DOCUMENT_TYPE_CHANGED` whenever `setType`
+    /// commits a transition (typically the `DocumentManager`).
+    /// `config` supplies the encoding/EOL defaults and the locale
+    /// table used to format the "Untitled" tab title.
+    explicit Document(ConfigManager& config, DocumentType type = DocumentType::FreeBASIC, wxEvtHandler* sink = nullptr);
 
-    /// Get the file path. Empty if untitled. Returned as `std::filesystem::path`
-    /// — callers that hand it to a wx API should wrap with `toWxString(...)`.
-    [[nodiscard]] auto getFilePath() const -> const std::filesystem::path& { return m_filePath; }
+    /// Publish the view back-link. `view` is the wxWindow that hosts
+    /// the document on screen (a notebook page); `editor` is its
+    /// editor widget if the view hosts one (`EditorPanel` does;
+    /// future image/markdown panels may not). When an editor is
+    /// supplied the document's current EOL is pushed into it so a
+    /// pre-set encoding/EOL choice is reflected before any text
+    /// loads. Typically called from the view's constructor.
+    void attachView(wxWindow* view, Editor* editor = nullptr);
 
-    /// Set the file path.
+    /// Drop both view back-links. The view's destructor calls this so
+    /// wx-parent-driven teardown (notebook page close) leaves the
+    /// document with clean `nullptr` slots.
+    void detachView();
+
+    /// Set (or clear) the sink that receives `EVT_DOCUMENT_TYPE_CHANGED`.
+    /// `DocumentManager` sets itself as the sink when it attaches an editor
+    /// and clears it when the tab closes — an editor-less document fires no
+    /// type-change events.
+    void setSink(wxEvtHandler* sink) { m_sink = sink; }
+
+    /// True when a view is currently attached.
+    [[nodiscard]] auto hasView() const -> bool { return m_view != nullptr; }
+
+    /// Get the file path. Empty if untitled. Returned by value because
+    /// when the document is project-bound the path lives on the project's
+    /// node and would otherwise require returning a reference to a
+    /// potentially-absent `optional` slot — by-value is cheap for
+    /// `std::filesystem::path` and avoids that hazard. Callers that
+    /// hand it to a wx API should wrap with `toWxString(...)`.
+    [[nodiscard]] auto getFilePath() const -> std::filesystem::path;
+
+    /// Set the file path. When the document belongs to a persistent project,
+    /// this is forwarded to `Project::setFilePath`, which owns the path.
     void setFilePath(const std::filesystem::path& path);
+
+    /// Update what is derived from the path. A persistent project calls this
+    /// after it moved or renamed the document's node.
+    void onPathChanged();
 
     /// Get display title for tab (filename or "Untitled").
     [[nodiscard]] auto getTitle() const -> wxString;
+
+    /// Title for the application frame caption. Saved documents
+    /// surface the full filesystem path so the user can tell similarly
+    /// named files apart at a glance; untitled documents fall back to
+    /// the tab title. Centralised here so the chat-side tab-change
+    /// handler and the document-side save/reload helpers agree on
+    /// the rule without each restating it.
+    [[nodiscard]] auto getFrameTitle() const -> wxString;
 
     /// Get document type.
     [[nodiscard]] auto getType() const -> DocumentType { return m_type; }
@@ -65,40 +167,41 @@ public:
     /// Override the document type (user picked from the status bar menu).
     /// Sticky across Save / Save As until the document is closed — the
     /// override flag is per-instance, only persisted via FileSession.
-    /// Reapplies editor settings (lexer + theme).
+    /// Reapplies editor settings (lexer + theme), then posts
+    /// `EVT_DOCUMENT_TYPE_CHANGED` to the sink so subscribers
+    /// (DocumentManager) can run the cross-cutting side effects
+    /// (intellisense submit/cancel, sidebar refresh) without
+    /// `Document` having to know about them.
     void setType(DocumentType type);
+
+    /// Take the type, encoding and line endings from `other`, which stands for the same
+    /// file. Unsaved changes of its encoding or line endings don't count.
+    void copyFileOptions(const Document& other);
 
     /// True when the type was set explicitly via `setType` rather than
     /// derived from the file path.
     [[nodiscard]] auto isTypeOverridden() const -> bool { return m_typeOverridden; }
 
-    /// Get the editor widget.
-    [[nodiscard]] auto getEditor() -> Editor* { return m_editor; }
+    /// The editor widget hosted by this document's view, or `nullptr`
+    /// when the document has no view, or its view doesn't host an
+    /// editor (a future image/markdown panel, for example).
+    [[nodiscard]] auto getEditor() -> Editor* { return m_editor.get(); }
     /// Const overload of `getEditor`.
-    [[nodiscard]] auto getEditor() const -> const Editor* { return m_editor; }
+    [[nodiscard]] auto getEditor() const -> const Editor* { return m_editor.get(); }
 
-    /// Get the notebook page — the container panel holding editor + minimap.
-    [[nodiscard]] auto getPage() -> wxWindow* { return m_container; }
-    /// Const overload of `getPage`.
-    [[nodiscard]] auto getPage() const -> const wxWindow* { return m_container; }
+    /// The notebook page hosting this document, as a generic
+    /// `wxWindow*`. Used by the notebook for tab management — concrete
+    /// view kind (`EditorPanel`, etc.) stays opaque at this layer.
+    [[nodiscard]] auto getView() -> wxWindow* { return m_view.get(); }
+    /// Const overload of `getView`.
+    [[nodiscard]] auto getView() const -> const wxWindow* { return m_view.get(); }
 
     /// Enable or disable the minimap. Effective visibility also depends
-    /// on the page being wide enough — see `updateMinimapVisibility`.
+    /// on the page being wide enough — see `EditorPanel::updateMinimapVisibility`.
     void showMinimap(bool enabled);
 
-    /// Path of the most recently compiled executable.
-    [[nodiscard]] auto getCompiledFile() const -> wxString { return m_compiledFile; }
-
-    /// Record the path of the freshly compiled executable.
-    void setCompiledPath(const wxString& path) { m_compiledFile = path; }
-
-    /// Get the keyword at the cursor position.
-    /// For FreeBASIC documents, includes '#' prefix for preprocessor directives.
-    /// Returns empty string if no word at cursor.
-    [[nodiscard]] auto getKeywordAtCursor() const -> wxString;
-
     /// Is this a new (never saved) document?
-    [[nodiscard]] auto isNew() const -> bool { return m_filePath.empty(); }
+    [[nodiscard]] auto isNew() const -> bool { return getFilePath().empty(); }
 
     /// Get the text encoding used on save.
     [[nodiscard]] auto getEncoding() const -> TextEncoding { return m_encoding; }
@@ -114,32 +217,41 @@ public:
     /// applies to wxSTC for future inserts. Marks document dirty.
     void setEolMode(EolMode mode);
 
-    /// Is the document modified?
+    /// Is the document modified? Combines the meta-dirty flag with
+    /// the view's editor buffer-dirty state when a view is attached.
     [[nodiscard]] auto isModified() const -> bool;
 
-    /// Set modified state. Also clears the encoding-change dirty flag
-    /// when called with `false` (e.g. after successful save).
+    /// Mark the document as clean — clears the editor's dirty flag
+    /// (via the view's save point) and the encoding-change meta-dirty
+    /// flag. Call after a successful save, load, or reload.
+    void markSaved();
+
+    /// Force the modified state. `setModified(true)` flips the meta-dirty bit
+    /// (used when the on-disk file is deleted, so the buffer reads as unsaved
+    /// without touching the editor's own save-point machinery); `false`
+    /// delegates to `markSaved()`.
     void setModified(bool modified);
 
     /// Check if file was modified externally since last load/save. Compares
-    /// both on-disk mod-time and size — size catches same-second edits the
-    /// mod-time granularity (2s on FAT / some network shares) would miss.
+    /// both on-disk mod-time and size — size catches a same-second overwrite
+    /// the mod-time granularity (2s on FAT / some network shares) would miss.
     [[nodiscard]] auto checkExternalChange() const -> bool;
 
     /// Update stored modification time + size from the file on disk. Called
     /// after open / save / reload so the next `checkExternalChange` measures
-    /// against the current on-disk state (this is also what suppresses the
-    /// watcher reacting to our own writes).
+    /// against the current on-disk state (this also suppresses the watcher
+    /// reacting to our own writes).
     void updateModTime();
 
     /// Pending external-change state awaiting user resolution.
     [[nodiscard]] auto getPendingExternal() const -> ExternalChange { return m_pendingExternal; }
-    /// Set the pending external-change state (info bar + tab marker).
+    /// Set the pending external-change state.
     void setPendingExternal(const ExternalChange state) { m_pendingExternal = state; }
 
-    /// Show the external-change info bar for `kind` on this page.
+    /// Show the external-change info bar for `kind` on this document's page.
+    /// Routed to the `EditorPanel` view, which owns the bar; no-op view-less.
     void showExternalBar(ExternalChange kind);
-    /// Hide the external-change info bar.
+    /// Hide the external-change info bar. No-op when the document is view-less.
     void hideExternalBar();
 
     /// Show a save-failure message in this page's notification bar.
@@ -155,7 +267,8 @@ public:
     void dismissExternalNotification();
 
     /// This document's own symbol table, produced by IntellisenseService.
-    /// May be null until the first parse completes.
+    /// May be null until the first parse completes, or while the document has
+    /// no open editor.
     [[nodiscard]] auto getSymbolTable() const
         -> std::shared_ptr<const SymbolTable> { return m_symbolTable; }
 
@@ -172,54 +285,68 @@ public:
         m_importedTables = std::move(imported);
     }
 
-    /// Update document controls settings
+    /// Update document controls settings. Forwards to the view when
+    /// the view is an `EditorPanel`; no-op for other view kinds.
     void updateSettings();
 
-    /// Compiler configuration this document is pinned to (slug, e.g.
-    /// `"cfg-1"`). Empty means "follow whatever is currently active" —
-    /// see `docs/compiler-configurations.md`.
-    [[nodiscard]] auto getConfiguration() const noexcept -> const std::optional<wxString>& { return m_configuration; }
+    /// Write this document's persistable attributes into `cfg` at its
+    /// already-selected path/group, limited to `scope` (see `SessionScope`):
+    /// project-scope writes encoding / EOL (when not the default, which for the
+    /// `.fbp` is `ProjectFile::kDefaultEncoding`) and the type override;
+    /// runtime-scope writes scroll / caret / folds. Shared by the `.fbs` session,
+    /// the project's session file, and the `.fbp`.
+    void setSessionAttributes(wxConfigBase& cfg, SessionScope scope);
 
-    /// Pin the document to a specific configuration, or clear the pin.
-    /// CompilerManager owns the normalisation rule ("matches active →
-    /// empty"); this setter is a dumb assignment. Does NOT mark the
-    /// document modified — configuration lives in the session file, not
-    /// in the document contents.
-    void setConfiguration(std::optional<wxString> slug) noexcept { m_configuration = std::move(slug); }
+    /// Read + apply the `scope` slice of attributes previously written by
+    /// `setSessionAttributes` (cfg's path/group already selected by the caller).
+    /// Call before the document gets its editor for encoding / EOL to have an
+    /// effect, and with an editor for scroll / caret / folds.
+    void loadSessionAttributes(const wxConfigBase& cfg, SessionScope scope);
+
+    /// The project that owns this document — the shared `EphemeralProject`
+    /// for a standalone file, or a persistent `Project` for a project member.
+    /// Never null once the document is owned (which it is for its whole
+    /// lifetime); the owning project always outlives it.
+    [[nodiscard]] auto getProject() const -> ProjectBase* { return m_project; }
+
+    /// The persistent-project file node that owns this document, or `nullptr`
+    /// when it isn't bound to a persistent `Project` (standalone/ephemeral).
+    /// Lets session/persistence code key a document by its `Node::Id`.
+    [[nodiscard]] auto getNode() const -> Project::Node*;
+
+    /// Bind this document to a project. For a persistent project pass the
+    /// owning file `node` (path resolves through it). For the shared
+    /// ephemeral pass no node — the document keeps its own path in `m_source`.
+    void bindToProject(ProjectBase* project, Project::Node* node = nullptr);
 
 private:
-    /// Page resized — re-evaluate whether the minimap still fits.
-    void onContainerSize(wxSizeEvent& event);
-    /// Show/hide the minimap based on the current page width.
-    void updateMinimapVisibility() const;
-    /// Create the minimap widget and dock it into the page layout.
-    void createMinimap();
-    /// Destroy the minimap widget and drop it from the page layout.
-    void destroyMinimap();
+    /// Set the type, bring the editor up to date and tell the sink.
+    void changeType(DocumentType type);
 
-    Context& m_ctx;                                          ///< Application context.
-    wxString m_compiledFile;                                 ///< Path of the most recently compiled executable.
-    std::filesystem::path m_filePath;                        ///< Absolute path on disk; empty for new documents.
+    /// What a project stores for this document changed. Tell the project.
+    void projectOptionsChanged() const;
+
+    ConfigManager& m_config;                                 ///< Source of encoding/EOL defaults and the locale table.
+    Source m_source;                                         ///< Path (unbound) or node ID (project-bound); see `Source`.
+    ProjectBase* m_project = nullptr;                        ///< Owning project; non-null iff `m_source` holds `ProjectBase::Node*`.
     DocumentType m_type;                                     ///< Document type — drives lexer + theme dispatch.
     bool m_typeOverridden = false;                           ///< True when the user explicitly picked the type.
-    Unowned<wxPanel> m_container;                            ///< wx-parented notebook page — holds info bar + editor + minimap.
-    Unowned<DocumentInfoBar> m_infoBar;                      ///< External-change notification bar, docked at the page top.
-    Unowned<Editor> m_editor;                                ///< Editor widget, child of m_container.
-    Unowned<wxStyledTextCtrlMiniMap> m_minimap;              ///< Minimap — lazily created; null while disabled.
-    wxBoxSizer* m_editorSizer = nullptr;                     ///< Inner horizontal sizer holding editor + minimap (below the info bar).
-    int m_minimapWidth;                                      ///< Minimap width in px — `editor.minimapWidth` config key.
-    bool m_minimapEnabled;                                   ///< Minimap toggle state — `commands.viewMinimap`.
+    Unowned<wxWindow> m_view;                                ///< Generic view back-link — wx-parented to the notebook.
+    Unowned<Editor> m_editor;                                ///< Typed editor pointer when the view hosts one; null otherwise.
     std::filesystem::file_time_type m_modTime;               ///< Last on-disk mtime — backs `checkExternalChange`.
     std::uintmax_t m_size = 0;                               ///< Last on-disk size — paired with mtime for change detection.
-    ExternalChange m_pendingExternal = ExternalChange::None; ///< Unresolved external change awaiting the user.
     TextEncoding m_encoding;                                 ///< Bytes-to-text codec used on save.
     EolMode m_eolMode;                                       ///< Line-ending convention applied on save.
-    /// Set when encoding is changed; cleared on save. OR'd with editor's
-    /// modify flag in isModified() so encoding-only edits still show as dirty.
+    TextEncoding m_savedEncoding = m_encoding;               ///< Encoding of the file on disk.
+    EolMode m_savedEolMode = m_eolMode;                      ///< Line endings of the file on disk.
+    ExternalChange m_pendingExternal = ExternalChange::None; ///< Unresolved external change awaiting the user.
+    /// Set when encoding is changed; cleared on save. OR'd with the
+    /// view's modify flag in isModified() so encoding-only edits still
+    /// show as dirty.
     bool m_metaModified = false;
+    wxEvtHandler* m_sink = nullptr;                                   ///< Sink for `EVT_DOCUMENT_TYPE_CHANGED`; null = no observer.
     std::shared_ptr<const SymbolTable> m_symbolTable;                 ///< This document's own symbols.
     std::vector<std::shared_ptr<const SymbolTable>> m_importedTables; ///< Flattened `#include` closure.
-    std::optional<wxString> m_configuration;                          ///< Pinned compiler config slug; empty = follow active.
 };
 
 } // namespace fbide

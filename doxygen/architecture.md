@@ -101,5 +101,6 @@ after the process exits.
 
 - @ref commands — how `CommandManager` wires events to handlers.
 - @ref documents — `DocumentManager`'s side of the construction chain.
-- @ref analyses — the only worker-thread subsystem.
+- @ref analyses — the worker thread for the text of the documents.
+- @ref compiler — the worker thread for the files of a build.
 - @ref ui — `UIManager` + `SideBarManager` lifetime details.

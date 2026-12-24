@@ -7,6 +7,7 @@
 // ReSharper disable CppMemberFunctionMayBeConst
 #include "UIManager.hpp"
 #include "CompilerLog.hpp"
+#include "EncodingMenu.hpp"
 #include "analyses/lexer/StyleLexer.hpp"
 #include "app/Context.hpp"
 #include "command/CommandId.hpp"
@@ -17,11 +18,15 @@
 #include "config/FileHistory.hpp"
 #include "document/Document.hpp"
 #include "document/DocumentManager.hpp"
+#include "document/DocumentNotebook.hpp"
 #include "document/DocumentPath.hpp"
+#include "document/DocumentTypeMenu.hpp"
 #include "document/FileSession.hpp"
 #include "editor/Editor.hpp"
 #include "sidebar/SideBarManager.hpp"
 #include "utilities/FileDropTarget.hpp"
+#include "workspace/ProjectBase.hpp"
+#include "workspace/WorkspaceManager.hpp"
 #ifndef __WXMSW__
 namespace XPM {
 #include "appicon.xpm"
@@ -31,15 +36,11 @@ using namespace fbide;
 
 namespace {
 constexpr auto appName = "FBIde";
-const int DocumentTabsId = wxNewId();
 } // namespace
 
 // clang-format off
 wxBEGIN_EVENT_TABLE(UIManager, wxEvtHandler)
     EVT_CLOSE(UIManager::onClose)
-    EVT_AUINOTEBOOK_PAGE_CLOSE(DocumentTabsId,   UIManager::onPageClose)
-    EVT_AUINOTEBOOK_PAGE_CHANGED(DocumentTabsId, UIManager::onPageChanged)
-    EVT_AUINOTEBOOK_BG_DCLICK(DocumentTabsId,    UIManager::onNotebookDblClick)
 wxEND_EVENT_TABLE()
 // clang-format on
 
@@ -55,8 +56,16 @@ UIManager::~UIManager() {
 }
 
 void UIManager::onClose(wxCloseEvent& event) {
+    // Persist the open project's session (open documents, active tab, tree
+    // state) while the editors and tree are still alive — prepareToQuit closes
+    // them below.
+    auto& workspace = m_ctx.getWorkspaceManager();
+    workspace.saveProjectSession();
+    workspace.pauseProjectSave(true);
+
     // Let DocumentManager handle unsaved documents
     if (!m_ctx.getDocumentManager().prepareToQuit()) {
+        workspace.pauseProjectSave(false);
         event.Veto();
         return;
     }
@@ -64,7 +73,7 @@ void UIManager::onClose(wxCloseEvent& event) {
     // Kill any in-flight compile/run before teardown. Otherwise the child
     // outlives its BuildTask: leaked + detached, and a late OnTerminate during
     // the shutdown event-drain would dereference the freed task.
-    m_ctx.getCompilerManager().killProcess();
+    m_ctx.getCompilerManager().shutDown();
 
     // Release the filesystem watcher now, while the event loop is still alive.
     // It is owned via Context (destroyed only after the loop ends), and a
@@ -153,7 +162,6 @@ void UIManager::createMainFrame() {
     configureToolBar();
     createStatusBar();
     createLayout();
-    m_ctx.getDocumentManager().attachNotebook();
     m_ctx.getCommandManager().initializeCommands();
 
     refreshAuiArt();
@@ -163,28 +171,15 @@ void UIManager::createMainFrame() {
     // sidebar, console) so pane lookup by name succeeds.
     loadAuiPerspective();
 
-    applyState(UIState::None);
-    // Honour the `commands.configurationInStatusBar` preference up-
-    // front so the chrome matches the user's choice the moment the
-    // window appears.
+    // Initial command state: no active document and no active project,
+    // so both sync passes disable everything that needs them.
+    syncDocCommands();
+    syncBuildCommands();
+    // Honour the `commands.configurationInStatusBar` preference up-front
+    // so the chrome matches the user's choice the moment the window
+    // appears.
+    refreshConfigurationDisplay();
     m_aui.Update();
-
-    // Create the compiler log dialog up-front, hidden. BuildTask
-    // populates it as soon as compilation starts, so showing the
-    // dialog later only flips visibility — content is already there.
-    m_compilerLog = make_unowned<CompilerLog>(m_frame, m_ctx.tr("dialogs.log.title"));
-    m_compilerLog->create(m_ctx);
-    m_compilerLog->Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& event) {
-        // Hide instead of destroy on a normal (vetoable) user close, but let
-        // a forced close through — e.g. the macOS dock "Quit", which walks
-        // every top-level window: vetoing it there crashes the shutdown.
-        if (!event.CanVeto()) {
-            event.Skip();
-            return;
-        }
-        event.Veto();
-        m_compilerLog->Hide();
-    });
 
     m_frame->Show();
 }
@@ -231,13 +226,11 @@ void UIManager::refreshAuiArt() const {
     if (auto* art = m_aui.GetArtProvider()) {
         art->UpdateColoursFromSystem();
     }
-    if (m_notebook != nullptr) {
-        if (auto* art = m_notebook->GetArtProvider()) {
-            art->UpdateColoursFromSystem();
-        }
+    if (auto* art = m_ctx.getDocumentManager().notebook().GetArtProvider()) {
+        art->UpdateColoursFromSystem();
     }
-    if (m_sideBar != nullptr) {
-        if (auto* art = m_sideBar->GetArtProvider()) {
+    for (const auto* notebook : { m_sideBar.get(), m_output.get() }) {
+        if (auto* art = notebook != nullptr ? notebook->GetArtProvider() : nullptr) {
             art->UpdateColoursFromSystem();
         }
     }
@@ -246,56 +239,6 @@ void UIManager::refreshAuiArt() const {
             art->UpdateColoursFromSystem();
         }
     }
-}
-
-void UIManager::onPageClose(wxAuiNotebookEvent& event) {
-    // Always veto — DocumentManager handles the actual page deletion
-    event.Veto();
-
-    const auto pageIdx = event.GetSelection();
-    if (pageIdx == wxNOT_FOUND) {
-        return;
-    }
-
-    const auto* page = m_notebook->GetPage(static_cast<size_t>(pageIdx));
-    auto& docManager = m_ctx.getDocumentManager();
-    if (auto* doc = docManager.findByPage(page)) {
-        docManager.closeFile(*doc);
-    }
-}
-
-void UIManager::onPageChanged(wxAuiNotebookEvent& event) {
-    event.Skip();
-    const auto sel = event.GetSelection();
-    if (sel == wxNOT_FOUND) {
-        m_ctx.getSideBarManager().showSymbolsFor(nullptr);
-        m_ctx.getCompilerManager().onActiveDocumentChanged(nullptr);
-        updateTitle();
-        return;
-    }
-
-    const auto* page = m_notebook->GetPage(static_cast<size_t>(sel));
-    auto* doc = m_ctx.getDocumentManager().findByPage(page);
-    if (doc != nullptr) {
-        auto* editor = doc->getEditor();
-        editor->SetFocus();
-        // Apply the command-enable state for the now-active document directly.
-        // On a cold-boot open the frame isn't active yet, so SetFocus delivers no
-        // focus event and the focus-driven update never runs — Compile/Run/Format
-        // would otherwise stay disabled until the first tab switch.
-        editor->updateDocumentState();
-        m_ctx.getSideBarManager().showSymbolsFor(doc);
-        m_ctx.getCompilerManager().onActiveDocumentChanged(doc);
-        updateTitle();
-        // Show any external-change bar that was deferred while this tab was
-        // in the background.
-        m_ctx.getDocumentManager().flushExternalPending(*doc);
-    }
-}
-
-void UIManager::onNotebookDblClick(wxAuiNotebookEvent& event) {
-    event.Skip();
-    m_ctx.getDocumentManager().newFile();
 }
 
 void UIManager::configureMenuBar() {
@@ -460,11 +403,7 @@ void UIManager::configureToolBar() {
         const auto& items = cfg.layout().at("toolbar");
         const auto& commands = cfg.locale().at("commands");
 
-        // The configuration combobox is one of two mutually exclusive
-        // surfaces — when the user routes configurations to the status
-        // bar, the combobox is omitted entirely rather than created and
-        // hidden.
-        const bool inStatusBar = cfg.config().get_or("commands.configurationInStatusBar", false);
+        m_toolbarContent = getToolbarContent();
         const bool firstBuild = (m_auiToolbar == nullptr);
 
         if (firstBuild) {
@@ -473,13 +412,13 @@ void UIManager::configureToolBar() {
                 wxAUI_TB_DEFAULT_STYLE | wxAUI_TB_GRIPPER | wxAUI_TB_OVERFLOW
             );
         } else {
-            // Rebuild in place (the preference toggled at runtime). Drop
-            // the combobox and every tool, then re-add from layout below
-            // so the combobox lands at its layout position — wxAuiToolBar
+            // Rebuild in place. Drop
+            // the comboboxes and every tool, then re-add from layout below
+            // so all land at their layout position — wxAuiToolBar
             // has no positional insert. Command→toolbar binds stay valid
             // (same toolbar object, same tool ids re-added), so we re-sync
             // each tool's state via update() instead of re-pushing binds.
-            m_ctx.getCompilerManager().destroyConfigurationCombo();
+            m_ctx.getCompilerManager().destroyCombos();
             m_auiToolbar->Clear();
         }
 
@@ -501,14 +440,13 @@ void UIManager::configureToolBar() {
             const auto help = locale.get_or("help", "");
 
             // Configuration is a custom control (combobox), not a tool
-            // button, and only present in the toolbar-hosted mode.
-            // CompilerManager owns the widget; UIManager just hosts it.
+            // button. The one with the projects comes before it.
+            // CompilerManager owns the widgets; UIManager just hosts them.
             if (entry->id == +CommandId::Configuration && entry->kind == wxITEM_DROPDOWN) {
-                // Combobox only goes in when (a) the user wants
-                // configurations on the toolbar and (b) the catalog
-                // actually has at least one menu-visible config — an
-                // empty combobox is just dead toolbar real estate.
-                if (!inStatusBar && !m_ctx.getCompilerManager().catalog().menuConfigs().empty()) {
+                if (m_toolbarContent.projects) {
+                    m_auiToolbar->AddControl(m_ctx.getCompilerManager().createProjectCombo(m_auiToolbar), name);
+                }
+                if (m_toolbarContent.configurations) {
                     m_auiToolbar->AddControl(
                         m_ctx.getCompilerManager().createConfigurationCombo(m_auiToolbar),
                         name
@@ -523,14 +461,17 @@ void UIManager::configureToolBar() {
                 continue;
             }
 
+            if (firstBuild) {
+                entry->binds.push_back(m_auiToolbar); // also for one that comes later
+            }
+            const bool needsProject = entry->id == +CommandId::Rebuild || entry->id == +CommandId::Clean;
+            if (m_toolbarContent.isProject ? entry->id == +CommandId::QuickRun : needsProject) {
+                continue; // can't be used now
+            }
             m_auiToolbar->AddTool(entry->id, name, bitmap, help, entry->kind);
             m_auiToolbar->SetToolLongHelp(entry->id, help);
-            if (firstBuild) {
-                entry->binds.push_back(m_auiToolbar);
-            } else {
-                // Re-sync enabled / checked onto the freshly re-added tool.
-                entry->update();
-            }
+            // Sync enabled / checked onto the freshly added tool.
+            entry->update();
         }
 
         m_auiToolbar->Realize();
@@ -559,47 +500,61 @@ void UIManager::createStatusBar() {
     m_statusBar.create(m_frame);
 }
 
-void UIManager::refreshConfigurationDisplay() {
+auto UIManager::getToolbarContent() const -> ToolbarContent {
+    // A combobox only when there is something to pick. For the configurations that is
+    // a menu-visible one, or the targets of the open project.
     const bool inStatusBar = m_ctx.getConfigManager().config().get_or("commands.configurationInStatusBar", false);
-    const bool hasMenuConfigs = !m_ctx.getCompilerManager().catalog().menuConfigs().empty();
-    // Combobox should exist exactly when (toolbar-hosted mode) AND
-    // (there's something to pick). Rebuild the toolbar whenever the
-    // current state diverges from this — covers both the pref toggle
-    // and the catalog-emptied / catalog-refilled transitions.
-    const bool comboWanted = !inStatusBar && hasMenuConfigs;
-    if (m_ctx.getCompilerManager().hasConfigurationCombo() != comboWanted) {
+    const auto projects = m_ctx.getWorkspaceManager().getProjects();
+    return {
+        .configurations = !inStatusBar && (!projects.empty() || !m_ctx.getCompilerManager().catalog().menuConfigs().empty()),
+        .projects = projects.size() > 1,
+        .isProject = !projects.empty(),
+    };
+}
+
+void UIManager::refreshConfigurationDisplay() {
+    // Rebuild the toolbar whenever the current state diverges from the wanted
+    // one — covers the pref toggle, the catalog-emptied / catalog-refilled
+    // transitions, and projects that come and go.
+    if (m_toolbarContent != getToolbarContent()) {
         configureToolBar();
     }
     m_statusBar.applyPreference();
 }
 
 void UIManager::createLayout() {
-    // Document notebook (center)
-    m_notebook = make_unowned<wxAuiNotebook>(
-        m_frame, DocumentTabsId,
-        wxDefaultPosition, wxDefaultSize,
-        wxAUI_NB_TOP | wxAUI_NB_TAB_SPLIT | wxAUI_NB_TAB_MOVE | wxAUI_NB_SCROLL_BUTTONS | wxAUI_NB_CLOSE_ON_ALL_TABS | wxAUI_NB_MIDDLE_CLICK_CLOSE
-    );
-
+    // Document notebook (centre). Owned by the wx tree, managed by
+    // DocumentManager via Unowned<DocumentNotebook>; UIManager just
+    // docks it here and never touches it again.
+    auto& documentNotebook = m_ctx.getDocumentManager().createNotebook(m_frame);
     m_aui.AddPane(
-        m_notebook.get(),
+        &documentNotebook,
         wxAuiPaneInfo()
             .Name("notebook")
             .CenterPane()
             .PaneBorder(false)
     );
 
-    // Console / output pane (bottom, hidden by default)
-    m_console = make_unowned<OutputConsole>(m_frame.get(), m_ctx);
+    // Output pane (bottom, hidden by default)
+    m_output = make_unowned<wxAuiNotebook>(
+        m_frame, wxID_ANY,
+        wxDefaultPosition, wxDefaultSize,
+        wxAUI_NB_TOP | wxAUI_NB_SCROLL_BUTTONS
+    );
+    m_console = make_unowned<OutputConsole>(m_output.get(), m_ctx);
     m_console->create();
+    m_output->AddPage(m_console, m_ctx.tr("panels.results.columns.message"));
+    m_compilerLog = make_unowned<CompilerLog>(m_output.get(), m_ctx);
+    m_compilerLog->create();
+    m_output->AddPage(m_compilerLog, m_ctx.tr("panels.log.title"));
 
     auto* entry = m_ctx.getCommandManager().find(+CommandId::Result);
     if (entry == nullptr) {
-        wxLogError("Entry is missing for the result console");
+        wxLogError("Entry is missing for the output pane");
         return;
     }
     m_aui.AddPane(
-        m_console,
+        m_output,
         wxAuiPaneInfo()
             .Name(entry->name)
             .Caption(m_ctx.tr("panels.results.title"))
@@ -637,58 +592,91 @@ void UIManager::createLayout() {
     m_ctx.getSideBarManager().attach(m_sideBar.get());
 }
 
-void UIManager::setDocumentState(const UIState state) {
-    m_documentState = state;
-    applyState(m_compilerState != UIState::None ? m_compilerState : m_documentState);
+void UIManager::syncDocCommands() {
+    const auto* doc = m_ctx.getDocumentManager().getActive();
+
+    // Broad gate: every non-build mutable command requires an active
+    // document. No doc → disable the lot.
+    const bool hasDoc = doc != nullptr;
+    for (const auto id : mutableIds) {
+        setEnabled(id, hasDoc);
+    }
+
+    // FB-only edit operations (Comment / Uncomment / Format / Subs)
+    // only make sense on a FreeBASIC buffer — disable when the active
+    // document is some other type.
+    if (hasDoc && doc->getType() != DocumentType::FreeBASIC) {
+        for (const auto id : kFreeBasicEditCommandIds) {
+            setEnabled(id, false);
+        }
+    }
+
+    // Fine-grained Undo / Redo / Cut / Copy / Paste / SelectAll mask
+    // (CanUndo, has selection, clipboard contents, …) runs after the
+    // broad enable so the mask isn't stomped.
     m_ctx.getDocumentManager().syncEditCommands();
+}
+
+void UIManager::syncBuildCommands() {
+    const auto* project = m_ctx.getWorkspaceManager().getActiveProject();
+    for (const auto id : kBuildToolCommandIds) {
+        setEnabled(id, project != nullptr);
+    }
+
+    // Compiler in flight: build set frozen, KillProcess is the only
+    // route out. Overrides project capabilities.
+    if (m_compilerState != UIState::None) {
+        for (const auto id : kBuildCommandIds) {
+            setEnabled(id, false);
+        }
+        setEnabled(CommandId::KillProcess, true);
+        return;
+    }
+
+    // Compiler idle: every build command reflects the active project's
+    // declared capabilities. No active project → all build commands
+    // disabled.
+    setEnabled(CommandId::KillProcess, false);
+    const std::uint8_t caps = project != nullptr ? project->getCapabilities() : 0U;
+    setEnabled(CommandId::Compile, (caps & +ProjectBase::Capability::Compile) != 0);
+    setEnabled(CommandId::CompileAndRun, (caps & +ProjectBase::Capability::CompileAndRun) != 0);
+    setEnabled(CommandId::Run, (caps & +ProjectBase::Capability::Run) != 0);
+    setEnabled(CommandId::QuickRun, (caps & +ProjectBase::Capability::QuickRun) != 0);
+    setEnabled(CommandId::Rebuild, (caps & +ProjectBase::Capability::Rebuild) != 0);
+    setEnabled(CommandId::Clean, (caps & +ProjectBase::Capability::Rebuild) != 0);
+    const bool isSource = m_ctx.getCompilerManager().getActiveSource() != nullptr;
+    setEnabled(CommandId::CompileFile, isSource && (caps & +ProjectBase::Capability::CompileFile) != 0);
+}
+
+void UIManager::syncProjectCommands() {
+    setEnabled(CommandId::CloseProject, m_ctx.getWorkspaceManager().getProject() != nullptr);
 }
 
 void UIManager::setCompilerState(const UIState state) {
     m_compilerState = state;
-    applyState(m_compilerState != UIState::None ? m_compilerState : m_documentState);
-    m_ctx.getDocumentManager().syncEditCommands();
-}
-
-void UIManager::applyState(const UIState state) const {
-    switch (state) {
-    case UIState::None: {
-        disable(mutableIds);
-        break;
-    }
-    case UIState::FocusedUnknownFile:
-        disable(std::array {
-            CommandId::Comment,
-            CommandId::Uncomment,
-            CommandId::Format,
-            CommandId::Reformat,
-            CommandId::Subs,
-            CommandId::Compile,
-            CommandId::CompileAndRun,
-            CommandId::Run,
-            CommandId::QuickRun,
-            CommandId::KillProcess,
-        });
-        break;
-    case UIState::FocusedValidSourceFile:
-        disable(std::array {
-            CommandId::KillProcess,
-        });
-        break;
-    case UIState::Compiling:
-    case UIState::Running:
-        disable(std::array {
-            CommandId::Compile,
-            CommandId::CompileAndRun,
-            CommandId::Run,
-            CommandId::QuickRun,
-        });
-        break;
+    syncBuildCommands();
+    if (state == UIState::Compiling) {
+        m_statusBar.startProgress();
+    } else {
+        m_statusBar.endProgress();
     }
 }
 
-void UIManager::showConsole(const bool show) {
+void UIManager::showConsole() {
+    if (!m_aui.GetPane(m_output).IsShown()) {
+        m_output->SetSelection(static_cast<std::size_t>(m_output->GetPageIndex(m_console)));
+        showOutput();
+    }
+}
+
+void UIManager::showCompilerLog() {
+    m_output->SetSelection(static_cast<std::size_t>(m_output->GetPageIndex(m_compilerLog)));
+    showOutput();
+}
+
+void UIManager::showOutput() {
     if (auto* entry = m_ctx.getCommandManager().find(+CommandId::Result)) {
-        entry->setChecked(show);
+        entry->setChecked(true);
     }
 }
 
@@ -723,7 +711,7 @@ void UIManager::updateTitle() {
     // active document
     wxString docName;
     if (const auto* doc = docManager.getActive()) {
-        docName = doc->isNew() ? doc->getTitle() : toWxString(doc->getFilePath());
+        docName = doc->getFrameTitle(); // carries the owning project's name
     }
 
     wxString full = appName;
@@ -740,21 +728,18 @@ void UIManager::updateTitle() {
     m_frame->SetTitle(full);
 }
 
-void UIManager::disable(const std::ranges::range auto& range) const {
+void UIManager::clearDocumentStatus() {
+    // Through the handler rather than hardcoded field indices — the
+    // configuration-in-status-bar layout shifts the cells.
+    m_statusBar.clearDocumentFields();
+}
+
+void UIManager::setEnabled(const CommandId id, const bool enabled) const {
     // Route every state change through CommandEntry. The entry's
     // visitor handles each bound control type (menu item, AUI toolbar
     // tool), so this loop stays control-agnostic.
-    //
-    // Semantics (preserved from the previous direct-poke version):
-    // commands listed in `range` get disabled, every other mutable id
-    // is left enabled.
-    auto& cmd = m_ctx.getCommandManager();
-    for (const auto menuId : mutableIds) {
-        auto* entry = cmd.find(+menuId);
-        if (entry == nullptr) {
-            continue;
-        }
-        entry->setEnabled(std::ranges::find(range, menuId) == std::ranges::end(range));
+    if (auto* entry = m_ctx.getCommandManager().find(+id); entry != nullptr) {
+        entry->setEnabled(enabled);
     }
 }
 
@@ -770,9 +755,10 @@ void UIManager::updateSettings() {
     m_ctx.getDocumentManager().rebuildKeywordCompletions();
 
     // Reapply settings to all open editors
-    for (const auto& doc : m_ctx.getDocumentManager().getDocuments()) {
+    for (auto* doc : m_ctx.getWorkspaceManager().documents()) {
         doc->updateSettings();
     }
+    m_compilerLog->updateSettings();
     // Start/stop the auto-reload watcher if its toggle changed.
     m_ctx.getDocumentManager().refreshAutoReload();
     refreshConfigurationDisplay();

@@ -58,6 +58,7 @@ private:
     wxString m_language;             ///< Selected locale identifier (filename stem).
     bool m_splashScreen;             ///< Show splash screen on startup.
     bool m_checkUpdatesOnLoad;       ///< Check GitHub for a newer release on startup.
+    bool m_askToSaveProject;         ///< Ask before saving the files of a project for a build.
     bool m_configurationInStatusBar; ///< Compiler-config selector lives in the status bar (true) or toolbar (false).
 };
 

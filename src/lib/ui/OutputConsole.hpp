@@ -9,8 +9,9 @@
 
 namespace fbide {
 class Context;
+struct FbcMessage;
 
-/// Output console panel for displaying compiler messages and errors.
+/// The messages of the compiler in a list, in a tab next to the `CompilerLog`.
 class OutputConsole final : public wxListCtrl {
 public:
     NO_COPY_AND_MOVE(OutputConsole)
@@ -21,21 +22,22 @@ public:
     /// Set up columns and event handlers. Call after construction.
     void create();
 
-    /// Add a log entry to the console.
-    /// Pass -1 for lineNr or errorNr to leave that column blank.
-    void addItem(int lineNr, int errorNr, const wxString& fileName, const wxString& message);
+    /// Add a row that shows `file` for the file of the message. Errors and warnings get an icon.
+    /// Values that the message doesn't have leave their column blank.
+    void addItem(const FbcMessage& message, const wxString& file);
 
     /// Clear all items.
-    void clear() { DeleteAllItems(); }
+    void clear();
 
 private:
     /// List row activated — jump to the error's source location.
     void onItemActivated(wxListEvent& event);
 
-    /// When user right clicks on the console, open compile log
+    /// When user right clicks on the console, show the log
     void onRightClick(wxListEvent&);
 
-    Context& m_ctx; ///< Application context.
+    Context& m_ctx;                             ///< Application context.
+    std::vector<std::filesystem::path> m_files; ///< The file of each row, as its text is made for people.
 
     wxDECLARE_EVENT_TABLE();
 };

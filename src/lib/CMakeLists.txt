@@ -23,12 +23,20 @@ target_sources(fbide_lib
     command/CommandEntry.cpp
     command/CommandManager.cpp
     compiler/AsyncProcess.cpp
+    compiler/BuildCommands.cpp
+    compiler/BuildPlan.cpp
+    compiler/BuildRecord.cpp
+    compiler/BuildReport.cpp
+    compiler/BuildRunner.cpp
     compiler/BuildTask.cpp
+    compiler/CommandRunner.cpp
     compiler/CompileCommand.cpp
     compiler/FbcDefines.cpp
+    compiler/FbcOutput.cpp
     compiler/CompilerConfigCatalog.cpp
     compiler/CompilerManager.cpp
     compiler/FbcAutoDetect.cpp
+    compiler/ResourceScript.cpp
     compiler/RunCommand.cpp
     config/ConfigManager.cpp
     config/ConfigStrategy.cpp
@@ -40,8 +48,10 @@ target_sources(fbide_lib
     document/DocumentIO.cpp
     document/DocumentInfoBar.cpp
     document/DocumentManager.cpp
+    document/DocumentNotebook.cpp
     document/DocumentPath.cpp
     document/DocumentType.cpp
+    document/DocumentTypeMenu.cpp
     document/DocumentWatcher.cpp
     document/EncodingDetector.cpp
     document/FileSession.cpp
@@ -49,6 +59,8 @@ target_sources(fbide_lib
     editor/AutoIndent.cpp
     editor/CodeTransformer.cpp
     editor/Editor.cpp
+    editor/EditorPanel.cpp
+    editor/EditorSearchService.cpp
     editor/LineHistory.cpp
     editor/lexilla/FBSciLexer.cpp
     format/FormatCheck.cpp
@@ -77,14 +89,17 @@ target_sources(fbide_lib
     settings/panels/GeneralPage.cpp
     settings/panels/KeywordsPage.cpp
     settings/panels/ThemePage.cpp
+    sidebar/DragLabel.cpp
+    sidebar/FileActions.cpp
     sidebar/FileBrowser.cpp
+    sidebar/FileIcons.cpp
     sidebar/FocusableDirCtrl.cpp
+    sidebar/ProjectTreeView.cpp
     sidebar/SideBarManager.cpp
     sidebar/SymbolBrowser.cpp
     sidebar/SymbolBrowserPanel.cpp
     ui/ArtiProvider.cpp
     ui/CompilerLog.cpp
-    ui/DocumentTypeMenu.cpp
     ui/EncodingMenu.cpp
     ui/OutputConsole.cpp
     ui/StatusBarHandler.cpp
@@ -97,7 +112,25 @@ target_sources(fbide_lib
     ui/utilities/FileDropTarget.cpp
     ui/utilities/SystemShell.cpp
     update/UpdateManager.cpp
+    utils/BackgroundWorker.cpp
     utils/ConsoleOutput.cpp
+    utils/Identifier.cpp
+    utils/PlatformTrash.cpp
+    workspace/EphemeralProject.cpp
+    workspace/Project.cpp
+    workspace/ProjectDependencies.cpp
+    workspace/ProjectBase.cpp
+    workspace/ProjectFile.cpp
+    workspace/ProjectOptions.cpp
+    workspace/BuildFlags.cpp
+    workspace/BuildSettings.cpp
+    workspace/ProjectSession.cpp
+    workspace/WorkspaceManager.cpp
+    workspace/settings/ProjectBuildPage.cpp
+    workspace/settings/ProjectDependenciesPage.cpp
+    workspace/settings/ProjectGeneralPage.cpp
+    workspace/settings/ProjectSettingsDialog.cpp
+    workspace/settings/SettingsText.cpp
 
     PUBLIC FILE_SET HEADERS FILES
     about/AboutDialog.hpp
@@ -122,12 +155,18 @@ target_sources(fbide_lib
     command/CommandId.hpp
     command/CommandManager.hpp
     compiler/AsyncProcess.hpp
+    compiler/BuildCommands.hpp
+    compiler/BuildReport.hpp
+    compiler/BuildRunner.hpp
     compiler/BuildTask.hpp
+    compiler/CommandRunner.hpp
     compiler/CompileCommand.hpp
     compiler/FbcDefines.hpp
+    compiler/FbcOutput.hpp
     compiler/CompilerConfigCatalog.hpp
     compiler/CompilerManager.hpp
     compiler/FbcAutoDetect.hpp
+    compiler/ResourceScript.hpp
     compiler/QuoteUtils.hpp
     compiler/RunCommand.hpp
     config/ConfigManager.hpp
@@ -138,15 +177,21 @@ target_sources(fbide_lib
     config/Value.hpp
     config/Version.hpp
     document/Document.hpp
+    document/DocumentInfoBar.hpp
     document/DocumentManager.hpp
+    document/DocumentNotebook.hpp
     document/DocumentPath.hpp
     document/DocumentType.hpp
+    document/DocumentTypeMenu.hpp
+    document/DocumentWatcher.hpp
     document/EncodingDetector.hpp
     document/FileSession.hpp
     document/TextEncoding.hpp
     editor/AutoIndent.hpp
     editor/CodeTransformer.hpp
     editor/Editor.hpp
+    editor/EditorPanel.hpp
+    editor/EditorSearchService.hpp
     editor/LineHistory.hpp
     editor/lexilla/CharCategory.hpp
     editor/lexilla/FBSciLexer.hpp
@@ -179,15 +224,18 @@ target_sources(fbide_lib
     settings/panels/KeywordsPage.hpp
     settings/panels/SettingsCategory.hpp
     settings/panels/ThemePage.hpp
+    sidebar/DragLabel.hpp
+    sidebar/FileActions.hpp
     sidebar/FileBrowser.hpp
+    sidebar/FileIcons.hpp
     sidebar/FocusableDirCtrl.hpp
     sidebar/MacFileIcons.hpp
+    sidebar/ProjectTreeView.hpp
     sidebar/SideBarManager.hpp
     sidebar/SymbolBrowser.hpp
     sidebar/SymbolBrowserPanel.hpp
     ui/ArtiProvider.hpp
     ui/CompilerLog.hpp
-    ui/DocumentTypeMenu.hpp
     ui/EncodingMenu.hpp
     ui/OutputConsole.hpp
     ui/StatusBarHandler.hpp
@@ -202,11 +250,29 @@ target_sources(fbide_lib
     ui/utilities/FileDropTarget.hpp
     ui/utilities/SystemShell.hpp
     update/UpdateManager.hpp
+    utils/BackgroundWorker.hpp
     utils/ConsoleOutput.hpp
+    workspace/BuildFlags.hpp
+    workspace/BuildSettings.hpp
+    workspace/EphemeralProject.hpp
+    workspace/Project.hpp
+    workspace/ProjectDependencies.hpp
+    workspace/ProjectBase.hpp
+    workspace/ProjectFile.hpp
+    workspace/ProjectOptions.hpp
+    workspace/ProjectSession.hpp
+    workspace/WorkspaceManager.hpp
+    workspace/settings/ProjectBuildPage.hpp
+    workspace/settings/ProjectDependenciesPage.hpp
+    workspace/settings/ProjectGeneralPage.hpp
+    workspace/settings/ProjectSettingsDialog.hpp
+    workspace/settings/SettingsText.hpp
     utils/DeferHandler.hpp
+    utils/Identifier.hpp
     utils/Macros.hpp
     utils/NoCopy.hpp
     utils/PathConversions.hpp
+    utils/PlatformTrash.hpp
     utils/Unowned.hpp
     utils/Utils.hpp
     utils/ValueRestorer.hpp
@@ -215,6 +281,7 @@ target_sources(fbide_lib
 # target settings
 target_link_libraries(fbide_lib
     PRIVATE compiler_options compiler_warnings
+    PUBLIC Boost::uuid
 )
 linkWxWidgets(fbide_lib)
 
@@ -259,3 +326,11 @@ target_include_directories(fbide_lib PUBLIC "${CMAKE_BINARY_DIR}/configured_file
 # tests) get it too.
 target_include_directories(fbide_lib PUBLIC "${PROJECT_SOURCE_DIR}/resources/images")
 target_precompile_headers(fbide_lib PUBLIC pch.hpp)
+
+# macOS move-to-trash is implemented in Objective-C++ (NSFileManager).
+# Compile the .mm only on Apple, skip the C++ PCH for it, and link Foundation.
+if (APPLE)
+    target_sources(fbide_lib PRIVATE utils/PlatformTrash.mm)
+    set_source_files_properties(utils/PlatformTrash.mm PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    target_link_libraries(fbide_lib PUBLIC "-framework Foundation")
+endif()

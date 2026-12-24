@@ -41,3 +41,36 @@ TEST(FbcDefinesTests, EmptyWhenNoMarker) {
     lines.Add("");
     EXPECT_TRUE(parseFbcDefines(lines).empty());
 }
+
+TEST(FbcDefinesTests, System) {
+    // What fbc 1.10.1 prints with -v.
+    wxArrayString lines;
+    lines.Add("FreeBASIC Compiler - Version 1.10.1 (2023-12-24), built for win64 (64bit)");
+    lines.Add("standalone");
+    EXPECT_FALSE(parseFbcSystem(lines).has_value());
+    lines.Add("target:       linux-x86_64, x86-64, 64bit");
+    lines.Add("backend:      gcc");
+    EXPECT_EQ(parseFbcSystem(lines), (FbcSystem { .name = "linux-x86_64", .family = FbcSystem::Family::Linux }));
+    EXPECT_EQ(parseFbcVersion(lines), lines[0]);
+    lines.RemoveAt(0);
+    EXPECT_EQ(parseFbcVersion(lines), "");
+}
+
+TEST(FbcDefinesTests, FamilyOfTheSystem) {
+    const auto family = [](const wxString& name) {
+        wxArrayString lines;
+        lines.Add("target:       " + name + ", 686, 32bit");
+        const auto system = parseFbcSystem(lines).value();
+        EXPECT_EQ(system.name, name);
+        return system.family;
+    };
+    for (const auto* name : { "win32", "win64", "win32-aarch64", "cygwin-x86_64" }) {
+        EXPECT_EQ(family(name), FbcSystem::Family::Windows) << name;
+    }
+    for (const auto* name : { "freebsd-x86", "openbsd-x86_64", "dragonfly-x86_64" }) {
+        EXPECT_EQ(family(name), FbcSystem::Family::FreeBSD) << name;
+    }
+    EXPECT_EQ(family("dos"), FbcSystem::Family::Dos);
+    EXPECT_EQ(family("darwin-x86_64"), FbcSystem::Family::MacOS);
+    EXPECT_EQ(family("solaris-x86_64"), FbcSystem::Family::Linux);
+}

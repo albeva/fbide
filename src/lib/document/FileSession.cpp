@@ -7,14 +7,17 @@
 #include "FileSession.hpp"
 #include "Document.hpp"
 #include "DocumentManager.hpp"
+#include "DocumentNotebook.hpp"
 #include "DocumentPath.hpp"
 #include "TextEncoding.hpp"
 #include "app/Context.hpp"
 #include "command/CommandManager.hpp"
+#include "compiler/CompilerManager.hpp"
 #include "config/ConfigManager.hpp"
 #include "editor/Editor.hpp"
 #include "sidebar/SideBarManager.hpp"
 #include "ui/UIManager.hpp"
+#include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
 
 namespace {
@@ -110,10 +113,10 @@ auto FileSession::relative(const std::filesystem::path& path) const -> wxString 
         const auto rel = std::filesystem::relative(canonical, dir, relEc);
         if (!relEc && !rel.empty() && !rel.native().starts_with(std::filesystem::path { ".." }.native())) {
             // A bare "." here means the path IS the session folder — kept verbatim.
-            return wxString::FromUTF8(rel.generic_string());
+            return wxString::FromUTF8(toUtf8(rel));
         }
     }
-    return wxString::FromUTF8(canonical.generic_string());
+    return wxString::FromUTF8(toUtf8(canonical));
 }
 
 auto FileSession::relative(const wxString& path) const -> wxString {
@@ -173,7 +176,7 @@ void FileSession::loadV3() {
     auto& cfg = m_config;
 
     const auto thaw = m_ctx.getUIManager().freeze();
-    auto& dm = m_ctx.getDocumentManager();
+    auto& workspace = m_ctx.getWorkspaceManager();
 
     // Collect file groups. wxFileConfig's iteration order is not guaranteed,
     // so sort — zero-padded names yield insertion order.
@@ -202,77 +205,26 @@ void FileSession::loadV3() {
             continue;
         }
 
-        auto* doc = dm.openFile(filePath);
+        // cfg's path is the current file group — Document reads its state from
+        // it: how to read the file before opening it, the rest afterwards.
+        auto* doc = workspace.openFile(filePath, &cfg);
         if (doc == nullptr) {
             continue;
         }
-        auto* editor = doc->getEditor();
-
-        // Optional metadata — overrides auto-detected values.
-        wxString encKey;
-        if (cfg.Read("encoding", &encKey) && !encKey.empty()) {
-            if (const auto enc = TextEncoding::parse(encKey.ToStdString()); enc.has_value()) {
-                doc->setEncoding(*enc);
-            }
-        }
-        wxString eolKey;
-        if (cfg.Read("eolMode", &eolKey) && !eolKey.empty()) {
-            if (const auto eol = EolMode::parse(eolKey.ToStdString()); eol.has_value()) {
-                doc->setEolMode(*eol);
-            }
-        }
-        // Restore user-overridden document type (e.g. user picked "Bash"
-        // for an extensionless file last session). Auto-detected types
-        // aren't persisted, so absence here means "trust the derived type".
-        wxString typeKey;
-        if (cfg.Read("type", &typeKey) && !typeKey.empty()) {
-            if (const auto type = documentTypeFromKey(typeKey.ToStdString()); type.has_value()) {
-                doc->setType(*type);
-            }
-        }
-        // Pinned compiler config. Stored verbatim — validation against
-        // the live catalog is deferred until first compile/run, so
-        // momentarily-missing slugs don't lose the pointer if the user
-        // is about to re-add them.
-        wxString configSlug;
-        if (cfg.Read("configuration", &configSlug) && !configSlug.empty()) {
-            doc->setConfiguration(configSlug);
-        }
-        // setEncoding / setEolMode flip the meta-dirty flag — clear.
-        doc->setModified(false);
-
-        long scroll = 0;
-        long cursor = 0;
-        cfg.Read("scroll", &scroll, 0L);
-        cfg.Read("cursor", &cursor, 0L);
-        applyScrollAndCursor(editor, scroll, cursor);
-
-        if (m_ctx.getConfigManager().config().get_or("editor.folderMargin", false)) {
-            wxString folds;
-            if (cfg.Read("folds", &folds)) {
-                editor->Colourise(editor->GetEndStyled(), -1);
-                for (const auto& str : wxSplit(folds, ',')) {
-                    int line;
-                    if (str.ToInt(&line)) {
-                        const auto last = editor->GetLastChild(line, -1);
-                        if (last > line) {
-                            editor->SetFoldExpanded(line, false);
-                            editor->HideLines(line + 1, last);
-                        }
-                    }
-                }
-            }
-        }
+        doc->loadSessionAttributes(cfg, SessionScope::Ephemeral);
     }
 
     // Restore selected tab
     cfg.SetPath("/session");
     long selectedTab = 0;
     cfg.Read("selectedTab", &selectedTab, 0L);
-    auto* notebook = m_ctx.getUIManager().getNotebook();
-    if (selectedTab >= 0 && static_cast<size_t>(selectedTab) < notebook->GetPageCount()) {
-        notebook->SetSelection(static_cast<size_t>(selectedTab));
+    auto& notebook = m_ctx.getDocumentManager().notebook();
+    if (selectedTab >= 0 && static_cast<size_t>(selectedTab) < notebook.GetPageCount()) {
+        notebook.SetSelection(static_cast<size_t>(selectedTab));
     }
+    // Configurations were restored after the tabs opened. When the selected tab
+    // was already the active one no page change fires, so refresh the dropdown.
+    m_ctx.getCompilerManager().onActiveDocumentChanged(m_ctx.getDocumentManager().getActive());
 
     // Restore the file browser + sidebar state (the sidebar owns the format).
     m_ctx.getSideBarManager().load(*this);
@@ -288,7 +240,7 @@ void FileSession::loadLegacy() {
     }
 
     const auto thaw = m_ctx.getUIManager().freeze();
-    auto& dm = m_ctx.getDocumentManager();
+    auto& workspace = m_ctx.getWorkspaceManager();
 
     constexpr auto v2Header = "<fbide:session:version = \"0.2\"/>";
     const bool isV2 = wxString(file[0]).Trim().Trim(false).Lower() == v2Header;
@@ -298,15 +250,15 @@ void FileSession::loadLegacy() {
     file[isV2 ? 1 : 0].ToULong(&selectedTab);
 
     for (size_t i = startLine; i < file.GetLineCount(); i++) {
-        const auto filePath = file[i];
-        if (filePath.empty() || !wxFileExists(filePath)) {
+        const wxString filePathWx = file[i];
+        if (filePathWx.empty() || !wxFileExists(filePathWx)) {
             if (isV2) {
                 i += 2; // skip scroll / cursor lines
             }
             continue;
         }
 
-        auto* doc = dm.openFile(filePath);
+        auto* doc = workspace.openFile(toFsPath(filePathWx));
         if (doc != nullptr && isV2 && i + 2 < file.GetLineCount()) {
             unsigned long scroll = 0;
             unsigned long cursor = 0;
@@ -320,9 +272,9 @@ void FileSession::loadLegacy() {
         }
     }
 
-    auto* notebook = m_ctx.getUIManager().getNotebook();
-    if (selectedTab < notebook->GetPageCount()) {
-        notebook->SetSelection(selectedTab);
+    auto& notebook = m_ctx.getDocumentManager().notebook();
+    if (selectedTab < notebook.GetPageCount()) {
+        notebook.SetSelection(selectedTab);
     }
 
     return;
@@ -340,55 +292,19 @@ void FileSession::save() {
     m_config.DeleteAll();
     auto& cfg = m_config;
 
-    const auto* notebook = m_ctx.getUIManager().getNotebook();
     cfg.Write("/session/version", Version);
-    cfg.Write("/session/selectedTab", notebook->GetSelection());
+    cfg.Write("/session/selectedTab", dm.notebook().GetSelection());
 
     size_t fileIndex = 0;
-    for (const auto& doc : dm.getDocuments()) {
+    for (auto* doc : dm.documentsInTabOrder()) {
         if (doc->isNew()) {
             continue;
         }
-        auto* editor = doc->getEditor();
         const auto group = wxString::Format("/%s%03zu", FILE_GROUP_PREFIX, fileIndex);
         cfg.SetPath(group);
         cfg.Write("path", relative(doc->getFilePath()));
-        cfg.Write("scroll", editor->GetFirstVisibleLine());
-        cfg.Write("cursor", editor->GetCurrentPos());
-        cfg.Write("encoding", wxString(doc->getEncoding().toString()));
-        cfg.Write("eolMode", wxString(doc->getEolMode().toString()));
-        // Only persist the type when the user has explicitly overridden it.
-        // Otherwise it can be re-derived from the path on next load.
-        if (doc->isTypeOverridden()) {
-            const auto typeKey = documentTypeKey(doc->getType());
-            cfg.Write("type", wxString::FromUTF8(typeKey.data(), typeKey.size()));
-        }
-        // Pinned compiler config — written only when the doc is pinned
-        // to a non-default configuration. An empty optional means
-        // "follow active", which doesn't need on-disk representation.
-        if (const auto& slug = doc->getConfiguration(); slug.has_value()) {
-            cfg.Write("configuration", *slug);
-        }
-
-        // Store code folds
-        if (m_ctx.getConfigManager().config().get_or("editor.folderMargin", false)) {
-            editor->Colourise(editor->GetEndStyled(), -1);
-            wxString folds;
-            const auto lines = editor->GetLineCount();
-            folds.reserve(static_cast<std::size_t>(std::min(1, lines / 5)));
-            for (int line = 0; line < lines; line++) {
-                if (not editor->GetFoldExpanded(line)) {
-                    if (not folds.empty()) {
-                        folds += ",";
-                    }
-                    folds += std::to_string(line);
-                }
-            }
-            if (not folds.empty()) {
-                cfg.Write("folds", folds);
-            }
-        }
-
+        // Standalone files store everything in the `.fbs` (their only home).
+        doc->setSessionAttributes(cfg, SessionScope::Ephemeral);
         fileIndex++;
     }
 

@@ -64,11 +64,8 @@ public:
     /// returns false and `commitConfig` is never called.
     void scheduleRestart(std::function<void()> commitConfig = {});
 
-    /// Queue files (from the command line, the IPC server, or OS
-    /// events) and open any the notebook can take right now. Opens that
-    /// arrive before `createMainFrame()` — e.g. a second-instance
-    /// forward during the splash screen — stay queued until OnInit
-    /// drains them once the frame exists.
+    /// Open files from the command line, the IPC server, or OS events. They
+    /// may have to wait, see `WorkspaceManager::openFiles`.
     void openFiles(const wxArrayString& files);
 
 private:
@@ -122,7 +119,6 @@ private:
 
     std::unique_ptr<Context> m_context;                 ///< Application service locator.
     std::unique_ptr<std::ofstream> m_logStream;         ///< Backing file for the wxLogStream target (which borrows it).
-    wxArrayString m_pendingFiles;                       ///< Files awaiting an open until the main frame exists.
     std::unique_ptr<InstanceHandler> m_instanceHandler; ///< Single-instance gate (skipped under `--new-window`).
     bool m_newWindow = false;                           ///< Effective value of `--new-window`.
     bool m_verbose = false;                             ///< Effective value of `--verbose` — replayed on relaunch.

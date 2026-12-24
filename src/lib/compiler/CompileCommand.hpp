@@ -15,7 +15,7 @@ struct ResolvedCompilerConfig;
 ///
 /// Replaces meta-tags in the config template:
 /// - `<$fbc>`  — compiler executable path
-/// - `<$file>` — source file path
+/// - `<$file>` — source file path, or all the arguments for building a project
 class CompileCommand final {
 public:
     /// Set the source file to compile.
@@ -32,36 +32,44 @@ public:
     /// Create a command for the given source file.
     [[nodiscard]] static auto makeDefault(const wxString& sourceFile) -> CompileCommand;
 
-    /// Extract the directories passed to fbc via `-i <path>` in a compile
-    /// command template, in order. Mirrors fbc's syntax: `-i` is a
-    /// standalone argument followed by the path, which may be double-quoted
-    /// to embrace spaces. Meta-tags (`<$fbc>` etc.) and other flags are
-    /// ignored — only literal `-i` paths come back. Lets `#include`
-    /// navigation search the same directories the compiler does.
-    [[nodiscard]] static auto extractIncludePaths(const wxString& compileTemplate) -> std::vector<std::filesystem::path>;
+    /// Create a command for building a project. The `arguments` name the output,
+    /// the files, and so on. They take the place of `<$file>` and of quotes around
+    /// it, and get quotes of their own where they need them.
+    [[nodiscard]] static auto makeProject(std::vector<wxString> arguments) -> CompileCommand;
 
-    /// Extract the symbol names defined via fbc's `-d <name>[=<value>]` in a
-    /// compile command template, in order, lowercased. Like `-i`, `-d` is a
-    /// standalone argument followed by the definition; any `=value` suffix is
-    /// dropped. Lowercased to match the case-insensitive intellisense
-    /// preprocessor evaluator (`#ifdef` / `#if defined()`).
-    [[nodiscard]] static auto extractDefines(const wxString& compileTemplate) -> std::vector<std::string>;
+    /// The first argument of a project that doesn't reach fbc as it is, or an empty
+    /// text. On Windows it gets its command line in the code page of the system,
+    /// which doesn't have all characters.
+    [[nodiscard]] auto findUnreadable() const -> wxString;
 
-    /// `-i` include directories and (lowercased) `-d` define names from one
-    /// template, in a single tokenisation pass — for the intellisense config
-    /// refresh, which needs both.
+    /// The directories passed to fbc via `-i <path>` and the names defined via
+    /// `-d <name>[=<value>]` in a compile command template, in order. Mirrors
+    /// fbc's syntax: the option is a standalone argument followed by its value,
+    /// which may be double-quoted to embrace spaces. The names are lowercased to
+    /// match the case-insensitive intellisense preprocessor evaluator. For a
+    /// project `arguments`, from `makeArguments`, stand where the template has
+    /// `<$file>`.
     struct IncludesAndDefines {
         std::vector<std::filesystem::path> includePaths;
         std::vector<std::string> defines;
     };
-    [[nodiscard]] static auto extractIncludesAndDefines(const wxString& compileTemplate) -> IncludesAndDefines;
+    [[nodiscard]] static auto extractIncludesAndDefines(const wxString& compileTemplate, const std::vector<wxString>& arguments = {}) -> IncludesAndDefines;
 
-private:
+    /// The `-target` and `-arch` options of a compile command template, with their
+    /// values: what decides the system that fbc makes programs for.
+    [[nodiscard]] static auto extractTargetFlags(const wxString& compileTemplate) -> std::vector<wxString>;
+
     /// Split a compile-command template into shell-style tokens, honouring
     /// double quotes (which are stripped); whitespace outside quotes separates.
+    /// Two double quotes inside quotes stand for one that is part of the token.
     [[nodiscard]] static auto tokenizeTemplate(const wxString& compileTemplate) -> std::vector<wxString>;
 
-    wxString m_sourceFile; ///< Source file to compile.
+    /// The reverse of `tokenizeTemplate`: quotes the tokens that need it.
+    [[nodiscard]] static auto joinTokens(const std::vector<wxString>& tokens) -> wxString;
+
+private:
+    wxString m_sourceFile;             ///< Source file to compile.
+    std::vector<wxString> m_arguments; ///< For building a project, instead of a source file.
 };
 
 } // namespace fbide

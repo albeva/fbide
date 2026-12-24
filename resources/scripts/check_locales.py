@@ -2,7 +2,7 @@
 """Compare locale .ini files against en.ini and report missing / extra keys.
 
 en.ini is the source of truth: every other locale must define every key it
-has. Keys are identified by their section + name (e.g. "[dialogs/log] title"),
+has. Keys are identified by their section + name (e.g. "[panels/log] title"),
 so the same name under two sections counts as two distinct keys.
 
 Usage:

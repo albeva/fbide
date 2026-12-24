@@ -30,6 +30,7 @@ SIZES=(16 24 32 48 64 128 256 512)
 DOC_ICONS=(
     "file-bas:fbide-freebasic-source"
     "file-bi:fbide-freebasic-header"
+    "file-fbp:fbide-project"
     "file-fbs:fbide-session"
 )
 

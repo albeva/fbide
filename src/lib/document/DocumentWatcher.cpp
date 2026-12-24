@@ -53,7 +53,7 @@ void DocumentWatcher::start() {
     // App-activation re-stat is the safety net for events the OS watcher
     // misses (network drives, NFS). Delivered to the app, so bound there.
     wxTheApp->Bind(wxEVT_ACTIVATE_APP, &DocumentWatcher::onActivateApp, this);
-    for (const auto& doc : m_ctx.getDocumentManager().getDocuments()) {
+    for (const auto& doc : m_ctx.getDocumentManager().documentsInTabOrder()) {
         addDocument(*doc);
     }
 }
@@ -68,7 +68,7 @@ void DocumentWatcher::stop() {
     m_watchedDirs.clear();
     m_includeStamps.clear();
     // Drop any pending UI the feature put up while it was on.
-    for (const auto& doc : m_ctx.getDocumentManager().getDocuments()) {
+    for (const auto& doc : m_ctx.getDocumentManager().documentsInTabOrder()) {
         if (doc->getPendingExternal() != Document::ExternalChange::None) {
             doc->setPendingExternal(Document::ExternalChange::None);
             doc->hideExternalBar();
@@ -145,10 +145,32 @@ void DocumentWatcher::syncAll() {
         return;
     }
     // handleChange never mutates the document list, so a span walk is safe.
-    for (const auto& doc : m_ctx.getDocumentManager().getDocuments()) {
+    for (const auto& doc : m_ctx.getDocumentManager().documentsInTabOrder()) {
         handleChange(*doc);
     }
     syncIncludes();
+}
+
+auto DocumentWatcher::withoutWatching(const std::function<bool()>& action) -> bool {
+    if (!isEnabled()) {
+        return action();
+    }
+    // Removing a watch isn't enough, as wxWidgets keeps the folder open until
+    // something changes in it. Only destroying the watcher closes it at once.
+    m_watcher.reset();
+    const bool result = action();
+    m_watcher = std::make_unique<wxFileSystemWatcher>();
+    m_watcher->SetOwner(this);
+    std::erase_if(m_watchedDirs, [this](const auto& entry) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(entry.first, ec)) {
+            return true;
+        }
+        m_watcher->Add(wxFileName::DirName(toWxString(entry.first)), kFsEvents);
+        return false;
+    });
+    m_debounce.StartOnce(kDebounceMs); // for what changed meanwhile
+    return result;
 }
 
 auto DocumentWatcher::stampOf(const std::filesystem::path& path) -> IncludeStamp {

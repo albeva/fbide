@@ -5,105 +5,144 @@
 // https://github.com/albeva/fbide
 //
 #include "CompilerLog.hpp"
-
-#include "UIManager.hpp"
 #include "app/Context.hpp"
+#include "compiler/CompilerManager.hpp"
+#include "compiler/FbcOutput.hpp"
+#include "config/ConfigManager.hpp"
+#include "config/Theme.hpp"
+#include "utils/PathConversions.hpp"
 using namespace fbide;
 
 namespace {
-/// Localized title key per section, indexed by `CompilerLogSection`.
-/// CompileResult and RunResult intentionally share the "Results:" key.
-constexpr auto getTitle(const CompilerLogSection section) -> std::string_view {
-    switch (section) {
-    case CompilerLogSection::CompilerCommand:
-        return "dialogs.log.sectionCommand";
-    case CompilerLogSection::CompilerOutput:
-        return "dialogs.log.sectionOutput";
-    case CompilerLogSection::CompileResult:
-        return "dialogs.log.sectionResults";
-    case CompilerLogSection::SystemInfo:
-        return "dialogs.log.sectionSystem";
-    case CompilerLogSection::RunCommand:
-        return "dialogs.log.sectionRunCommand";
-    case CompilerLogSection::RunResult:
-        return "dialogs.log.sectionResults";
-    default:
-        std::unreachable();
-    }
-};
+constexpr int kFontSize = 10; // that of the list with the messages
 } // namespace
 
-wxBEGIN_EVENT_TABLE(CompilerLog, wxDialog)
-    EVT_SHOW(CompilerLog::onShow)
-wxEND_EVENT_TABLE()
+CompilerLog::CompilerLog(wxWindow* parent, Context& ctx)
+: wxStyledTextCtrl(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
+, m_ctx(ctx) {}
 
-CompilerLog::CompilerLog(wxWindow* parent, const wxString& title)
-: wxDialog(
-      parent, wxID_ANY, title,
-      wxDefaultPosition, wxSize(700, 300),
-      wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxMAXIMIZE_BOX
-  ) {}
-
-void CompilerLog::create(Context& ctx) {
-    m_ctx = &ctx;
-
-    m_output = make_unowned<wxTextCtrl>(
-        this, wxID_ANY, wxEmptyString,
-        wxDefaultPosition, wxDefaultSize,
-        wxTE_MULTILINE | wxTE_READONLY | wxTE_DONTWRAP | wxTE_RICH2
-    );
-    const auto font = GetFont();
-
-    const auto fg = m_output->GetForegroundColour();
-    const auto bg = m_output->GetBackgroundColour();
-    m_normal = wxTextAttr(fg, bg, font);
-    m_bold = wxTextAttr(fg, bg, wxFont(font).Bold());
-    m_output->SetDefaultStyle(m_normal);
-
-    const auto sizer = make_unowned<wxBoxSizer>(wxVERTICAL);
-    sizer->Add(m_output, 1, wxEXPAND);
-    SetSizer(sizer);
+void CompilerLog::create() {
+    SetUndoCollection(false);
+    SetReadOnly(true);
+    SetCaretStyle(wxSTC_CARETSTYLE_INVISIBLE);
+    UsePopUp(wxSTC_POPUP_NEVER);
+    SetScrollWidth(1); // as wide as the longest line that was shown
+    SetScrollWidthTracking(true);
+    SetMarginWidth(1, 0); // the one for symbols
+    SetMargins(FromDIP(4), 0);
+    updateSettings();
+    Bind(wxEVT_STC_DOUBLECLICK, &CompilerLog::onDoubleClick, this);
+    Bind(wxEVT_CONTEXT_MENU, &CompilerLog::onContextMenu, this);
+    Bind(wxEVT_MENU, [this](const wxCommandEvent& event) { onMenu(event); }, wxID_COPY);
+    Bind(wxEVT_MENU, [this](const wxCommandEvent& event) { onMenu(event); }, wxID_SELECTALL);
+    // On Windows the menu of the frame takes the keys also while its item is disabled.
+    std::array keys { wxAcceleratorEntry(wxACCEL_CTRL, 'C', wxID_COPY), wxAcceleratorEntry(wxACCEL_CTRL, 'A', wxID_SELECTALL) };
+    SetAcceleratorTable(wxAcceleratorTable(static_cast<int>(keys.size()), keys.data()));
+    Bind(wxEVT_SYS_COLOUR_CHANGED, [this](wxSysColourChangedEvent& event) {
+        updateSettings();
+        event.Skip();
+    });
 }
 
-void CompilerLog::onShow(wxShowEvent& event) {
-    if (event.IsShown() && not m_sections.empty()) {
-        render();
+void CompilerLog::updateSettings() {
+    const auto background = wxSystemSettings::GetColour(wxSYS_COLOUR_LISTBOX);
+    const auto text = wxSystemSettings::GetColour(wxSYS_COLOUR_LISTBOXTEXT);
+    auto font = m_ctx.getConfigManager().getTheme().getResolvedFont(false, false, false);
+    font.SetPointSize(kFontSize);
+    StyleSetFont(wxSTC_STYLE_DEFAULT, font);
+    StyleSetForeground(wxSTC_STYLE_DEFAULT, text);
+    StyleSetBackground(wxSTC_STYLE_DEFAULT, background);
+    StyleClearAll();
+    const auto setColour = [this](const Style style, const wxColour& light, const wxColour& dark) {
+        StyleSetForeground(static_cast<int>(style), wxSystemSettings::SelectLightDark(light, dark));
+    };
+    StyleSetBold(static_cast<int>(Style::Title), true);
+    setColour(Style::Detail, { 110, 110, 110 }, { 150, 150, 150 });
+    setColour(Style::Error, { 190, 20, 20 }, { 255, 120, 110 });
+    setColour(Style::Warning, { 150, 90, 0 }, { 230, 180, 80 });
+    setColour(Style::Success, { 0, 120, 40 }, { 110, 200, 120 });
+    SetSelBackground(true, wxSystemSettings::GetColour(wxSYS_COLOUR_HIGHLIGHT));
+    SetSelForeground(true, wxSystemSettings::GetColour(wxSYS_COLOUR_HIGHLIGHTTEXT));
+}
+
+void CompilerLog::add(const wxString& text, const Style style) {
+    // Whoever has scrolled up or selected something wants to go on reading that.
+    // The scroll bar at the bottom comes with the first long line, and takes the space of up to two.
+    const bool follow = GetSelectionEmpty() && GetFirstVisibleLine() + LinesOnScreen() + 2 >= GetLineCount();
+    const auto line = (style == Style::Title && GetLength() != 0 ? "\n" : "") + text + "\n";
+    const auto bytes = line.utf8_string();
+    const int start = GetLength();
+    SetReadOnly(false);
+    AppendTextRaw(bytes.c_str(), static_cast<int>(bytes.length()));
+    SetReadOnly(true);
+    StartStyling(start);
+    SetStyling(static_cast<int>(bytes.length()), static_cast<int>(style));
+    if (follow) {
+        ScrollToEnd();
     }
 }
 
-void CompilerLog::add(const CompilerLogSection section, const wxString& text) {
-    if (IsShown()) {
-        const FreezeLock freeze { this };
-        render(section, text);
-        m_output->SetSelection(0, 0);
-    } else {
-        m_sections.emplace_back(section, text);
+void CompilerLog::addOutput(const wxArrayString& lines, const std::filesystem::path& directory) {
+    if (m_directories.empty() || m_directories.rbegin()->second != directory) {
+        m_directories.insert_or_assign(GetLineCount() - 1, directory);
     }
+    // One call for the lines that look the same, as each has a cost.
+    wxString text;
+    auto style = Style::Normal;
+    const auto flush = [&] {
+        if (!text.empty()) {
+            add(text.RemoveLast(), style);
+            text.clear();
+        }
+    };
+    for (const auto& line : lines) {
+        if (line.empty()) {
+            continue;
+        }
+        const auto severity = parseFbcLine(line, directory).severity;
+        const auto next = severity == FbcSeverity::Error   ? Style::Error
+                        : severity == FbcSeverity::Warning ? Style::Warning
+                                                           : Style::Normal;
+        if (next != style) {
+            flush();
+            style = next;
+        }
+        text += line + "\n";
+    }
+    flush();
 }
 
 void CompilerLog::clear() {
-    m_sections.clear();
-    m_output->Clear();
+    SetReadOnly(false);
+    ClearAll();
+    SetReadOnly(true);
+    SetScrollWidth(1);
+    m_directories.clear();
 }
 
-void CompilerLog::render() {
-    const FreezeLock freeze { this };
-
-    for (const auto& [section, text] : m_sections) {
-        render(section, text);
+void CompilerLog::onDoubleClick(wxStyledTextEvent& event) {
+    const auto line = event.GetLine();
+    const auto next = m_directories.upper_bound(line);
+    if (next == m_directories.begin()) {
+        return;
     }
-
-    m_sections.clear();
-    m_output->SetSelection(0, 0);
+    const auto message = parseFbcLine(GetLine(line).Trim(), std::prev(next)->second);
+    if (message.line != -1 && wxFileExists(toWxString(message.file))) {
+        m_ctx.getCompilerManager().goToError(message.line, toWxString(message.file));
+    }
 }
 
-void CompilerLog::render(const CompilerLogSection section, const wxString& text) const {
-    if (not m_output->IsEmpty()) {
-        m_output->AppendText('\n');
-    }
+void CompilerLog::onContextMenu(wxContextMenuEvent& /*event*/) {
+    wxMenu menu;
+    menu.Append(wxID_COPY, m_ctx.tr("commands.copy.name"))->Enable(!GetSelectionEmpty());
+    menu.Append(wxID_SELECTALL, m_ctx.tr("commands.selectAll.name"));
+    PopupMenu(&menu);
+}
 
-    m_output->SetDefaultStyle(m_bold);
-    m_output->AppendText(m_ctx->tr(wxString(getTitle(section))) + "\n");
-    m_output->SetDefaultStyle(m_normal);
-    m_output->AppendText(text + "\n");
+void CompilerLog::onMenu(const wxCommandEvent& event) {
+    if (event.GetId() == wxID_COPY) {
+        Copy();
+    } else {
+        SelectAll();
+    }
 }

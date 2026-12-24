@@ -34,22 +34,6 @@ auto eolModeChoices() -> wxArrayString {
     return names;
 }
 
-/// Give stacked "label: dropdown" rows the width of their widest label so
-/// the dropdowns start at the same x. Null entries (hidden rows) are skipped.
-void alignLabels(const std::initializer_list<wxStaticText*> labels) {
-    int width = 0;
-    for (const auto* label : labels) {
-        if (label != nullptr) {
-            width = std::max(width, label->GetBestSize().x);
-        }
-    }
-    for (auto* label : labels) {
-        if (label != nullptr) {
-            label->SetMinSize(wxSize(width, -1));
-        }
-    }
-}
-
 /// One entry in the language dropdown: the file we persist back to
 /// config (`locales/<file>`) plus the human-readable display name we
 /// pull from the file's `name=` header (falling back to the filename
@@ -117,6 +101,7 @@ GeneralPage::GeneralPage(Context& ctx, wxWindow* parent)
     m_splashScreen = cfg.get_or("general.splashScreen", true);
     m_configurationInStatusBar = cfg.get_or("commands.configurationInStatusBar", false);
     m_checkUpdatesOnLoad = cfg.get_or("update.checkOnStartup", true);
+    m_askToSaveProject = !cfg.get_or("alerts.ignore.saveProjectFiles", false);
     m_language = currentLocaleFileName(cfg);
     m_appearance = cfg.get_or("appearance", "");
 }
@@ -168,6 +153,7 @@ void GeneralPage::create() {
             checkBox(m_showRightMargin, tr("dialogs.settings.general.rightMargin"));
             spinCtrl(m_edgeColumn, tr("dialogs.settings.general.rightMarginWidth"), 1, 200, {});
             spinCtrl(m_tabSize, tr("dialogs.settings.general.tabSize"), 1, 16, {});
+            checkBox(m_askToSaveProject, tr("dialogs.settings.general.askToSaveProject")); // here it makes the dialog no larger
         });
     });
 
@@ -272,6 +258,7 @@ void GeneralPage::apply() {
     cfg["general"]["splashScreen"] = m_splashScreen;
     cfg["commands"]["configurationInStatusBar"] = m_configurationInStatusBar;
     cfg["update"]["checkOnStartup"] = m_checkUpdatesOnLoad;
+    cfg["alerts"]["ignore"]["saveProjectFiles"] = !m_askToSaveProject;
 
     // Appearance is read once at startup (wx can't switch it once windows
     // are shown), so a change is saved now and applies on the next start —

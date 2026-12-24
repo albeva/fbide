@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD 23)
 #   fbide_version(0.5.0 RC 1)       -> 0.5.0.rc-1
 #   fbide_version(0.5.0 Beta 2)     -> 0.5.0.beta-2
 include(cmake/version.cmake)
-fbide_version(0.5.3)
+fbide_version(0.6.0 Beta 1)
 
 # Version probe: CI runs `cmake -B <dir> -DFBIDE_VERSION_ONLY=ON .` to
 # resolve the configured version without the full configure (no compiler
@@ -28,6 +28,11 @@ project(
     HOMEPAGE_URL "https://github.com/albeva/fbide"
     LANGUAGES C CXX
 )
+
+# macOS needs Objective-C++ for the Foundation-backed move-to-trash helper.
+if (APPLE)
+    enable_language(OBJCXX)
+endif()
 
 if (MSVC)
     # Statically link the CRT on x86/x64 so the portable Windows zips run

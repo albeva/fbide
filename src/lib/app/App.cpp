@@ -11,12 +11,14 @@
 #include "FileAssociationsLinux.hpp"
 #include "InstanceHandler.hpp"
 #include "analyses/lexer/StyleLexer.hpp"
+#include "compiler/CompilerConfigCatalog.hpp"
 #include "compiler/CompilerManager.hpp"
 #include "config/ConfigManager.hpp"
 #include "config/FileHistory.hpp"
 #include "config/Value.hpp"
 #include "config/Version.hpp"
 #include "document/DocumentManager.hpp"
+#include "document/DocumentPath.hpp"
 #include "document/FileSession.hpp"
 #include "format/FormatCommand.hpp"
 #include "format/FormatIO.hpp"
@@ -24,6 +26,8 @@
 #include "ui/UIManager.hpp"
 #include "update/UpdateManager.hpp"
 #include "utils/ConsoleOutput.hpp"
+#include "utils/PathConversions.hpp"
+#include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
 
 namespace {
@@ -230,7 +234,7 @@ auto App::OnInit() -> bool {
     const auto logPath = resolveLogPath(cli.logPath);
     // `wxLogStream` borrows the stream without owning it, so App keeps it
     // alive and tears it down in OnExit after detaching the log target.
-    m_logStream = std::make_unique<std::ofstream>(logPath.ToStdString(), std::ios::app);
+    m_logStream = std::make_unique<std::ofstream>(toFsPath(logPath), std::ios::app);
     *m_logStream << std::unitbuf;
     wxLog::SetRepetitionCounting(false);
     wxLog::SetActiveTarget(new wxLogStream(m_logStream.get()));
@@ -306,7 +310,7 @@ auto App::OnInit() -> bool {
     // first run (issue #127). Also fixes the default parent for dialogs.
     SetTopWindow(m_context->getUIManager().getMainFrame());
 #ifdef __WXMSW__
-    // Register per-user associations so .bas/.bi/.fbs show FBIde's icons and open
+    // Register per-user associations so .bas/.bi/.fbp/.fbs show FBIde's icons and open
     // with FBIde. ensureRegistered() self-skips on installed builds (the installer
     // records a marker under Software\FBIde and owns the associations, honouring
     // the user's per-type choices in the setup wizard); portable (zip) builds
@@ -314,7 +318,7 @@ auto App::OnInit() -> bool {
     FileAssociations::ensureRegistered();
 #elifdef __WXGTK__
     // AppImage self-integration: publish the desktop entry, MIME types and
-    // icons into ~/.local/share so .bas/.bi/.fbs associate with FBIde.
+    // icons into ~/.local/share so .bas/.bi/.fbp/.fbs associate with FBIde.
     FileAssociationsLinux::ensureRegistered();
 #endif
     // Wire up the bundled FreeBASIC manual when no help file is set yet — the
@@ -341,7 +345,7 @@ auto App::OnInit() -> bool {
                 if (!configured) {
                     compilerManager.checkCompilerOnStartup();
                 }
-                compilerManager.warmBuiltinDefinesAsync([this, files, restoreStateFrom] {
+                const auto openDocuments = [this, files, restoreStateFrom] {
                     openFiles(files);
                     if (!restoreStateFrom.IsEmpty()) {
                         // A throwaway snapshot from a restart that had no active
@@ -354,7 +358,11 @@ auto App::OnInit() -> bool {
                             wxRemoveFile(restoreStateFrom);
                         }
                     }
-                });
+                };
+                // Nothing to wait for without a compiler.
+                if (!compilerManager.askSystem(compilerManager.catalog().resolveByPinnedSlug(std::nullopt), openDocuments)) {
+                    openDocuments();
+                }
             }
         );
     });
@@ -615,31 +623,14 @@ auto App::getFbidePath() -> wxString {
 }
 
 void App::openFiles(const wxArrayString& files) {
-    for (const auto& file : files) {
-        m_pendingFiles.Add(file);
-    }
-
-    // The notebook only exists once createMainFrame() has run. Files
-    // forwarded by a second instance can arrive during the splash
-    // screen (showSplash's wxYield pumps IPC events), before that —
-    // hold them until OnInit reaches the open call after the frame is
-    // built, which drains the whole queue at once.
-    if (m_context->getUIManager().getMainFrame() == nullptr) {
-        return;
-    }
-
-    auto& docManager = m_context->getDocumentManager();
-    for (const auto& file : m_pendingFiles) {
-        docManager.openFile(file);
-    }
-    m_pendingFiles.Clear();
+    m_context->getWorkspaceManager().openFiles(files);
 }
 
 #ifdef __WXOSX__
 void App::MacOpenFiles(const wxArrayString& fileNames) {
     // macOS can deliver the open-document event while OnInit is
     // still running (when Finder launches FBIde fresh by double-
-    // clicking a .bas/.bi/.fbs file): the Apple event is queued
+    // clicking a .bas/.bi/.fbp/.fbs file): the Apple event is queued
     // before m_context is built. Re-dispatch through CallAfter so
     // the actual file open runs on a later event-loop tick, by
     // which point OnInit has finished and the document manager
@@ -732,7 +723,7 @@ void App::showSplash() const {
     }
 
     wxImage::AddHandler(make_unowned<wxPNGHandler>());
-    const auto splashPath = m_context->getConfigManager().absolute("splash.png");
+    const auto splashPath = toWxString(m_context->getConfigManager().absolute("splash.png"));
     wxBitmap bmp { splashPath, wxBITMAP_TYPE_PNG };
     if (not bmp.IsOk()) {
         return;
@@ -745,7 +736,7 @@ void App::showSplash() const {
         // regardless of installed system fonts. Unavailable on wx builds
         // without private-font support (e.g. some wxGTK configs); there we
         // fall back to the default face.
-        if (wxFont::AddPrivateFont(m_context->getConfigManager().absolute("Arimo.ttf"))) {
+        if (wxFont::AddPrivateFont(toWxString(m_context->getConfigManager().absolute("Arimo.ttf")))) {
             fontInfo.FaceName("Arimo");
         }
 #endif

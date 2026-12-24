@@ -12,6 +12,7 @@
 // NOLINTBEGIN(*-avoid-c-arrays)
 namespace XPM {
 #include "icons/browse.xpm"
+#include "icons/clean.xpm"
 #include "icons/close.xpm"
 #include "icons/compile.xpm"
 #include "icons/compnrun.xpm"
@@ -23,6 +24,7 @@ namespace XPM {
 #include "icons/output.xpm"
 #include "icons/paste.xpm"
 #include "icons/qrun.xpm"
+#include "icons/rebuild.xpm"
 #include "icons/redo.xpm"
 #include "icons/run.xpm"
 #include "icons/save.xpm"

@@ -51,6 +51,7 @@ elseif (APPLE)
         ${PROJECT_SOURCE_DIR}/src/lib/rc/fbide.icns
         ${PROJECT_SOURCE_DIR}/src/lib/rc/file-bas.icns
         ${PROJECT_SOURCE_DIR}/src/lib/rc/file-bi.icns
+        ${PROJECT_SOURCE_DIR}/src/lib/rc/file-fbp.icns
         ${PROJECT_SOURCE_DIR}/src/lib/rc/file-fbs.icns
     )
     set_source_files_properties(${FBIDE_MACOS_ICONS}

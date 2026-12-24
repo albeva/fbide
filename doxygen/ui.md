@@ -18,13 +18,14 @@ construction.
 | Member               | Wrapper             | Notes                                       |
 |----------------------|---------------------|---------------------------------------------|
 | `m_frame`            | `Unowned<wxFrame>`  | Top-level frame; wx parent of all chrome.   |
-| `m_auiToolbar`       | `Unowned<wxAuiToolBar>` | Built from `layout.ini`'s `toolbar=` line, docked via `m_aui`. |
+| `m_auiToolbar`       | `Unowned<wxAuiToolBar>` | Built from `layout.ini`'s `toolbar=` line, docked via `m_aui`. `getToolbarContent` decides which entries it has now, e.g. no Quick Run with an open project; `refreshConfigurationDisplay` builds it again when that changes. |
 | `m_notebook`         | `Unowned<wxAuiNotebook>` | Document tabs.                         |
 | `m_sideBar`          | `Unowned<wxAuiNotebook>` | Browser / Subs sidebar notebook.       |
-| `m_console`          | `Unowned<OutputConsole>` | Build / error output.                  |
+| `m_output`           | `Unowned<wxAuiNotebook>` | Output pane, with the next two as tabs. |
+| `m_console`          | `Unowned<OutputConsole>` | Messages of the compiler.              |
+| `m_compilerLog`      | `Unowned<CompilerLog>` | What was run for a build.                |
 | `m_aui`              | `wxAuiManager` (value) | AUI dock manager for the frame.          |
 | `m_artProvider`      | `unique_ptr<ArtiProvider>` | Icon dispatch.                       |
-| `m_compilerLog`      | `CompilerLog*`      | Lazily created on first show.               |
 
 `Unowned<T>` (see CLAUDE.md) is used everywhere wx-parent ownership
 applies — the frame is the wx root and destroys its children.

@@ -34,6 +34,7 @@ install_file() {
 DOC_ICONS=(
     "file-bas:fbide-freebasic-source"
     "file-bi:fbide-freebasic-header"
+    "file-fbp:fbide-project"
     "file-fbs:fbide-session"
 )
 

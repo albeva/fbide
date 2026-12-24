@@ -6,33 +6,46 @@
 //
 #pragma once
 #include "pch.hpp"
+#include "ui/CompilerLog.hpp"
+#include "workspace/Project.hpp"
 
 namespace fbide {
+class BackgroundWorker;
+struct BuildCommands;
+class BuildReport;
+struct BuildRequest;
+class BuildRunner;
 class BuildTask;
 class CompilerConfigCatalog;
+struct CompileJob;
 struct ResolvedCompilerConfig;
 class Document;
 class Context;
 class AsyncProcess;
+struct FbcSystemInfo;
 #ifdef __WXMSW__
 class FbcAsyncDetect;
 #endif
 
 /**
  * Owns FBIde's relationship with `fbc`: the compile / run / quickrun
- * commands, the compiler probe, the runtime parameters, and the
- * single in-flight `BuildTask`.
+ * commands, the compiler probe, and the single in-flight `BuildTask`. For a
+ * project that is built in steps there is a `BuildRunner` as well. The build of the open project is a
+ * `ProjectBuild`, from its first step to the last one. It has the projects that this one uses, which are
+ * built before it, one after the other.
  *
- * **Owns:** the current `m_task` (`unique_ptr<BuildTask>`) and the
- * runtime `m_parameters`.
+ * **Owns:** the current `m_task` and `m_runner`, and the worker.
  * **Owned by:** `Context`.
- * **Threading:** UI thread only. `BuildTask` spawns `AsyncProcess`,
- * which is async with a UI-thread callback — there is no
- * compiler-side worker.
- * **Single in-flight:** while a task is running, the active-document
+ * **Threading:** use it on the UI thread. `AsyncProcess` starts compilers from there, as wxWidgets
+ * can't do it elsewhere, and calls back there when they end. What reads or writes the files of a
+ * project takes long on a slow disk, so a `BackgroundWorker` does that: planning a build, checking its
+ * steps, copying libraries, and cleaning.
+ * **What is built:** the active standalone file, or the open project when
+ * one of its files or no file at all is active.
+ * **Single in-flight:** while a task is running, the active-project
  * guard reports none, so a new build can't start and `m_task` is only
  * ever replaced when idle. Two builds cannot race. Shutdown kills an
- * in-flight build explicitly (`UIManager::onClose` → `killProcess`);
+ * in-flight build explicitly (`UIManager::onClose` → `shutDown`);
  * `~BuildTask` then severs the async callback so a late `OnTerminate`
  * can't touch the freed task.
  *
@@ -47,11 +60,25 @@ public:
     /// Out-of-line so the destructor sees the full `BuildTask` definition.
     ~CompilerManager();
 
-    /// Compile the active document.
+    /// Compile the active document or project.
     void compile();
 
-    /// Compile and run the active document.
+    /// Compile and run the active document or project.
     void compileAndRun();
+
+    /// Delete what earlier builds of the project have made, then compile it.
+    void rebuild();
+
+    /// Delete what earlier builds of the project have made, for the target that
+    /// is chosen.
+    void clean();
+
+    /// Look for errors in the active source file of the project: compile it with
+    /// the settings of the project, without linking.
+    void compileFile();
+
+    /// The active document as a file that `compileFile` can compile, or null.
+    [[nodiscard]] auto getActiveSource() const -> const Project::Node*;
 
     /// Run the previously compiled executable (or offer to compile first).
     void run();
@@ -60,36 +87,36 @@ public:
     void quickRun();
 
     /// Kill active compile or run task
-    void killProcess() const;
+    void killProcess();
 
-    /// Show compiler log dialog with full output.
-    void showCompilerLog() const;
+    /// `project` is about to be closed: end the compilers that build it. A program
+    /// that runs goes on.
+    void stopBuild(const Project& project);
+
+    /// FBIde is about to close: end whatever runs, and don't hear of it any more.
+    void shutDown();
+
+    /// Where the settings of FBIde have how many compilers may run at once. 0 is
+    /// for as many as the processor has threads.
+    static constexpr auto kProcessesKey = "build.processes";
+    [[nodiscard]] static auto defaultProcessCount() -> unsigned;
 
     /// Navigate to an error by line number and file name.
     void goToError(int line, const wxString& fileName) const;
 
-    /// Run `<compiler> --version` for the given compiler path (resolved
-    /// against the IDE appDir) and return the first output line. Empty
-    /// when the path is unset, not executable, or produced no output.
-    /// Not cached — each build probes the compiler of its own resolved
-    /// configuration, so the log reflects the active configuration.
-    [[nodiscard]] auto probeCompilerVersion(const std::filesystem::path& compilerPath) const -> wxString;
+    /// What the compiler of `cfg` makes programs for: the system, and the symbols
+    /// it defines for that. And its version. Null until `askSystem` has the answer. This is kept
+    /// per compiler and the `-target` and `-arch` in the template of `cfg`.
+    [[nodiscard]] auto findSystem(const ResolvedCompilerConfig& cfg) const -> const FbcSystemInfo*;
 
-    /// Compile the fbc-defines probe stub (resources/ide/fbc-defines.bas) with
-    /// the given compiler and return its predefined OS/architecture symbols
-    /// (lowercased). Cached per resolved compiler path, so the stub is built at
-    /// most once per compiler. Empty when the compiler or stub is unreachable.
-    /// Feeds the intellisense preprocessor evaluator alongside -d defines.
-    [[nodiscard]] auto builtinDefines(const std::filesystem::path& compilerPath) const
-        -> const std::unordered_set<std::string>&;
+    /// The system of `cfg`, or the one FBIde runs on while that isn't known.
+    [[nodiscard]] auto getSystem(const ResolvedCompilerConfig& cfg) const -> FbcSystem;
 
-    /// Asynchronously probe and cache the active configuration's built-in
-    /// defines up front (at startup) so intellisense's first parse doesn't pay
-    /// the one-off compiler-probe latency. Runs `fbc -c <stub>` via
-    /// `AsyncProcess` (no blocking / nested event loop — issue #127). `onDone`
-    /// fires exactly once on the UI thread; immediately when already cached or
-    /// fbc is unreachable.
-    void warmBuiltinDefinesAsync(std::function<void()> onDone);
+    /// Have the compiler of `cfg` read the stub resources/ide/fbc-defines.bas to
+    /// learn its system, without waiting for it. `onDone` is called from the event
+    /// loop, also when the compiler gave no useful answer. Returns false, and never
+    /// calls it, when the system is known or there is no compiler to ask.
+    auto askSystem(const ResolvedCompilerConfig& cfg, std::function<void()> onDone) -> bool;
 
     /// Resolve `compiler.path` against the IDE's appDir and verify the
     /// binary exists/is executable. Returns the resolved absolute path,
@@ -116,8 +143,7 @@ public:
     void detectCompilerOnFirstRunAsync(std::function<void(bool)> onDone);
 
     /// After auto-detecting fbc, wire up the bundled FreeBASIC manual: look
-    /// for `FB-manual-<version>.chm` next to the detected compiler (the
-    /// version comes from `probeCompilerVersion`) and store it as
+    /// for `FB-manual-<version>.chm` next to the detected compiler and store it as
     /// `paths.helpFile`. Only fills an empty help path — never overwrites a
     /// user-set one. Called by both the first-run and Settings-dialog
     /// auto-detect paths. Windows-only; a no-op elsewhere.
@@ -129,42 +155,27 @@ public:
     /// the compiler. "Yes" opens the Settings dialog on the Compiler tab.
     void promptMissingCompiler() const;
 
-    /// Get runtime parameters for the executable.
-    [[nodiscard]] auto getParameters() const -> const wxString& { return m_parameters; }
-
-    /// Set runtime parameters (from the parameters dialog).
-    void setParameters(const wxString& params) { m_parameters = params; }
-
     /// Catalog of available compiler configurations (canonical Default
     /// plus any user-defined `[compiler/*]` sections).
     [[nodiscard]] auto catalog() -> CompilerConfigCatalog& { return *m_catalog; }
     [[nodiscard]] auto catalog() const -> const CompilerConfigCatalog& { return *m_catalog; }
 
-    /// Apply the "matches active → empty" normalisation and store the
-    /// resulting optional on the document. The combobox event handler
-    /// is the only caller.
-    void setDocumentConfiguration(Document& doc, const wxString& pickedSlug) const;
-
-    /// Create the toolbar configuration combobox and sync it to the
-    /// active document. Called by `UIManager::configureToolBar` when it
+    /// Create the toolbar combobox with the compiler configurations, or with
+    /// the targets of a project, and sync it to the active document. Called by `UIManager::configureToolBar` when it
     /// sees the reserved `CommandId::Configuration` entry — but only in
     /// the toolbar-hosted mode (when configurations aren't routed to the
-    /// status bar). Toolbar takes ownership. May run again on a runtime
-    /// preference toggle that rebuilds the toolbar.
+    /// status bar). Toolbar takes ownership. Runs again each time the toolbar is rebuilt.
     [[nodiscard]] auto createConfigurationCombo(wxAuiToolBar* parent) -> wxComboBox*;
 
-    /// Remove the combobox from its toolbar and destroy the widget.
-    /// No-op when the combobox doesn't exist. Paired with
-    /// `createConfigurationCombo` so only one of the two configuration
-    /// surfaces (toolbar combobox / status-bar selector) is ever
-    /// allocated.
-    void destroyConfigurationCombo();
+    /// The same for the one with the projects that can be built, for an open project that uses others.
+    [[nodiscard]] auto createProjectCombo(wxAuiToolBar* parent) -> wxComboBox*;
 
-    /// True when the toolbar combobox currently exists.
-    [[nodiscard]] auto hasConfigurationCombo() const -> bool { return m_configCombo != nullptr; }
+    /// Remove both comboboxes from their toolbar and destroy them, as far as they exist.
+    void destroyCombos();
 
-    /// Re-populate the combobox from the catalog. Call after a settings
-    /// dialog OK that mutated the catalog.
+    /// Bring everything that depends on the compiler configuration and the
+    /// target up to date. Call after a settings dialog OK that mutated the
+    /// catalog, and after a change to the targets or options of a project.
     void refreshConfigurationCombo();
 
     /// Notify the manager that the active document changed (or there
@@ -172,13 +183,13 @@ public:
     /// selection and enabled state.
     void onActiveDocumentChanged(Document* doc);
 
-    /// Resolve the display label for the active document's
-    /// configuration (empty when the active document isn't a
-    /// FreeBASIC source — the status-bar selector hides in that case).
+    /// The name of the compiler configuration of the active document, or of the
+    /// target of the project (empty for a standalone file other than a FreeBASIC
+    /// source — the status-bar selector hides in that case).
     [[nodiscard]] auto configurationStatusLabel() const -> wxString;
 
-    /// Build a popup menu listing every catalog entry as a radio item
-    /// (current one checked). Used by the status-bar selector.
+    /// Build a popup menu with what the combobox has, as radio items (current
+    /// one checked). Used by the status-bar selector.
     [[nodiscard]] auto buildConfigurationMenu() const -> std::unique_ptr<wxMenu>;
 
     /// Apply a status-bar menu selection — same normalisation as the
@@ -186,32 +197,133 @@ public:
     void applyConfigurationMenuSelection(int menuId) const;
 
     /// First menu-item ID reserved for the status-bar configuration
-    /// popup. Each catalog entry's index is added to the base — used
-    /// by `buildConfigurationMenu` / `applyConfigurationMenuSelection`
-    /// and by `UIManager::onStatusBarClick`.
+    /// popup. The index of the entry is added to the base — used by
+    /// `buildConfigurationMenu` / `applyConfigurationMenuSelection`.
     static constexpr int kStatusMenuIdBase = wxID_HIGHEST + 10500;
 
 private:
-    /// Get active FreeBASIC document, or nullptr if unavailable.
-    [[nodiscard]] auto getActiveDocument() const -> Document*;
+    /// Get the active project if it supports `action`, or nullptr if not
+    /// (no active project, or a build is already in-flight).
+    [[nodiscard]] auto getActiveProject(ProjectBase::Capability action) const -> ProjectBase*;
 
-    /// Ensure document is saved. Returns false if user cancelled.
-    auto ensureSaved(Document& doc) const -> bool;
+    /// The files of a project that are compiled.
+    struct ProjectSources final {
+        std::vector<const Project::Node*> modules;
+        const Project::Node* main = nullptr; ///< One of them; null for a static library.
+        bool isOneCall = false;              ///< Whether to compile them with a single call of fbc.
+    };
 
-    /// Rebuild the combobox display names from the current catalog
-    /// state. Item order mirrors `catalog().all()`, so a selection index
-    /// maps straight back through `catalog().at()`.
-    void populateConfigurationCombo() const;
+    /// Compile what is active. `action` is Compile, CompileAndRun or Rebuild.
+    void build(ProjectBase::Capability action);
+    void buildProject(Project& project, ProjectBase::Capability action);
 
-    /// React to the user picking an entry in the toolbar combobox —
-    /// apply the normalisation and store on the active document.
-    void onConfigurationComboSelected() const;
+    /// A build of a project and the ones that it uses.
+    struct ProjectBuild;
 
-    /// Look up a combobox item index by slug — uses the per-item
-    /// `wxStringClientData` set during populate so the lookup is
-    /// independent of the catalog order (the combo only holds
-    /// visible-or-pinned entries, not every catalog entry).
-    [[nodiscard]] auto comboIndexForSlug(const wxString& slug) const -> int;
+    /// Build the current project of `m_build`, beginning with the command before its build.
+    void buildNext();
+
+    /// The rest, after that command.
+    void continueBuild();
+
+    /// Create the folder for the output of `project` in the background, with the dynamic libraries that it needs.
+    /// Calls `then` when `m_build` can go on after that.
+    void prepareOutput(const Project& project, const FbcSystem& system, std::function<void()> then);
+
+    /// Start the compiler for the current project of `m_build`.
+    void buildInOneCall(CompileJob job);
+    void buildInSteps(BuildRequest request);
+
+    /// The project that `m_build` is for. Null when it was closed.
+    [[nodiscard]] auto findBuilt() const -> Project*;
+
+    /// Whether `m_build` can go on: the user hasn't stopped it, closed the project, or changed how it is built.
+    /// Else ends it. Ask after everything that takes a while, as the project may be gone.
+    [[nodiscard]] auto canGoOn() -> bool;
+
+    /// The compilers of the current project of `m_build` have ended. Goes on with the next one.
+    void onProjectBuilt(bool success);
+
+    /// Give up `m_build`, with `status` in the status bar and, unless it is empty, in the log.
+    void endBuild(const wxString& status, CompilerLog::Style style = CompilerLog::Style::Normal);
+
+    /// Whether the system can run `commands` of `project`. Tells the user when it can't.
+    [[nodiscard]] auto checkCommands(const Project& project, const BuildCommands& commands) const -> bool;
+
+    /// Delete in the background what builds of `project` have made. Then builds the projects of `m_build`, or
+    /// ends it when that has none.
+    void startClean(Project& project, const FbcSystem& system);
+
+    /// The locks for a build of `projects`, see `lockBuildFolder`. Empty after telling
+    /// the user that another FBIde has one.
+    [[nodiscard]] auto lockBuild(const std::vector<const Project*>& projects) const -> std::vector<std::unique_ptr<wxSingleInstanceChecker>>;
+
+    /// How many compilers may run at once.
+    [[nodiscard]] auto getProcessCount() const -> std::size_t;
+
+    /// Whether the system that `project` is built for is known. When not, ask for it, show that a
+    /// build is starting, and call `then` once it is known. That doesn't happen
+    /// when the user stops the build or goes to something else meanwhile.
+    [[nodiscard]] auto waitForSystem(const Project& project, std::function<void()> then) -> bool;
+
+    /// Leave the state that `waitForSystem` shows. False when it isn't waiting.
+    auto endWaiting() -> bool;
+
+    /// Find what to compile. Returns nullopt when the user was told why `project` can't be built.
+    /// With `mayBeOneCall`, a project with only one module is built in one call.
+    [[nodiscard]] auto findSources(const Project& project, bool mayBeOneCall) const -> std::optional<ProjectSources>;
+
+    /// Whether each of `projects` that makes a program has a main file. Asks for that of `built`, which
+    /// uses the others, when there is no telling. For the others the answer could not be stored.
+    [[nodiscard]] auto ensureMainFiles(Project& built, const std::vector<const Project*>& projects) const -> bool;
+
+    /// Whether the settings of `project` have no flag that breaks a build. Tells
+    /// the user about one.
+    [[nodiscard]] auto checkFlags(const Project& project) const -> bool;
+
+    /// Whether `unreadable`, from `CompileCommand::findUnreadable`, is empty. Tells
+    /// the user about the name in it.
+    [[nodiscard]] auto isReadable(const Project& project, const wxString& unreadable) const -> bool;
+
+    /// Let the user choose the main file of `project` from its `modules`, and
+    /// store the answer. False when cancelled.
+    [[nodiscard]] auto askMainFile(Project& project, const std::vector<const Project::Node*>& modules) const -> bool;
+
+    /// Whether `project`, which had this `id`, is still open, or used by the open one. While a message
+    /// box is shown another FBIde can have a file opened here that replaces it.
+    [[nodiscard]] auto isOpen(const Project& project, ProjectBase::Id id) const -> bool;
+
+    /// Tell the user why a project can't be built. Names it when it isn't the one that the user chose.
+    void showBuildProblem(const Project& project, const wxString& message) const;
+    void showBuildProblem(const wxString& message) const;
+
+    /// Ensure the standalone file `doc` is saved. Returns false if that was
+    /// cancelled or skipped.
+    [[nodiscard]] auto ensureSaved(Document& doc) const -> bool;
+
+    /// The same for all open files that have a name, for a build of `project`, with one question that
+    /// the user can turn off.
+    [[nodiscard]] auto ensureSaved(const Project& project) const -> bool;
+
+    /// The project whose state the dropdown reflects: the one to build, or without
+    /// an open project that of the active document. `nullptr` for a standalone
+    /// file that isn't FreeBASIC. Read live so the
+    /// dropdown always tracks the current build target.
+    [[nodiscard]] auto configurationProject() const -> ProjectBase*;
+
+    /// An entry of the dropdown in the toolbar, and of the menu of the status bar.
+    struct Choice final {
+        wxString label;
+        std::variant<wxString, BuildTarget::Id> value; ///< Slug of a compiler configuration, or a target.
+        bool selected;
+    };
+
+    /// What the user can choose for the next build: the targets of a project, or
+    /// the compiler configurations for a standalone file.
+    [[nodiscard]] auto getChoices() const -> std::vector<Choice>;
+
+    /// The user picked the entry at `index` of `getChoices`.
+    void choose(std::size_t index) const;
 
     /// Mirror the resolved configuration label into the status-bar
     /// field, when the configuration status-bar layout is active.
@@ -233,18 +345,31 @@ private:
 
     Context& m_ctx;                                   ///< Application context.
     std::unique_ptr<CompilerConfigCatalog> m_catalog; ///< Resolved view of `[compiler]` + `[compiler/*]`.
+    std::unique_ptr<ProjectBuild> m_build;            ///< While a project is built. The next two use its report.
     std::unique_ptr<BuildTask> m_task;                ///< In-flight task (`nullptr` when idle).
-    AsyncProcess* m_warmProcess = nullptr;            ///< In-flight async builtin-defines probe (detached on teardown).
+    std::unique_ptr<BuildRunner> m_runner;            ///< Compiles for `m_task` when a project is built in steps.
+    std::optional<ProjectBase::Id> m_waitingToBuild;  ///< Project of `waitForSystem`, while it waits.
 #ifdef __WXMSW__
     std::unique_ptr<FbcAsyncDetect> m_detect;         ///< In-flight first-run async fbc detection (detached on teardown).
 #endif
-    wxString m_parameters;                            ///< Runtime parameters set via the Parameters dialog.
-    wxComboBox* m_configCombo = nullptr;              ///< Toolbar-owned widget; non-null after configureToolBar.
+    wxComboBox* m_configCombo = nullptr;              ///< Toolbar-owned widget. Null when the toolbar has none,
+    wxComboBox* m_projectCombo = nullptr;             ///< as with this one.
     Document* m_lastActiveDoc = nullptr;              ///< Last document the combobox was synced to.
 
-    /// Resolved compiler path → its probed built-in defines. Lazily filled by
-    /// `builtinDefines`; mutable so that const getter can cache.
-    mutable std::unordered_map<std::string, std::unordered_set<std::string>> m_builtinDefinesCache;
+    /// The command that has the compiler of `cfg` tell its system, without the file
+    /// to write. Also the key of the answer.
+    [[nodiscard]] auto systemCommand(const ResolvedCompilerConfig& cfg) const -> wxString;
+
+    /// A `systemCommand` that runs.
+    struct SystemQuery final {
+        AsyncProcess* process = nullptr; ///< Detached on teardown.
+        std::vector<std::function<void()>> waiting;
+    };
+    std::unordered_map<wxString, SystemQuery> m_systemQueries; ///< By `systemCommand`.
+    std::unordered_map<wxString, FbcSystemInfo> m_systems;     ///< The answers so far.
+
+    /// For all that takes long. Null once FBIde closes. The last member, as what it does may use the others.
+    std::unique_ptr<BackgroundWorker> m_worker;
 };
 
 } // namespace fbide

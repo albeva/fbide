@@ -31,6 +31,12 @@
     <icon name="fbide-freebasic-header"/>
     <generic-icon name="text-x-generic"/>
   </mime-type>
+  <mime-type type="application/x-fbide-project">
+    <comment>FBIde project</comment>
+    <glob pattern="*.fbp"/>
+    <icon name="fbide-project"/>
+    <generic-icon name="text-x-generic"/>
+  </mime-type>
   <mime-type type="application/x-fbide-session">
     <comment>FBIde session</comment>
     <glob pattern="*.fbs"/>

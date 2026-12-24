@@ -155,7 +155,7 @@ Name: "{autodesktop}\FBIde"; Filename: "{app}\fbide.exe"; Check: WantDesktop
 Root: HKA; Subkey: "Software\FBIde"; ValueType: dword; ValueName: "Installed"; ValueData: 1; Flags: uninsdeletekey
 ; Per-type ProgIDs matching the runtime registration (FileAssociations.cpp).
 ; The icons are the document icons embedded in fbide.exe (app.rc): index 1 = bas,
-; 2 = bi, 3 = fbs (0 is the app icon).
+; 2 = bi, 3 = fbp, 4 = fbs (0 is the app icon).
 ; FreeBASIC source (.bas)
 Root: HKA; Subkey: "Software\Classes\.bas"; ValueType: string; ValueName: ""; ValueData: "FBIde.bas"; Flags: uninsdeletevalue; Check: WantAssocBas
 Root: HKA; Subkey: "Software\Classes\FBIde.bas"; ValueType: string; ValueName: ""; ValueData: "FreeBASIC Source File"; Flags: uninsdeletekey; Check: WantAssocBas
@@ -166,10 +166,15 @@ Root: HKA; Subkey: "Software\Classes\.bi"; ValueType: string; ValueName: ""; Val
 Root: HKA; Subkey: "Software\Classes\FBIde.bi"; ValueType: string; ValueName: ""; ValueData: "FreeBASIC Header File"; Flags: uninsdeletekey; Check: WantAssocBas
 Root: HKA; Subkey: "Software\Classes\FBIde.bi\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\fbide.exe,2"; Check: WantAssocBas
 Root: HKA; Subkey: "Software\Classes\FBIde.bi\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\fbide.exe"" ""%1"""; Check: WantAssocBas
+; FBIde project (.fbp) -> loaded as the open project. Always associated.
+Root: HKA; Subkey: "Software\Classes\.fbp"; ValueType: string; ValueName: ""; ValueData: "FBIde.fbp"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\FBIde.fbp"; ValueType: string; ValueName: ""; ValueData: "FBIde Project"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\FBIde.fbp\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\fbide.exe,3"
+Root: HKA; Subkey: "Software\Classes\FBIde.fbp\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\fbide.exe"" ""%1"""
 ; FBIde session (.fbs) -> opened like any document. Always associated.
 Root: HKA; Subkey: "Software\Classes\.fbs"; ValueType: string; ValueName: ""; ValueData: "FBIde.fbs"; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\FBIde.fbs"; ValueType: string; ValueName: ""; ValueData: "FBIde Session"; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\FBIde.fbs\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\fbide.exe,3"
+Root: HKA; Subkey: "Software\Classes\FBIde.fbs\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\fbide.exe,4"
 Root: HKA; Subkey: "Software\Classes\FBIde.fbs\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\fbide.exe"" ""%1"""
 
 [Run]

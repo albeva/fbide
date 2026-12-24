@@ -7,7 +7,20 @@
 #include "OutputConsole.hpp"
 #include "app/Context.hpp"
 #include "compiler/CompilerManager.hpp"
+#include "compiler/FbcOutput.hpp"
+#include "ui/UIManager.hpp"
+#include "utils/PathConversions.hpp"
 using namespace fbide;
+
+namespace {
+/// Order of the icons given to the list.
+constexpr int kNoIcon = -1;
+constexpr int kErrorIcon = 0;
+constexpr int kWarningIcon = 1;
+/// The column for the file grows with its texts, up to the maximum.
+constexpr int kFileMargin = 16;
+constexpr int kMaxFileWidth = 400;
+} // namespace
 
 // clang-format off
 wxBEGIN_EVENT_TABLE(OutputConsole, wxListCtrl)
@@ -27,12 +40,17 @@ OutputConsole::OutputConsole(wxWindow* parent, Context& ctx)
 void OutputConsole::create() {
     SetFont(wxFont(10, wxFONTFAMILY_MODERN, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL));
 
+    wxVector<wxBitmapBundle> icons;
+    icons.push_back(wxArtProvider::GetBitmapBundle(wxART_ERROR, wxART_LIST));
+    icons.push_back(wxArtProvider::GetBitmapBundle(wxART_WARNING, wxART_LIST));
+    SetSmallImages(icons);
+
     wxListItem col;
     col.SetAlign(wxLIST_FORMAT_LEFT);
 
     col.SetText(m_ctx.tr("panels.results.columns.line"));
     InsertColumn(0, col);
-    SetColumnWidth(0, 60);
+    SetColumnWidth(0, 80); // icon and line number
 
     col.SetText(m_ctx.tr("panels.results.columns.file"));
     InsertColumn(1, col);
@@ -52,34 +70,41 @@ void OutputConsole::onItemActivated(wxListEvent& event) {
     const auto lineStr = GetItemText(idx);
     unsigned long lineNr = 0;
     if (!lineStr.empty() && lineStr.ToULong(&lineNr)) {
-        wxListItem item;
-        item.SetId(idx);
-        item.SetColumn(1);
-        item.SetMask(wxLIST_MASK_TEXT);
-        GetItem(item);
-        m_ctx.getCompilerManager().goToError(static_cast<int>(lineNr), item.GetText());
+        m_ctx.getCompilerManager().goToError(static_cast<int>(lineNr), toWxString(m_files.at(static_cast<std::size_t>(idx))));
     }
 }
 
 void OutputConsole::onRightClick(wxListEvent& /*event*/) {
-    m_ctx.getCompilerManager().showCompilerLog();
+    m_ctx.getUIManager().showCompilerLog();
 }
 
-void OutputConsole::addItem(const int lineNr, const int errorNr, const wxString& fileName, const wxString& message) {
-    wxString lnrStr;
-    if (lineNr != -1) {
-        lnrStr << lineNr;
+void OutputConsole::clear() {
+    DeleteAllItems();
+    m_files.clear();
+}
+
+void OutputConsole::addItem(const FbcMessage& message, const wxString& file) {
+    wxString lineStr;
+    if (message.line != -1) {
+        lineStr << message.line;
     }
 
-    const auto itemCount = GetItemCount();
-    const long idx = InsertItem(itemCount, lnrStr, 0);
+    const int icon = message.severity == FbcSeverity::Error   ? kErrorIcon
+                   : message.severity == FbcSeverity::Warning ? kWarningIcon
+                                                              : kNoIcon;
+    const long idx = InsertItem(GetItemCount(), lineStr, icon);
+    m_files.push_back(message.file);
     SetItemData(idx, 0);
-    SetItem(itemCount, 1, fileName);
-
-    wxString errStr;
-    if (errorNr != -1) {
-        errStr << errorNr;
+    SetItem(idx, 1, file);
+    // The end of the path is what matters, and that is cut off first.
+    if (const int width = std::min(GetTextExtent(file).x + FromDIP(kFileMargin), FromDIP(kMaxFileWidth)); width > GetColumnWidth(1)) {
+        SetColumnWidth(1, width);
     }
-    SetItem(itemCount, 2, errStr);
-    SetItem(itemCount, 3, message);
+
+    wxString numberStr;
+    if (message.number != -1) {
+        numberStr << message.number;
+    }
+    SetItem(idx, 2, numberStr);
+    SetItem(idx, 3, message.text);
 }

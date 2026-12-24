@@ -11,6 +11,7 @@
 
 namespace fbide {
 class Context;
+class Document;
 
 /**
  * Owns the application-wide command table and routes `wxEVT_MENU`
@@ -73,6 +74,16 @@ public:
     /// it through the bound controls.
     void initializeCommands();
 
+    /// Refresh the per-editor enable mask on Undo / Redo / Cut / Copy /
+    /// Paste / Select All. Callers pass the focused `Document` (or
+    /// `nullptr` when no document is focused); the editor is read
+    /// off the document so callers don't need to know the editor
+    /// surface. `nullptr` clears the mask so `applyState` reverts
+    /// to its broad gate. Belongs here because the `CommandId` set
+    /// being toggled is part of the command table's own contract,
+    /// not the document layer's.
+    void syncEditCommands(const Document* active);
+
 private:
     /// Catch-all wxEVT_MENU pre-dispatch. Keeps `wxITEM_CHECK` entries'
     /// `checked` flag in sync with the toolbar/menu toggle state.
@@ -94,6 +105,10 @@ private:
     void onClose(wxCommandEvent& event);
     /// `Close All` — close every open document.
     void onCloseAll(wxCommandEvent& event);
+    /// `New Project` — create an empty project and open it.
+    void onNewProject(wxCommandEvent& event);
+    /// `Close Project` — close the open project (prompting to save members).
+    void onCloseProject(wxCommandEvent& event);
     /// `New Window` — spawn a second FBIde process via `--new-window`.
     void onNewWindow(wxCommandEvent& event);
     /// `Quit` — close the main frame.
@@ -160,6 +175,12 @@ private:
     void onRun(wxCommandEvent& event);
     /// `Quick Run` — compile to a temp file and run.
     void onQuickRun(wxCommandEvent& event);
+    /// `Compile File` — look for errors in the active file of the project.
+    void onCompileFile(wxCommandEvent& event);
+    /// `Rebuild` — clean the project, then compile it.
+    void onRebuild(wxCommandEvent& event);
+    /// `Clean` — delete what builds of the project have made.
+    void onClean(wxCommandEvent& event);
     /// `Kill Process` — abort the running build or program.
     void onKillProcess(wxCommandEvent& event);
     /// `Command Prompt` — open a terminal in the active doc's directory.
@@ -188,8 +209,6 @@ public:
 private:
     /// Application context — every handler dispatches through here.
     Context& m_ctx;
-    /// Last value entered in the Parameters dialog.
-    wxString m_parameters;
     /// Name → entry lookup table.
     std::unordered_map<wxString, CommandEntry> m_namedCommands;
     /// `wxWindowID` → name lookup, used to resolve dispatched events.

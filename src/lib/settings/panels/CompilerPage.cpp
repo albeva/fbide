@@ -92,6 +92,8 @@ void CompilerPage::create() {
     // user bails.
     m_compilerSnapshot = getContext().getConfigManager().config().at("compiler").clone();
 
+    m_processes = getContext().getConfigManager().config().get_or(CompilerManager::kProcessesKey, 0);
+
     buildConfigurationsGroup();
     SetSizerAndFit(currentSizer());
 
@@ -141,6 +143,7 @@ void CompilerPage::apply() {
     // so `apply()` stands on its own. `commitFieldOverrides()` is
     // idempotent, so the repeat is harmless.
     commitFieldOverrides();
+    getContext().getConfigManager().config()["build"]["processes"] = m_processes;
     getContext().getCompilerManager().refreshConfigurationCombo();
 }
 
@@ -200,9 +203,13 @@ void CompilerPage::autoDetect() {
 // ---------------------------------------------------------------------------
 
 void CompilerPage::buildConfigurationsGroup() {
-    hbox(tr("configurations"), { .proportion = 1, .margin = false }, [&] {
-        buildLeftPane();
-        buildRightPane();
+    vbox(tr("configurations"), { .proportion = 1, .margin = false }, [&] {
+        hbox({ .proportion = 1, .margin = false }, [&] {
+            buildLeftPane();
+            buildRightPane();
+        });
+        const auto count = wxString::Format(tr("processes"), CompilerManager::defaultProcessCount());
+        spinCtrl(m_processes, count, 0, 256)->SetName("processes");
     });
 }
 
@@ -216,20 +223,11 @@ void CompilerPage::buildLeftPane() {
         add(m_configList, { .proportion = 1 });
 
         hbox({ .margin = false }, [&] {
-            auto makeIconButton = [this](int controlId, const wxArtID& artId, const wxString& tooltipKey) {
-                auto btn = make_unowned<wxBitmapButton>(
-                    currentParent(), controlId,
-                    wxArtProvider::GetBitmap(artId, wxART_BUTTON)
-                );
-                btn->SetToolTip(tr(tooltipKey));
-                add(btn);
-                return btn;
-            };
-            m_addButton = makeIconButton(ID_ADD, wxART_NEW, "add");
-            m_copyButton = makeIconButton(ID_COPY, wxART_COPY, "copy");
-            m_removeButton = makeIconButton(ID_REMOVE, wxART_DELETE, "remove");
-            m_moveUpButton = makeIconButton(ID_MOVE_UP, wxART_GO_UP, "moveUp");
-            m_moveDownButton = makeIconButton(ID_MOVE_DOWN, wxART_GO_DOWN, "moveDown");
+            m_addButton = iconButton(wxART_NEW, tr("add"), ID_ADD);
+            m_copyButton = iconButton(wxART_COPY, tr("copy"), ID_COPY);
+            m_removeButton = iconButton(wxART_DELETE, tr("remove"), ID_REMOVE);
+            m_moveUpButton = iconButton(wxART_GO_UP, tr("moveUp"), ID_MOVE_UP);
+            m_moveDownButton = iconButton(wxART_GO_DOWN, tr("moveDown"), ID_MOVE_DOWN);
         });
     });
 }

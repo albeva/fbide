@@ -6,205 +6,209 @@
 //
 // ReSharper disable CppMemberFunctionMayBeConst
 #include "Document.hpp"
-#include "DocumentInfoBar.hpp"
-#include "DocumentManager.hpp"
 #include "DocumentPath.hpp"
-#include "app/Context.hpp"
 #include "config/ConfigManager.hpp"
 #include "editor/Editor.hpp"
-#include "sidebar/SideBarManager.hpp"
+#include "editor/EditorPanel.hpp"
+#include "workspace/EphemeralProject.hpp"
 using namespace fbide;
+
+wxDEFINE_EVENT(fbide::EVT_DOCUMENT_TYPE_CHANGED, DocumentTypeChangedEvent);
 
 namespace {
 
-auto defaultEncodingFromConfig(Context& ctx) -> TextEncoding {
-    const auto& editor = ctx.getConfigManager().config().at("editor");
+auto defaultEncodingFromConfig(ConfigManager& config) -> TextEncoding {
+    const auto& editor = config.config().at("editor");
     const auto key = editor.get_or("encoding", "UTF-8");
     return TextEncoding::parse(key.ToStdString()).value_or(TextEncoding::UTF8);
 }
 
-auto defaultEolModeFromConfig(Context& ctx) -> EolMode {
-    const auto& editor = ctx.getConfigManager().config().at("editor");
+auto defaultEolModeFromConfig(ConfigManager& config) -> EolMode {
+    const auto& editor = config.config().at("editor");
     const auto key = editor.get_or("eolMode", "LF");
     return EolMode::parse(key.ToStdString()).value_or(EolMode::LF);
 }
 
-constexpr int kDefaultMinimapWidth = 200;
-
-auto minimapWidthFromConfig(Context& ctx) -> int {
-    return ctx.getConfigManager().config().at("editor").get_or("minimapWidth", kDefaultMinimapWidth);
-}
-
-auto minimapEnabledFromConfig(Context& ctx) -> bool {
-    return ctx.getConfigManager().config().get_or("commands.viewMinimap", true);
-}
-
-/// Minimum editor width kept when the minimap is shown. When the page is
-/// narrower than minimapWidth + this, the minimap auto-hides.
-constexpr int kMinEditorWidth = 100;
-
 } // namespace
 
-Document::Document(wxWindow* parent, Context& ctx, const DocumentType type)
-: m_ctx(ctx)
+Document::Document(ConfigManager& config, const DocumentType type, wxEvtHandler* sink)
+: m_config(config)
 , m_type(type)
-, m_container(make_unowned<wxPanel>(parent))
-, m_infoBar(make_unowned<DocumentInfoBar>(m_container.get(), ctx, *this))
-, m_editor(
-      make_unowned<Editor>(
-          m_container.get(), ctx.getConfigManager(), ctx.getTheme(),
-          &ctx.getDocumentManager(), &ctx.getUIManager(),
-          &ctx.getDocumentManager().getCodeTransformer(), type
-      )
-  )
-, m_minimapWidth(minimapWidthFromConfig(ctx))
-, m_minimapEnabled(minimapEnabledFromConfig(ctx))
-, m_encoding(defaultEncodingFromConfig(ctx))
-, m_eolMode(defaultEolModeFromConfig(ctx)) {
-    // Page layout: the info bar (hidden until an external change) spans the
-    // top, with the editor + optional minimap filling the rest. The minimap
-    // docks into the inner horizontal sizer to the editor's right.
-    const auto inner = make_unowned<wxBoxSizer>(wxHORIZONTAL);
-    inner->Add(m_editor, 1, wxEXPAND);
-    m_editorSizer = inner.get();
+, m_encoding(defaultEncodingFromConfig(config))
+, m_eolMode(defaultEolModeFromConfig(config))
+, m_sink(sink) {}
 
-    const auto outer = make_unowned<wxBoxSizer>(wxVERTICAL);
-    outer->Add(m_infoBar, 0, wxEXPAND);
-    outer->Add(inner, 1, wxEXPAND);
-    m_container->SetSizer(outer);
-
-    // Auto-hide the minimap when the page becomes too narrow.
-    m_container->Bind(wxEVT_SIZE, &Document::onContainerSize, this);
-    m_editor->SetEOLMode(m_eolMode.toStc());
-
-    if (m_minimapEnabled) {
-        createMinimap();
-        updateMinimapVisibility();
+void Document::attachView(wxWindow* view, Editor* editor) {
+    m_view = view;
+    m_editor = editor;
+    if (editor != nullptr) {
+        editor->SetEOLMode(m_eolMode.toStc());
     }
+}
+
+void Document::detachView() {
+    m_view = nullptr;
+    m_editor = nullptr;
+    // Changes that were not saved are gone with the editor.
+    m_encoding = m_savedEncoding;
+    m_eolMode = m_savedEolMode;
+    m_metaModified = false;
 }
 
 void Document::showMinimap(const bool enabled) {
-    if (m_minimapEnabled == enabled) {
-        return;
+    if (auto* panel = dynamic_cast<EditorPanel*>(m_view.get())) {
+        panel->showMinimap(enabled);
     }
-    m_minimapEnabled = enabled;
-    if (enabled) {
-        createMinimap();
-    } else {
-        destroyMinimap();
-    }
-    updateMinimapVisibility();
-}
-
-void Document::createMinimap() {
-    if (m_minimap != nullptr) {
-        return;
-    }
-    m_minimap = make_unowned<wxStyledTextCtrlMiniMap>(m_container, getEditor());
-    // The minimap's Create() hardcodes a border with no style hook, so the
-    // wxGTK themed frame can only be cleared after construction.
-    m_minimap->SetWindowStyleFlag((m_minimap->GetWindowStyleFlag() & ~wxBORDER_MASK) | wxBORDER_NONE);
-    m_minimap->SetMinSize(wxSize(m_minimapWidth, -1));
-    if (auto* sizer = m_editorSizer; sizer != nullptr) {
-        sizer->Add(m_minimap, 0, wxEXPAND);
-        sizer->Layout();
-    }
-    // Minimap doesn't pick margins up correctly, so force-redefine it
-    getEditor()->defineChangesMargin();
-}
-
-void Document::destroyMinimap() {
-    if (m_minimap == nullptr) {
-        return;
-    }
-    if (auto* sizer = m_editorSizer; sizer != nullptr) {
-        sizer->Detach(m_minimap.get());
-        sizer->Layout();
-    }
-    // wx-owned via m_container — Destroy() unparents and frees it.
-    m_minimap->Destroy();
-    m_minimap = nullptr;
 }
 
 void Document::updateSettings() {
-    getEditor()->applySettings();
-    if (m_minimap != nullptr) {
-        m_minimap->SetEdit(nullptr);
-        m_minimap->SetEdit(getEditor());
+    if (auto* panel = dynamic_cast<EditorPanel*>(m_view.get())) {
+        panel->updateSettings();
     }
 }
 
-void Document::onContainerSize(wxSizeEvent& event) {
-    event.Skip();
-    updateMinimapVisibility();
-}
-
-void Document::updateMinimapVisibility() const {
-    auto* sizer = m_editorSizer;
-    if (sizer == nullptr || m_minimap == nullptr) {
-        return;
+auto Document::getFilePath() const -> std::filesystem::path {
+    // Persistent project: the path lives on the bound file node.
+    if (const auto* nodeSlot = std::get_if<Project::Node*>(&m_source)) {
+        const auto* node = *nodeSlot;
+        return node != nullptr ? node->path : std::filesystem::path {};
     }
-    const int available = m_container->GetClientSize().GetWidth();
-    const bool visible = available >= m_minimapWidth + kMinEditorWidth;
-    if (sizer->IsShown(m_minimap.get()) == visible) {
-        return;
-    }
-    sizer->Show(m_minimap.get(), visible);
-    sizer->Layout();
+    // Standalone (shared ephemeral) or untitled: the document owns its path.
+    return std::get<std::filesystem::path>(m_source);
 }
 
 void Document::setFilePath(const std::filesystem::path& path) {
-    m_filePath = path;
+    // The path's owner depends on the binding: a persistent project keeps
+    // it on the bound file node (and re-keys its path index); an ephemeral
+    // project owns it directly; an unbound document holds it in `m_source`.
+    if (auto* nodeSlot = std::get_if<Project::Node*>(&m_source)) {
+        const auto result = static_cast<Project*>(m_project)->setFilePath(*nodeSlot, path);
+        if (!result.has_value()) {
+            // Project rejected the path (typically OutOfTree). The caller
+            // should have validated upstream — bail without mutating so
+            // state stays consistent.
+            wxLogError("Document::setFilePath: project rejected new path");
+        }
+        return; // the project reported the change through onPathChanged
+    }
+    // Standalone (shared ephemeral) or untitled: the document owns the path.
+    m_source = path;
+    onPathChanged();
+}
+
+void Document::onPathChanged() {
     // Only re-derive type from the new path when the user hasn't
     // explicitly overridden it — Save As shouldn't stomp a manual choice.
     if (!m_typeOverridden) {
-        const auto newType = m_ctx.getConfigManager().documentTypeForPath(path);
+        const auto newType = m_config.documentTypeForPath(getFilePath());
         if (newType != m_type) {
             m_type = newType;
-            m_editor->setDocType(newType);
+            if (m_editor != nullptr) {
+                m_editor->setDocType(newType);
+            }
         }
     }
     updateModTime();
 }
 
+void Document::bindToProject(ProjectBase* project, Project::Node* node) {
+    assert(project != nullptr && "Project should not be nil");
+    m_project = project;
+    if (node != nullptr) {
+        // Persistent: the path now lives on the project's file node.
+        m_source = node;
+    } else if (getNode() != nullptr) {
+        // It was in a project until now, and so has no path of its own yet.
+        auto path = getFilePath();
+        m_source = std::move(path);
+    }
+    // Shared ephemeral (node == nullptr): the document keeps its own path
+    // in `m_source`.
+}
+
+auto Document::getNode() const -> Project::Node* {
+    if (const auto* slot = std::get_if<Project::Node*>(&m_source)) {
+        return *slot;
+    }
+    return nullptr;
+}
+
+void Document::projectOptionsChanged() const {
+    if (getNode() != nullptr) {
+        static_cast<Project*>(m_project)->fileOptionsChanged();
+    }
+}
+
 void Document::setType(const DocumentType type) {
     m_typeOverridden = true;
+    projectOptionsChanged();
+    changeType(type);
+}
+
+void Document::copyFileOptions(const Document& other) {
+    m_encoding = m_savedEncoding = other.m_savedEncoding;
+    m_eolMode = m_savedEolMode = other.m_savedEolMode;
+    m_typeOverridden = other.m_typeOverridden;
+    projectOptionsChanged();
+    changeType(other.m_type);
+}
+
+void Document::changeType(const DocumentType type) {
     if (type == m_type) {
         return;
     }
+    const auto previous = m_type;
     m_type = type;
-    m_editor->setDocType(type);
-
-    auto& dm = m_ctx.getDocumentManager();
-    if (type == DocumentType::FreeBASIC) {
-        // Re-enter the FreeBASIC pipeline — submit the current buffer for
-        // intellisense so the symbol browser populates.
-        dm.submitIntellisense(this, m_editor->utf8Text());
-    } else {
-        // Leaving FreeBASIC: drop any in-flight intellisense work, release
-        // the symbol table (frees the shared_ptr — workers may still hold
-        // a reference until they finish, which is fine), and clear the
-        // sub/function browser if this is the active document.
-        dm.closeDocumentIntellisense(this);
-        setSymbols(nullptr, {});
-        if (dm.getActive() == this) {
-            m_ctx.getSideBarManager().showSymbolsFor(nullptr);
-        }
+    if (m_editor != nullptr) {
+        m_editor->setDocType(type);
+    }
+    // Cross-cutting side effects (intellisense submit/cancel, sidebar
+    // refresh) live on the subscriber side — `DocumentManager` binds
+    // to EVT_DOCUMENT_TYPE_CHANGED at construction so this synchronous
+    // dispatch routes straight into its handler.
+    if (m_sink != nullptr) {
+        DocumentTypeChangedEvent evt { this, previous };
+        m_sink->ProcessEvent(evt);
     }
 }
 
 auto Document::getTitle() const -> wxString {
     wxString title = isNew()
-                       ? m_ctx.tr("document.untitled")
-                       : toWxString(m_filePath.filename());
+                       ? m_config.locale().get_or("document.untitled", "")
+                       : toWxString(getFilePath().filename());
     if (isModified()) {
         title = "[*] " + title;
     }
     return title;
 }
 
+auto Document::getFrameTitle() const -> wxString {
+    const wxString base = isNew() ? getTitle() : toWxString(getFilePath());
+    // Prefix with the owning project's name when it has one — the persistent
+    // project; the shared ephemeral returns an empty name, so standalone files
+    // show just the path.
+    if (m_project != nullptr) {
+        if (const auto name = m_project->getName(); !name.empty()) {
+            return "[" + name + "] " + base;
+        }
+    }
+    return base;
+}
+
 auto Document::isModified() const -> bool {
-    return m_metaModified || m_editor->GetModify();
+    return m_metaModified || (m_editor != nullptr && m_editor->GetModify());
+}
+
+void Document::markSaved() {
+    if (m_editor != nullptr) {
+        m_editor->SetSavePoint();
+    }
+    if (m_savedEncoding != m_encoding || m_savedEolMode != m_eolMode) {
+        m_savedEncoding = m_encoding;
+        m_savedEolMode = m_eolMode;
+        projectOptionsChanged();
+    }
+    m_metaModified = false;
 }
 
 void Document::setModified(const bool modified) {
@@ -214,8 +218,7 @@ void Document::setModified(const bool modified) {
         // editor's own undo/save-point machinery.
         m_metaModified = true;
     } else {
-        m_editor->SetSavePoint();
-        m_metaModified = false;
+        markSaved();
     }
 }
 
@@ -232,8 +235,10 @@ void Document::setEolMode(const EolMode mode) {
         return;
     }
     m_eolMode = mode;
-    m_editor->ConvertEOLs(mode.toStc());
-    m_editor->SetEOLMode(mode.toStc());
+    if (m_editor != nullptr) {
+        m_editor->ConvertEOLs(mode.toStc());
+        m_editor->SetEOLMode(mode.toStc());
+    }
 }
 
 auto Document::checkExternalChange() const -> bool {
@@ -241,7 +246,7 @@ auto Document::checkExternalChange() const -> bool {
         return false;
     }
     std::error_code ec;
-    const auto currentModTime = std::filesystem::last_write_time(m_filePath, ec);
+    const auto currentModTime = std::filesystem::last_write_time(getFilePath(), ec);
     if (ec) {
         return false;
     }
@@ -250,27 +255,8 @@ auto Document::checkExternalChange() const -> bool {
     }
     // Same mod-time: still compare size — a same-second overwrite (FAT / some
     // network shares have 2s mod-time granularity) leaves the stamp unchanged.
-    const auto currentSize = std::filesystem::file_size(m_filePath, ec);
+    const auto currentSize = std::filesystem::file_size(getFilePath(), ec);
     return !ec && currentSize != m_size;
-}
-
-auto Document::getKeywordAtCursor() const -> wxString {
-    const auto pos = m_editor->GetCurrentPos();
-    const auto start = m_editor->WordStartPosition(pos, true);
-    const auto end = m_editor->WordEndPosition(pos, true);
-    auto keyword = m_editor->GetTextRange(start, end).Strip(wxString::both);
-    keyword.MakeLower();
-
-    if (keyword.empty()) {
-        return {};
-    }
-
-    // Include '#' for preprocessor directives like #IFDEF
-    if (m_type == DocumentType::FreeBASIC && start > 0 && m_editor->GetCharAt(start - 1) == '#') {
-        keyword = "#" + keyword;
-    }
-
-    return keyword;
 }
 
 void Document::updateModTime() {
@@ -280,31 +266,35 @@ void Document::updateModTime() {
         return;
     }
     std::error_code ec;
-    const auto time = std::filesystem::last_write_time(m_filePath, ec);
+    const auto time = std::filesystem::last_write_time(getFilePath(), ec);
     m_modTime = ec ? std::filesystem::file_time_type {} : time;
     std::error_code sizeEc;
-    const auto size = std::filesystem::file_size(m_filePath, sizeEc);
+    const auto size = std::filesystem::file_size(getFilePath(), sizeEc);
     m_size = sizeEc ? 0 : size;
 }
 
 void Document::showExternalBar(const ExternalChange kind) {
-    if (kind == ExternalChange::Conflict) {
-        m_infoBar->showConflict();
-    } else if (kind == ExternalChange::Deleted) {
-        m_infoBar->showDeleted();
+    if (auto* panel = dynamic_cast<EditorPanel*>(m_view.get())) {
+        panel->showExternalBar(kind);
     }
 }
 
 void Document::hideExternalBar() {
-    m_infoBar->dismiss();
+    if (auto* panel = dynamic_cast<EditorPanel*>(m_view.get())) {
+        panel->hideExternalBar();
+    }
 }
 
 void Document::showSaveError(const wxString& message) {
-    m_infoBar->showError(message);
+    if (auto* panel = dynamic_cast<EditorPanel*>(m_view.get())) {
+        panel->showSaveError(message);
+    }
 }
 
 void Document::dismissSaveError() {
-    m_infoBar->dismissError();
+    if (auto* panel = dynamic_cast<EditorPanel*>(m_view.get())) {
+        panel->dismissSaveError();
+    }
 }
 
 void Document::dismissExternalNotification() {
@@ -316,4 +306,134 @@ void Document::dismissExternalNotification() {
     updateModTime();
     m_pendingExternal = ExternalChange::None;
     hideExternalBar();
+}
+
+void Document::setSessionAttributes(wxConfigBase& cfg, const SessionScope scope) {
+    // Project-meaningful state (encoding / EOL / type) — versioned in the `.fbp`,
+    // also part of the standalone `.fbs`. Needs no editor.
+    if (scope != SessionScope::Session) {
+        // Only persist encoding / EOL when they differ from the default — a
+        // default value is re-derived on open, so storing it is just noise. A
+        // project is shared, so there the user's own defaults don't count.
+        // They describe the file on disk, so unsaved changes don't count.
+        const bool shared = scope == SessionScope::Project;
+        if (m_savedEncoding != (shared ? ProjectFile::kDefaultEncoding : defaultEncodingFromConfig(m_config))) {
+            cfg.Write("encoding", wxString(m_savedEncoding.toString()));
+        }
+        if (m_savedEolMode != (shared ? ProjectFile::kDefaultEolMode : defaultEolModeFromConfig(m_config))) {
+            cfg.Write("eolMode", wxString(m_savedEolMode.toString()));
+        }
+        if (m_typeOverridden) {
+            const auto typeKey = documentTypeKey(m_type);
+            cfg.Write("type", wxString::FromUTF8(typeKey.data(), typeKey.size()));
+        }
+    }
+    // Pinned compiler configuration — part of a standalone file's session only;
+    // project files don't persist a per-document configuration. Empty optional
+    // = "follow active", which needs no on-disk representation.
+    if (scope == SessionScope::Ephemeral && m_project != nullptr && m_project->isEphemeral()) {
+        if (const auto slug = m_project->getConfigurationSlug(this); slug.has_value()) {
+            cfg.Write("configuration", *slug);
+        }
+    }
+    // Per-user runtime UI state (scroll / caret / folds) — needs the editor.
+    if (scope != SessionScope::Project) {
+        auto* editor = m_editor.get();
+        if (editor == nullptr) {
+            return;
+        }
+        cfg.Write("scroll", editor->GetFirstVisibleLine());
+        cfg.Write("cursor", editor->GetCurrentPos());
+        if (m_config.config().get_or("editor.folderMargin", false)) {
+            editor->Colourise(editor->GetEndStyled(), -1);
+            wxString folds;
+            const auto lines = editor->GetLineCount();
+            for (int line = 0; line < lines; line++) {
+                if (!editor->GetFoldExpanded(line)) {
+                    if (!folds.empty()) {
+                        folds += ",";
+                    }
+                    folds += std::to_string(line);
+                }
+            }
+            if (!folds.empty()) {
+                cfg.Write("folds", folds);
+            } else {
+                cfg.DeleteEntry("folds", false); // from when something was folded
+            }
+        }
+    }
+}
+
+void Document::loadSessionAttributes(const wxConfigBase& cfg, const SessionScope scope) {
+    if (scope != SessionScope::Session) {
+        // Encoding and EOL decide how the file is read, so they only apply
+        // before that. An open document keeps what its text was read with.
+        if (!hasView()) {
+            if (scope == SessionScope::Project) {
+                setEncoding(ProjectFile::kDefaultEncoding);
+                setEolMode(ProjectFile::kDefaultEolMode);
+            }
+            wxString encKey;
+            if (cfg.Read("encoding", &encKey) && !encKey.empty()) {
+                if (const auto enc = TextEncoding::parse(encKey.ToStdString())) {
+                    setEncoding(*enc);
+                }
+            }
+            wxString eolKey;
+            if (cfg.Read("eolMode", &eolKey) && !eolKey.empty()) {
+                if (const auto eol = EolMode::parse(eolKey.ToStdString())) {
+                    setEolMode(*eol);
+                }
+            }
+            // setEncoding / setEolMode flip the meta-dirty flag — clear it.
+            markSaved();
+        }
+        wxString typeKey;
+        if (cfg.Read("type", &typeKey) && !typeKey.empty()) {
+            if (const auto type = documentTypeFromKey(typeKey.ToStdString())) {
+                setType(*type);
+            }
+        }
+    }
+    // Restore the pinned compiler configuration (standalone sessions only).
+    if (scope == SessionScope::Ephemeral) {
+        wxString configSlug;
+        if (cfg.Read("configuration", &configSlug) && !configSlug.empty()) {
+            if (m_project != nullptr && m_project->isEphemeral()) {
+                static_cast<EphemeralProject*>(m_project)->setConfigurationSlug(this, configSlug);
+            }
+        }
+    }
+    if (scope != SessionScope::Project) {
+        auto* editor = m_editor.get();
+        if (editor == nullptr) {
+            return;
+        }
+        long scroll = 0;
+        long cursor = 0;
+        cfg.Read("scroll", &scroll, 0L);
+        cfg.Read("cursor", &cursor, 0L);
+        editor->ScrollToLine(static_cast<int>(scroll));
+        editor->SetCurrentPos(static_cast<int>(cursor));
+        editor->SetSelectionStart(static_cast<int>(cursor));
+        editor->SetSelectionEnd(static_cast<int>(cursor));
+
+        if (m_config.config().get_or("editor.folderMargin", false)) {
+            wxString folds;
+            if (cfg.Read("folds", &folds)) {
+                editor->Colourise(editor->GetEndStyled(), -1);
+                for (const auto& str : wxSplit(folds, ',')) {
+                    int line = 0;
+                    if (str.ToInt(&line)) {
+                        const auto last = editor->GetLastChild(line, -1);
+                        if (last > line) {
+                            editor->SetFoldExpanded(line, false);
+                            editor->HideLines(line + 1, last);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

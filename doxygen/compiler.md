@@ -4,7 +4,8 @@ The compiler subsystem owns FBIde's relationship with `fbc`: probing
 the binary, building command lines, spawning the process, parsing
 errors, and feeding the result back into the editor as clickable
 output. It is asynchronous end-to-end — the UI never blocks on
-`fbc`.
+`fbc`, and work with the files of a project is done on a
+[background thread](#background-thread).
 
 ## Players
 
@@ -33,7 +34,9 @@ cannot have two builds racing.
 compile() / compileAndRun() / quickRun()
         │
         ▼
-getActiveDocument() — reject if missing or wrong type
+getActiveProject() — an open project is always what gets built, see
+        │            docs/plans/project-build.md; else the active document,
+        │            reject if missing or wrong type
         │
         ▼
 ensureSaved() — autosave or prompt; returns false on cancel
@@ -123,13 +126,29 @@ and the binary is missing, suppressing the alert would be hostile.
 Both prompts route to "Yes" → `SettingsDialog::create(Page::Compiler)`
 so the user lands directly on the Compiler tab.
 
-## Compiler log dialog
+## Compiler log
 
-`showCompilerLog` opens a modeless dialog rendering
-`BuildTask::getCompilerLog()`. The log uses a tiny `[bold]...[/bold]`
-markup convention to highlight section headers (system info, command
-line, errors) — `appendSystemInfo` writes the FBIde + fbc + OS
-banner. `refreshCompilerLog` updates the dialog if it's already open.
+`CompilerLog` is a tab of the output pane, next to the messages in
+`OutputConsole`. `UIManager::showCompilerLog` brings it to the front.
+It is a read-only `wxStyledTextCtrl`, to which `add` appends lines in
+one of its styles (`Title`, `Detail`, `Error`, ...), and `addOutput`
+what a compiler wrote. Appending is cheap, so it happens at once.
+
+`BuildReport` decides what is in it: `start` clears it and writes the
+title, `logStep` adds a call of the compiler, and `logEnd` the file that
+was made, the versions of FBIde, fbc and the system, and the summary.
+`CommandRunner` adds the output of a command as it comes, and
+`BuildTask::run` the program that runs, with its exit code.
+
+## Background thread
+
+`CompilerManager` owns a `BackgroundWorker` for all work with files in
+a project build: planning, checking what each compiler has made, the
+build record, copying libraries, and Clean. It gets copies of what it
+needs, never a `Project`. Its results come back through the event loop,
+so everything else here stays on the UI thread. `wxExecute` has to be
+called there, so starting compilers does too, for at most 20 ms at a
+time. `shutDown` ends the processes first, then waits for the worker.
 
 ## Recipe: add a new compile-time toggle
 

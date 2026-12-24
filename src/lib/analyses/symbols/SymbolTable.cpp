@@ -46,7 +46,8 @@ auto hashIncludes(std::size_t seed, const std::vector<Include>& vec) -> std::siz
 /// numbers, operators inside `#`-directive lines as their *PP variants;
 /// `StyleLexer` routes them to standard `TokenKind`s with the source
 /// `style` preserved). Detection is a structured walk:
-///   PpInclude → optional `KeywordPP` "once" → String/UnterminatedString.
+///   PpInclude → optional `KeywordPP` "once" → String/UnterminatedString,
+/// with comments, line continuations, and a `!` or `$` before the string skipped.
 struct IncludeMatch {
     wxString path;
     int line = 0;
@@ -54,6 +55,10 @@ struct IncludeMatch {
 
 auto isLayoutToken(const Token& t) -> bool {
     return t.kind == TokenKind::Whitespace || t.kind == TokenKind::Newline;
+}
+
+auto isCommentToken(const Token& t) -> bool {
+    return t.kind == TokenKind::Comment || t.kind == TokenKind::CommentBlock;
 }
 
 // Lowercase ASCII copy — FreeBASIC identifiers are case-insensitive, and the
@@ -81,11 +86,15 @@ auto textEqualsLower(const Token& tok, const std::string_view lower) -> bool {
     return true;
 }
 
-auto detectInclude(const std::vector<Token>& tokens) -> std::optional<IncludeMatch> {
+auto detectInclude(const std::span<const Token> tokens) -> std::optional<IncludeMatch> {
     std::size_t i = 0;
-    while (i < tokens.size() && isLayoutToken(tokens[i])) {
-        i++;
-    }
+    const auto skipLayout = [&] {
+        // A comment token is also `_` with what follows it on the line.
+        while (i < tokens.size() && (isLayoutToken(tokens[i]) || isCommentToken(tokens[i]))) {
+            i++;
+        }
+    };
+    skipLayout();
     if (i == tokens.size()
         || tokens[i].kind != TokenKind::Preprocessor
         || tokens[i].keywordKind != KeywordKind::PpInclude) {
@@ -93,10 +102,7 @@ auto detectInclude(const std::vector<Token>& tokens) -> std::optional<IncludeMat
     }
     const int line = tokens[i].line;
     i++;
-
-    while (i < tokens.size() && isLayoutToken(tokens[i])) {
-        i++;
-    }
+    skipLayout();
 
     // Optional `once` modifier — only the directive identifier is KeywordPP;
     // `once` is a regular body identifier styled IdentifierPP.
@@ -105,9 +111,7 @@ auto detectInclude(const std::vector<Token>& tokens) -> std::optional<IncludeMat
         && tokens[i].style == ThemeCategory::IdentifierPP
         && textEqualsLower(tokens[i], "once")) {
         i++;
-        while (i < tokens.size() && isLayoutToken(tokens[i])) {
-            i++;
-        }
+        skipLayout();
     }
 
     if (i == tokens.size()) {
@@ -118,7 +122,10 @@ auto detectInclude(const std::vector<Token>& tokens) -> std::optional<IncludeMat
         return std::nullopt;
     }
 
-    const std::string_view text { tokens[i].text };
+    std::string_view text { tokens[i].text };
+    if (text.front() == '!' || text.front() == '$') {
+        text.remove_prefix(1); // fbc takes the name as it is written anyway
+    }
     if (text.size() < 2 || (text.front() != '"' && text.front() != '\'')) {
         return std::nullopt;
     }
@@ -129,6 +136,38 @@ auto detectInclude(const std::vector<Token>& tokens) -> std::optional<IncludeMat
         .path = wxString::FromUTF8(text.substr(1, end - 1)),
         .line = line,
     };
+}
+
+/// The target of an include that the older dialects write as a comment, such as
+/// `'$include: 'file.bas'` or `Rem $include once: "file.bas"`.
+auto detectCommentInclude(std::string_view text) -> std::optional<wxString> {
+    const auto skipBlanks = [&] {
+        text.remove_prefix(std::min(text.find_first_not_of(" \t"), text.size()));
+    };
+    const auto skip = [&](const std::string_view lower) {
+        skipBlanks();
+        const bool found = toLowerAscii(text.substr(0, lower.size())) == lower;
+        if (found) {
+            text.remove_prefix(lower.size());
+        }
+        return found;
+    };
+    if (!(skip("'") || skip("rem")) || !skip("$") || !skip("include")) {
+        return std::nullopt;
+    }
+    std::ignore = skip("once");
+    if (!skip(":")) {
+        return std::nullopt;
+    }
+    skipBlanks();
+    if (text.empty() || (text.front() != '\'' && text.front() != '"')) {
+        return std::nullopt;
+    }
+    const auto end = text.find(text.front(), 1);
+    if (end == std::string_view::npos) {
+        return std::nullopt;
+    }
+    return wxString::FromUTF8(text.substr(1, end - 1));
 }
 
 /// First structurally significant token's `KeywordKind` and its index inside
@@ -286,6 +325,22 @@ auto operatorNameAfter(const std::vector<Token>& tokens, std::size_t start) -> w
 
 SymbolTable::SymbolTable(ProgramTree&& tree) {
     populate(std::move(tree));
+}
+
+auto fbide::findIncludes(const std::span<const Token> tokens) -> std::vector<wxString> {
+    std::vector<wxString> includes;
+    for (std::size_t i = 0; i < tokens.size(); i++) {
+        if (tokens[i].keywordKind == KeywordKind::PpInclude) {
+            if (auto match = detectInclude(tokens.subspan(i))) {
+                includes.push_back(std::move(match->path));
+            }
+        } else if (tokens[i].kind == TokenKind::Comment) {
+            if (auto path = detectCommentInclude(tokens[i].text)) {
+                includes.push_back(*std::move(path));
+            }
+        }
+    }
+    return includes;
 }
 
 auto fbide::symbolOwner(const Symbol& sym) -> const wxString& {

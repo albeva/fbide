@@ -7,20 +7,16 @@
 #include "FileBrowser.hpp"
 #include "FocusableDirCtrl.hpp"
 #ifdef __WXOSX__
-#include "MacFileIcons.hpp"
+#include "FileIcons.hpp"
 #endif
 #include "app/Context.hpp"
-#include "compiler/AsyncProcess.hpp"
 #include "config/ConfigManager.hpp"
-#include "document/Document.hpp"
-#include "document/DocumentManager.hpp"
 #include "document/DocumentType.hpp"
 #include "document/FileSession.hpp"
-#include "format/QuickFormat.hpp"
 #include "ui/UIManager.hpp"
 #include "ui/controls/FlatButton.hpp"
-#include "ui/utilities/SystemShell.hpp"
 #include "utils/PathConversions.hpp"
+#include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
 
 namespace {
@@ -31,35 +27,6 @@ constexpr int kFsEvents = wxFSW_EVENT_CREATE | wxFSW_EVENT_DELETE | wxFSW_EVENT_
 constexpr int kFocusButtonId = wxID_HIGHEST + 1; // focus-toolbar Focus/Unfocus button
 constexpr auto kFocusIcon = wxART_ADD_BOOKMARK;
 constexpr auto kUnFocusIcon = wxART_DEL_BOOKMARK;
-
-// True when `path` is a file the OS can execute directly: by extension on
-// Windows, by the execute permission bit elsewhere. Directories (including macOS
-// .app bundles) are excluded — they go to the default handler.
-auto isExecutableFile(const wxString& path) -> bool {
-    const auto fsPath = toFsPath(path);
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(fsPath, ec)) {
-        return false;
-    }
-#ifdef __WXMSW__
-    const auto ext = wxFileName(path).GetExt().Lower();
-    return ext == "exe" || ext == "com" || ext == "bat" || ext == "cmd";
-#else
-    constexpr auto execBits = std::filesystem::perms::owner_exec
-                            | std::filesystem::perms::group_exec | std::filesystem::perms::others_exec;
-    return (std::filesystem::status(fsPath, ec).permissions() & execBits) != std::filesystem::perms::none;
-#endif
-}
-
-// Run an executable detached, with its working directory set to its own folder
-// so it resolves relative paths against where it lives. Fire-and-forget: fbide
-// neither captures its output nor tracks its lifetime.
-void launchExecutable(const wxString& path) {
-    const auto folder = toWxString(toFsPath(path).parent_path());
-    if (auto* proc = AsyncProcess::exec("\"" + path + "\"", folder, false, [](ProcessResult) {}); proc != nullptr) {
-        proc->detach();
-    }
-}
 } // namespace
 
 // clang-format off
@@ -78,7 +45,8 @@ wxEND_EVENT_TABLE()
 
 FileBrowser::FileBrowser(wxWindow* parent, Context& ctx)
 : Layout<wxPanel>(parent)
-, m_ctx(ctx) {
+, m_ctx(ctx)
+, m_actions(ctx, this) {
     // Tree fills the panel edge-to-edge; future controls (path bar, filter)
     // can be added around it through the Layout DSL.
     static_cast<SmartBoxSizer*>(currentSizer())->setOptions({ .gap = 0, .margin = false });
@@ -89,7 +57,7 @@ FileBrowser::FileBrowser(wxWindow* parent, Context& ctx)
     {
         const auto barSizer = make_unowned<wxBoxSizer>(wxHORIZONTAL);
         m_focusButton = make_unowned<FlatButton>(
-            m_focusBar, kFocusButtonId, menuText("focus", "Focus"),
+            m_focusBar, kFocusButtonId, m_actions.text("focus", "Focus"),
             wxArtProvider::GetBitmapBundle(kFocusIcon, wxART_BUTTON)
         );
         barSizer->Add(m_focusButton, 0, wxALL, 2);
@@ -131,11 +99,21 @@ void FileBrowser::setWatchEnabled(const bool enabled) {
         for (const auto& path : collectExpandedPaths()) {
             watchFolder(path);
         }
+        if (!m_pendingDirs.empty()) {
+            m_refreshTimer.StartOnce(kDebounceMs); // stopped before these were refreshed
+        }
     } else {
         m_refreshTimer.Stop();
         m_fsWatcher.reset(); // drops every OS watch
         m_watchedDirs.clear();
     }
+}
+
+void FileBrowser::withoutWatching(const std::function<void()>& action) {
+    const bool watching = m_fsWatcher != nullptr;
+    setWatchEnabled(false);
+    action();
+    setWatchEnabled(watching);
 }
 
 void FileBrowser::locateFile(const wxString& path) {
@@ -168,7 +146,7 @@ void FileBrowser::onFileActivated(wxTreeEvent& event) {
     // Same behaviour as the context-menu Open: fbide for supported document
     // types, otherwise hand off to the OS default application.
     if (const auto path = m_dirCtrl->GetFilePath(); !path.IsEmpty()) {
-        openNode(path);
+        m_actions.open(path);
     }
 }
 
@@ -463,30 +441,21 @@ void FileBrowser::onItemMenu(wxTreeEvent& event) {
     const auto parent = fsPath.parent_path();
     const bool hasParent = !parent.empty() && parent != fsPath; // false for a volume root
 
-    // Local menu ids, based above the reserved stock range so they never collide
-    // with wxID_OK and friends. Type entries occupy a contiguous block.
-    constexpr int kIdOpen = wxID_HIGHEST + 1;
-    constexpr int kIdRename = wxID_HIGHEST + 2;
-    constexpr int kIdDelete = wxID_HIGHEST + 3;
-    constexpr int kIdCopyWin = wxID_HIGHEST + 4;
-    constexpr int kIdCopyUnix = wxID_HIGHEST + 5;
-    constexpr int kIdCopyName = wxID_HIGHEST + 6;
-    constexpr int kIdReveal = wxID_HIGHEST + 7;
-    constexpr int kIdProperties = wxID_HIGHEST + 8;
-    constexpr int kIdNewFolder = wxID_HIGHEST + 9;
-    constexpr int kIdNewEmpty = wxID_HIGHEST + 10;
-    constexpr int kIdTerminal = wxID_HIGHEST + 11;
-    constexpr int kIdRefresh = wxID_HIGHEST + 12;
-    constexpr int kIdFocus = wxID_HIGHEST + 13;
-    constexpr int kIdUnfocus = wxID_HIGHEST + 14;
-    constexpr int kIdOpenInFbide = wxID_HIGHEST + 15;
-    constexpr int kIdReformat = wxID_HIGHEST + 16;
-    constexpr int kIdNewTypeBase = wxID_HIGHEST + 100;
+    // Our own menu ids, after those of the shared entries. Type entries occupy
+    // a contiguous block.
+    constexpr int kIdRename = FileActions::OwnerFirst;
+    constexpr int kIdDelete = FileActions::OwnerFirst + 1;
+    constexpr int kIdNewFolder = FileActions::OwnerFirst + 2;
+    constexpr int kIdNewEmpty = FileActions::OwnerFirst + 3;
+    constexpr int kIdRefresh = FileActions::OwnerFirst + 4;
+    constexpr int kIdFocus = FileActions::OwnerFirst + 5;
+    constexpr int kIdUnfocus = FileActions::OwnerFirst + 6;
+    constexpr int kIdNewTypeBase = FileActions::OwnerFirst + 100;
 
     wxMenu menu;
     if (isDir) {
         auto newMenu = std::make_unique<wxMenu>();
-        newMenu->Append(kIdNewFolder, menuText("newFolder", "Folder…"));
+        newMenu->Append(kIdNewFolder, m_actions.text("newFolder", "Folder…"));
         newMenu->AppendSeparator();
         for (std::size_t i = 0; i < kEditorFileTypeKeys.size(); ++i) {
             const auto key = kEditorFileTypeKeys.at(i);
@@ -502,98 +471,42 @@ void FileBrowser::onItemMenu(wxTreeEvent& event) {
             newMenu->Append(kIdNewTypeBase + static_cast<int>(i), name + " (" + ext + ")");
         }
         newMenu->AppendSeparator();
-        newMenu->Append(kIdNewEmpty, menuText("newEmptyFile", "Empty File…"));
-        menu.AppendSubMenu(newMenu.release(), menuText("newItem", "New"));
-        menu.Append(kIdTerminal, menuText("openTerminal", "Open Terminal Here"));
-        menu.Append(kIdRefresh, menuText("refresh", "Refresh"));
+        newMenu->Append(kIdNewEmpty, m_actions.text("newEmptyFile", "Empty File…"));
+        menu.AppendSubMenu(newMenu.release(), m_actions.text("newItem", "New"));
+        m_actions.appendTerminalItem(menu);
+        menu.Append(kIdRefresh, m_actions.text("refresh", "Refresh"));
         const bool isFocusRoot = !m_dirCtrl->focusRoot().IsEmpty()
             && wxFileName(path).SameAs(wxFileName(m_dirCtrl->focusRoot()));
         menu.Append(isFocusRoot ? kIdUnfocus : kIdFocus,
-                    isFocusRoot ? menuText("unfocus", "Unfocus") : menuText("focus", "Focus"));
+                    isFocusRoot ? m_actions.text("unfocus", "Unfocus") : m_actions.text("focus", "Focus"));
         menu.AppendSeparator();
     } else {
-        menu.Append(kIdOpen, menuText("open", "Open"));
-        // Supported types already open in fbide via the default action; for the
-        // rest, offer an explicit override next to the OS-default Open.
-        if (!isSupportedFile(path)) {
-            menu.Append(kIdOpenInFbide, menuText("openInFbide", "Open in FBIde"));
-        }
-        // Reformat is offered only for FreeBASIC source files.
-        if (m_ctx.getConfigManager().documentTypeForPath(fsPath) == DocumentType::FreeBASIC) {
-            menu.Append(kIdReformat, menuText("reformat", "Reformat"));
-        }
+        m_actions.appendOpenItems(menu, path);
         menu.AppendSeparator();
     }
     if (hasParent) {
-        menu.Append(kIdRename, menuText("rename", "Rename…"));
-        menu.Append(kIdDelete, menuText("del", "Delete…"));
+        menu.Append(kIdRename, m_actions.text("rename", "Rename…"));
+        menu.Append(kIdDelete, m_actions.text("del", "Delete…"));
         menu.AppendSeparator();
     }
-    auto copyMenu = std::make_unique<wxMenu>();
-    copyMenu->Append(kIdCopyWin, menuText("pathWindows", "Windows Path"));
-    copyMenu->Append(kIdCopyUnix, menuText("pathUnix", "Unix Path"));
-    copyMenu->AppendSeparator();
-    copyMenu->Append(kIdCopyName, menuText("copyName", "Copy Name"));
-    menu.AppendSubMenu(copyMenu.release(), menuText("copyPath", "Copy Path"));
-    menu.Append(kIdReveal, revealLabel());
-    if (SystemShell::propertiesSupported()) {
-        menu.Append(kIdProperties, menuText("properties", "Properties"));
-    }
+    m_actions.appendPathItems(menu, false);
 
     const int sel = GetPopupMenuSelectionFromUser(menu);
-    switch (sel) {
-    case wxID_NONE:
+    if (sel == wxID_NONE || m_actions.run(sel, path)) {
         return;
-    case kIdOpen:
-        openNode(path);
-        break;
-    case kIdOpenInFbide:
-        m_ctx.getDocumentManager().openFile(path);
-        break;
-    case kIdReformat: {
-        // Open (or activate) the file, then reformat its editor in place.
-        auto& docs = m_ctx.getDocumentManager();
-        docs.openFile(path);
-        if (auto* doc = docs.getActive(); doc != nullptr && doc->getEditor() != nullptr) {
-            QuickFormat(m_ctx).run(*doc->getEditor());
-        }
-        break;
     }
+    switch (sel) {
     case kIdRename:
         renameNode(path);
         break;
     case kIdDelete:
         deleteNode(path, isDir);
         break;
-    case kIdCopyWin: {
-        wxString win = path;
-        win.Replace("/", "\\");
-        copyToClipboard(win);
-        break;
-    }
-    case kIdCopyUnix: {
-        wxString unixPath = path;
-        unixPath.Replace("\\", "/");
-        copyToClipboard(unixPath);
-        break;
-    }
-    case kIdCopyName:
-        copyToClipboard(wxFileName(path).GetFullName());
-        break;
-    case kIdReveal:
-        SystemShell::revealInFileManager(path);
-        break;
-    case kIdProperties:
-        SystemShell::showProperties(path);
-        break;
     case kIdNewFolder:
         newFolderIn(path);
         break;
     case kIdNewEmpty:
         newEmptyFileIn(path);
-        break;
-    case kIdTerminal:
-        openTerminalIn(path);
         break;
     case kIdRefresh:
         refreshFolders({ path });
@@ -615,30 +528,9 @@ void FileBrowser::onItemMenu(wxTreeEvent& event) {
     }
 }
 
-void FileBrowser::openNode(const wxString& path) {
-    if (isSupportedFile(path)) {
-        m_ctx.getDocumentManager().openFile(path);
-    } else if (isExecutableFile(path)) {
-        launchExecutable(path);
-    } else {
-        wxLaunchDefaultApplication(path); // hand off to the OS default app
-    }
-}
-
-auto FileBrowser::isSupportedFile(const wxString& path) const -> bool {
-    // Match the bare name against the editor-type globs (Makefile, README, etc.
-    // are extensionless), delegating to the single matcher next to the patterns.
-    return m_ctx.getConfigManager().isEditorFile(wxFileName(path).GetFullName());
-}
-
 void FileBrowser::renameNode(const wxString& path) {
-    const auto srcFs = toFsPath(path);
-    std::error_code ec;
-    const bool isDir = std::filesystem::is_directory(srcFs, ec);
-    const wxString oldName = toWxString(srcFs.filename());
-    const wxString parentDir = toWxString(srcFs.parent_path());
-
-    wxTextEntryDialog dlg(this, menuText("renamePrompt", "New name:"), menuText("renameTitle", "Rename"), oldName);
+    const wxString oldName = wxFileName(path).GetFullName();
+    wxTextEntryDialog dlg(this, m_actions.text("renamePrompt", "New name:"), m_actions.text("renameTitle", "Rename"), oldName);
     if (dlg.ShowModal() != wxID_OK) {
         return;
     }
@@ -646,83 +538,44 @@ void FileBrowser::renameNode(const wxString& path) {
     if (newName.IsEmpty() || newName == oldName) {
         return;
     }
-    if (!validateName(newName, parentDir, path)) {
-        return;
+    wxString renamed;
+    withoutWatching([&] { renamed = m_actions.rename(path, newName); });
+    if (!renamed.IsEmpty()) {
+        afterMutation(toWxString(toFsPath(path).parent_path()), renamed);
     }
-    if (!isDir) {
-        const wxString oldExt = wxFileName(oldName).GetExt();
-        const wxString newExt = wxFileName(newName).GetExt();
-        if (!oldExt.IsSameAs(newExt, false)) {
-            const wxString msg = wxString::Format(
-                menuText("extChangeConfirm", R"(Change the extension from "%s" to "%s"?)"), oldExt, newExt
-            );
-            if (wxMessageBox(msg, menuText("extChangeTitle", "Change Extension?"), wxYES_NO | wxICON_QUESTION, this) != wxYES) {
-                return;
-            }
-        }
-    }
-
-    const auto destFs = srcFs.parent_path() / toFsPath(newName);
-    std::filesystem::rename(srcFs, destFs, ec);
-    if (ec) {
-        wxMessageBox(
-            wxString::Format(menuText("renameFailed", R"(Could not rename "%s".)"), oldName),
-            menuText("errorTitle", "Error"), wxOK | wxICON_ERROR, this
-        );
-        return;
-    }
-    // Keep any open document(s) at or under the old path pointed at the new one.
-    m_ctx.getDocumentManager().handleExternalRename(srcFs, destFs);
-    if (isDir) {
-        unwatchFolder(path); // the old directory path is gone
-    }
-    afterMutation(parentDir, toWxString(destFs));
 }
 
 void FileBrowser::deleteNode(const wxString& path, const bool isDir) {
     const wxString name = wxFileName(path).GetFullName();
     const wxString msg = wxString::Format(
-        isDir ? menuText("deleteFolderConfirm", R"(Send folder "%s" and its contents to the Recycle Bin?)")
-              : menuText("deleteFileConfirm", R"(Send "%s" to the Recycle Bin?)"),
+        isDir ? m_actions.text("deleteFolderConfirm", R"(Send folder "%s" and its contents to the Recycle Bin?)")
+              : m_actions.text("deleteFileConfirm", R"(Send "%s" to the Recycle Bin?)"),
         name
     );
-    if (wxMessageBox(msg, menuText("deleteTitle", "Delete"), wxYES_NO | wxICON_WARNING, this) != wxYES) {
+    if (wxMessageBox(msg, m_actions.text("deleteTitle", "Delete"), wxYES_NO | wxICON_WARNING, this) != wxYES) {
         return;
     }
     const wxString parentDir = wxFileName(path).GetPath();
-    if (!SystemShell::moveToTrash(path)) {
-        // No trash support / failed — fall back to a permanent delete.
-        std::error_code ec;
-        std::filesystem::remove_all(toFsPath(path), ec);
-        if (ec) {
-            wxMessageBox(
-                wxString::Format(menuText("deleteFailed", R"(Could not delete "%s".)"), name),
-                menuText("errorTitle", "Error"), wxOK | wxICON_ERROR, this
-            );
-            return;
-        }
+    bool deleted = false;
+    withoutWatching([&] { deleted = m_actions.remove(path); });
+    if (deleted) {
+        afterMutation(parentDir, wxEmptyString);
     }
-    m_ctx.getDocumentManager().handleExternalDelete(toFsPath(path)); // close any open docs
-    unwatchFolder(path); // drop the watch if it was an expanded directory
-    afterMutation(parentDir, wxEmptyString);
 }
 
 void FileBrowser::newFolderIn(const wxString& dir) {
-    wxTextEntryDialog dlg(this, menuText("newFolderPrompt", "Folder name:"), menuText("newFolderTitle", "New Folder"));
+    wxTextEntryDialog dlg(this, m_actions.text("newFolderPrompt", "Folder name:"), m_actions.text("newFolderTitle", "New Folder"));
     if (dlg.ShowModal() != wxID_OK) {
         return;
     }
     const wxString name = dlg.GetValue().Trim(true).Trim(false);
-    if (name.IsEmpty() || !validateName(name, dir)) {
+    if (name.IsEmpty() || !m_actions.checkName(name, dir)) {
         return;
     }
     const wxString full = toWxString(toFsPath(dir) / toFsPath(name));
     std::error_code ec;
     if (!std::filesystem::create_directory(toFsPath(full), ec) || ec) {
-        wxMessageBox(
-            wxString::Format(menuText("createFailed", R"(Could not create "%s".)"), name),
-            menuText("errorTitle", "Error"), wxOK | wxICON_ERROR, this
-        );
+        m_actions.showError("createFailed", R"(Could not create "%s".)", name);
         return;
     }
     afterMutation(dir, full);
@@ -730,7 +583,7 @@ void FileBrowser::newFolderIn(const wxString& dir) {
 
 void FileBrowser::newDocumentIn(const wxString& dir, const std::string_view typeKey) {
     const wxString ext = firstExtension(typeKey);
-    wxTextEntryDialog dlg(this, menuText("newFilePrompt", "File name:"), menuText("newFileTitle", "New File"));
+    wxTextEntryDialog dlg(this, m_actions.text("newFilePrompt", "File name:"), m_actions.text("newFileTitle", "New File"));
     if (dlg.ShowModal() != wxID_OK) {
         return;
     }
@@ -746,11 +599,11 @@ void FileBrowser::newDocumentIn(const wxString& dir, const std::string_view type
         return;
     }
     afterMutation(dir, full);
-    m_ctx.getDocumentManager().openFile(full);
+    m_ctx.getWorkspaceManager().openFile(toFsPath(full));
 }
 
 void FileBrowser::newEmptyFileIn(const wxString& dir) {
-    wxTextEntryDialog dlg(this, menuText("newFilePrompt", "File name:"), menuText("newFileTitle", "New File"));
+    wxTextEntryDialog dlg(this, m_actions.text("newFilePrompt", "File name:"), m_actions.text("newFileTitle", "New File"));
     if (dlg.ShowModal() != wxID_OK) {
         return;
     }
@@ -762,10 +615,6 @@ void FileBrowser::newEmptyFileIn(const wxString& dir) {
     if (!full.IsEmpty()) {
         afterMutation(dir, full); // created but, per spec, not opened
     }
-}
-
-void FileBrowser::openTerminalIn(const wxString& dir) {
-    SystemShell::openTerminal(dir, ConfigManager::getTerminal());
 }
 
 void FileBrowser::focusFolder(const wxString& dir) {
@@ -851,7 +700,7 @@ void FileBrowser::updateFocusButton() {
     const bool focused = !m_dirCtrl->focusRoot().IsEmpty();
     // Swap label + icon only when the focus state actually changes (selection
     // changes fire this often, and re-setting the label forces a relayout).
-    const wxString want = focused ? menuText("unfocus", "Unfocus") : menuText("focus", "Focus");
+    const wxString want = focused ? m_actions.text("unfocus", "Unfocus") : m_actions.text("focus", "Focus");
     if (m_focusButton->GetLabel() != want) {
         m_focusButton->setLabelText(want);
         m_focusButton->setIcon(wxArtProvider::GetBitmapBundle(focused ? kUnFocusIcon : kFocusIcon, wxART_BUTTON));
@@ -864,46 +713,17 @@ void FileBrowser::updateFocusButton() {
 }
 
 auto FileBrowser::createFileIn(const wxString& dir, const wxString& name) -> wxString {
-    if (!validateName(name, dir)) {
+    if (!m_actions.checkName(name, dir)) {
         return {};
     }
     wxString full = toWxString(toFsPath(dir) / toFsPath(name));
     wxFile file;
     if (!file.Create(full, false)) {
-        wxMessageBox(
-            wxString::Format(menuText("createFailed", R"(Could not create "%s".)"), name),
-            menuText("errorTitle", "Error"), wxOK | wxICON_ERROR, this
-        );
+        m_actions.showError("createFailed", R"(Could not create "%s".)", name);
         return {};
     }
     file.Close();
     return full;
-}
-
-auto FileBrowser::validateName(const wxString& name, const wxString& dir, const wxString& ignorePath) -> bool {
-    const auto fail = [&](const char* key, const wxString& fallback) -> bool {
-        wxMessageBox(
-            wxString::Format(menuText(key, fallback), name),
-            menuText("errorTitle", "Error"), wxOK | wxICON_ERROR, this
-        );
-        return false;
-    };
-    if (name.IsEmpty() || name == "." || name == ".." || name.find_first_of(R"(\/:*?"<>|)") != wxString::npos) {
-        return fail("invalidName", "Invalid name: %s");
-    }
-    std::error_code ec;
-    const auto candidate = toFsPath(dir) / toFsPath(name);
-    if (std::filesystem::exists(candidate, ec)) {
-        // A rename must not collide with itself: on a case-insensitive
-        // filesystem the candidate resolves to the same file being renamed,
-        // which is not a real conflict.
-        const bool isSelf = !ignorePath.IsEmpty()
-            && std::filesystem::equivalent(candidate, toFsPath(ignorePath), ec);
-        if (!isSelf) {
-            return fail("nameExists", R"(An item named "%s" already exists.)");
-        }
-    }
-    return true;
 }
 
 void FileBrowser::afterMutation(const wxString& parentDir, const wxString& revealPath) {
@@ -922,27 +742,6 @@ auto FileBrowser::firstExtension(const std::string_view typeKey) const -> wxStri
         glob.Remove(0, 1); // "*.bas" -> ".bas"
     }
     return glob;
-}
-
-auto FileBrowser::revealLabel() const -> wxString {
-#ifdef __WXMSW__
-    return menuText("showInExplorer", "Show in Explorer");
-#elif defined(__WXMAC__)
-    return menuText("showInFinder", "Reveal in Finder");
-#else
-    return menuText("showInFileManager", "Show in File Manager");
-#endif
-}
-
-auto FileBrowser::menuText(const char* key, const wxString& fallback) const -> wxString {
-    return m_ctx.getConfigManager().locale().get_or(wxString("fileBrowserContext.") + key, fallback);
-}
-
-void FileBrowser::copyToClipboard(const wxString& text) {
-    if (wxTheClipboard->Open()) {
-        wxTheClipboard->SetData(make_unowned<wxTextDataObject>(text));
-        wxTheClipboard->Close();
-    }
 }
 
 #ifdef __WXOSX__
@@ -983,11 +782,7 @@ void FileBrowser::reiconItem(const wxTreeItemId item) {
         return;
     }
     const bool isDir = wxFileName::DirExists(path);
-    const wxString ext = isDir ? wxString {} : wxFileName(path).GetExt().Lower();
-    const int index = nativeIconIndex(ext, isDir);
-    if (index < 0) {
-        return;
-    }
+    const int index = isDir ? FileIcons::folder() : FileIcons::file(path);
     auto* tree = m_dirCtrl->GetTreeCtrl();
     // Set every state: wxGenericDirCtrl gives a directory a distinct selected
     // (open-folder) image, so a selected node — e.g. the focus root — would keep
@@ -998,31 +793,5 @@ void FileBrowser::reiconItem(const wxTreeItemId item) {
         tree->SetItemImage(item, index, wxTreeItemIcon_Expanded);
         tree->SetItemImage(item, index, wxTreeItemIcon_SelectedExpanded);
     }
-}
-
-auto FileBrowser::nativeIconIndex(const wxString& ext, const bool isDir) -> int {
-    if (isDir && m_folderIconIndex >= 0) {
-        return m_folderIconIndex;
-    }
-    if (!isDir) {
-        if (const auto it = m_fileIconIndex.find(ext); it != m_fileIconIndex.end()) {
-            return it->second;
-        }
-    }
-    auto* images = m_dirCtrl->GetTreeCtrl()->GetImageList();
-    int width = 16;
-    int height = 16;
-    images->GetSize(0, width, height);
-    const wxBitmap bmp = isDir ? nativeFolderIcon(width) : nativeFileIcon(ext, width);
-    if (!bmp.IsOk()) {
-        return -1;
-    }
-    const int index = images->Add(bmp);
-    if (isDir) {
-        m_folderIconIndex = index;
-    } else {
-        m_fileIconIndex.emplace(ext, index);
-    }
-    return index;
 }
 #endif // __WXOSX__

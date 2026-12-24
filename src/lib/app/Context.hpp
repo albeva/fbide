@@ -13,11 +13,13 @@ class App;
 class CommandManager;
 class CompilerManager;
 class DocumentManager;
+class EditorSearchService;
 class FileHistory;
 class HelpManager;
 class SideBarManager;
 class UIManager;
 class UpdateManager;
+class WorkspaceManager;
 
 /**
  * Service locator for the application's long-lived managers.
@@ -95,6 +97,11 @@ public:
     /// Const overload of `getDocumentManager`.
     [[nodiscard]] auto getDocumentManager() const -> const DocumentManager& { return *m_documentManager; }
 
+    /// Access the workspace manager (open projects, active-project tracking).
+    [[nodiscard]] auto getWorkspaceManager() -> WorkspaceManager& { return *m_workspaceManager; }
+    /// Const overload of `getWorkspaceManager`.
+    [[nodiscard]] auto getWorkspaceManager() const -> const WorkspaceManager& { return *m_workspaceManager; }
+
     /// Access the command manager (menu/toolbar dispatch).
     [[nodiscard]] auto getCommandManager() -> CommandManager& { return *m_commandManager; }
     /// Const overload of `getCommandManager`.
@@ -109,6 +116,11 @@ public:
     [[nodiscard]] auto getHelpManager() -> HelpManager& { return *m_helpManager; }
     /// Const overload of `getHelpManager`.
     [[nodiscard]] auto getHelpManager() const -> const HelpManager& { return *m_helpManager; }
+
+    /// Access the editor-search service (Find / Replace / Goto Line).
+    [[nodiscard]] auto getEditorSearchService() -> EditorSearchService& { return *m_editorSearchService; }
+    /// Const overload of `getEditorSearchService`.
+    [[nodiscard]] auto getEditorSearchService() const -> const EditorSearchService& { return *m_editorSearchService; }
 
     /// Access the update manager (GitHub release check).
     [[nodiscard]] auto getUpdateManager() -> UpdateManager& { return *m_updateManager; }
@@ -125,10 +137,15 @@ private:
     // pointer to a wxAuiNotebook owned by the frame which UIManager destroys.
     std::unique_ptr<SideBarManager> m_sideBarManager;   ///< Browser/Subs sidebar.
     std::unique_ptr<DocumentManager> m_documentManager; ///< Open documents + tabs.
-    std::unique_ptr<CompilerManager> m_compilerManager; ///< Compile/run lifecycle.
-    std::unique_ptr<HelpManager> m_helpManager;         ///< Help dispatcher.
-    std::unique_ptr<UpdateManager> m_updateManager;     ///< GitHub release check.
-    std::unique_ptr<CommandManager> m_commandManager;   ///< Command table + dispatch (last).
+    // WorkspaceManager is declared after DocumentManager so its destructor runs
+    // first: the intellisense worker it owns must stop and join before its event
+    // sink (the DocumentManager) goes away.
+    std::unique_ptr<WorkspaceManager> m_workspaceManager;       ///< Open projects + active-project tracking.
+    std::unique_ptr<CompilerManager> m_compilerManager;         ///< Compile/run lifecycle.
+    std::unique_ptr<HelpManager> m_helpManager;                 ///< Help dispatcher.
+    std::unique_ptr<EditorSearchService> m_editorSearchService; ///< Editor Find / Replace / Goto Line.
+    std::unique_ptr<UpdateManager> m_updateManager;             ///< GitHub release check.
+    std::unique_ptr<CommandManager> m_commandManager;           ///< Command table + dispatch (last).
 };
 
 } // namespace fbide

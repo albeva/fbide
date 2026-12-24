@@ -10,52 +10,47 @@
 namespace fbide {
 class Context;
 
-/// Logical sections of the compiler log, in display order. The run
-/// sections follow SystemInfo because `appendSystemInfo` runs at the end
-/// of the compile step, before the run step begins.
-enum class CompilerLogSection : std::size_t {
-    CompilerCommand, ///< The fbc command line.
-    CompilerOutput,  ///< Raw compiler diagnostics.
-    CompileResult,   ///< Success / failure summary and generated executable.
-    SystemInfo,      ///< FBIde / fbc / OS versions.
-    RunCommand,      ///< The run command line.
-    RunResult,       ///< Run exit code or launch failure.
-};
-
-/// Dialog that displays the compiler log: bold section titles over
-/// verbatim section content in a read-only fixed-width text control.
-class CompilerLog final : public wxDialog {
+/// The log of the latest build or run, in a tab next to the messages: what was run, what it wrote, and how it
+/// ended. `BuildReport` decides what is in it.
+class CompilerLog final : public wxStyledTextCtrl {
 public:
     NO_COPY_AND_MOVE(CompilerLog)
 
-    /// Construct without populating widgets; `create()` builds them.
-    CompilerLog(wxWindow* parent, const wxString& title);
+    /// How a line looks.
+    enum class Style : std::uint8_t {
+        Normal,
+        Title,  ///< Of a build or a run.
+        Detail, ///< Less important, such as a command line.
+        Error,
+        Warning,
+        Success,
+    };
 
-    /// Set up the layout. Call after construction.
-    void create(Context& ctx);
+    CompilerLog(wxWindow* parent, Context& ctx);
 
-    /// Set a section's literal content (no markup).
-    void add(CompilerLogSection section, const wxString& text);
+    /// Set up the looks and the event handlers. Call after construction.
+    void create();
 
-    /// Clear every section.
+    /// Add a line, or several. An empty line goes before a title.
+    void add(const wxString& text, Style style = Style::Normal);
+
+    /// Add what a compiler wrote that ran in `directory`. A double click on a message opens the file.
+    void addOutput(const wxArrayString& lines, const std::filesystem::path& directory);
+
     void clear();
 
-    /// hande window sohw event
-    void onShow(wxShowEvent& event);
+    /// Take the font of the editor and the colours of the system.
+    void updateSettings();
 
 private:
-    void render();
-    void render(CompilerLogSection section, const wxString& text) const;
+    void onDoubleClick(wxStyledTextEvent& event);
+    void onContextMenu(wxContextMenuEvent& event);
+    /// Copy or Select All. The document has these otherwise.
+    void onMenu(const wxCommandEvent& event);
 
-    using Container = std::vector<std::pair<CompilerLogSection, wxString>>;
-
-    Context* m_ctx = nullptr;     ///< For localized section titles (tr is non-const).
-    Unowned<wxTextCtrl> m_output; ///< Read-only fixed-width log view.
-    wxTextAttr m_normal;          ///< Section content style.
-    wxTextAttr m_bold;            ///< Section title style.
-    Container m_sections;         ///< Per-section content, rendered by render().
-
-    wxDECLARE_EVENT_TABLE();
+    Context& m_ctx;
+    /// Where the output of each compiler begins, and the folder that it ran in.
+    std::map<int, std::filesystem::path> m_directories;
 };
 
 } // namespace fbide

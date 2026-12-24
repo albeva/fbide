@@ -7,36 +7,38 @@
 #include "DocumentManager.hpp"
 #include "Document.hpp"
 #include "DocumentIO.hpp"
+#include "DocumentNotebook.hpp"
 #include "DocumentPath.hpp"
 #include "DocumentWatcher.hpp"
 #include "FileSession.hpp"
 #include "analyses/intellisense/IntellisenseService.hpp"
+#include "app/App.hpp"
 #include "app/Context.hpp"
-#include "command/CommandEntry.hpp"
 #include "command/CommandId.hpp"
 #include "command/CommandManager.hpp"
 #include "compiler/CompileCommand.hpp"
 #include "compiler/CompilerConfigCatalog.hpp"
 #include "compiler/CompilerManager.hpp"
+#include "compiler/FbcDefines.hpp"
 #include "config/ConfigManager.hpp"
 #include "config/FileHistory.hpp"
 #include "config/ThemeCategory.hpp"
 #include "editor/CodeTransformer.hpp"
 #include "editor/Editor.hpp"
+#include "editor/EditorPanel.hpp"
 #include "sidebar/SideBarManager.hpp"
 #include "ui/UIManager.hpp"
+#include "workspace/EphemeralProject.hpp"
+#include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
 
 namespace {
 constexpr auto SESSION_EXT = "fbs";
-// Case-insensitive path identity (defined with the other path helpers below);
-// declared here for the session-reopen guard in startSession.
-auto samePath(const std::filesystem::path& lhs, const std::filesystem::path& rhs) -> bool;
-const wxWindowID kTabCloseOthersId = wxNewId();
-const wxWindowID kTabShowInBrowserId = wxNewId();
-const wxWindowID kTabReloadFromDiskId = wxNewId();
-const wxWindowID kGoToDefinitionId = wxNewId();
-const wxWindowID kGoToDeclarationId = wxNewId();
+
+/// Editor context-menu ids. Clear of the command, external-link and other
+/// popup-menu id ranges.
+constexpr int kGoToDefinitionId = wxID_HIGHEST + 10600;
+constexpr int kGoToDeclarationId = wxID_HIGHEST + 10601;
 
 /// File dialog → the session path to save to, or empty when cancelled.
 auto promptSaveSessionPath(Context& ctx, const wxString& defaultName) -> wxString {
@@ -51,30 +53,36 @@ auto promptSaveSessionPath(Context& ctx, const wxString& defaultName) -> wxStrin
 }
 } // namespace
 
-// clang-format off
-wxBEGIN_EVENT_TABLE(DocumentManager, wxEvtHandler)
-    EVT_FIND(wxID_ANY,              DocumentManager::onFindDialog)
-    EVT_FIND_NEXT(wxID_ANY,         DocumentManager::onFindDialogNext)
-    EVT_FIND_REPLACE(wxID_ANY,      DocumentManager::onReplaceDialog)
-    EVT_FIND_REPLACE_ALL(wxID_ANY,  DocumentManager::onReplaceAllDialog)
-    EVT_FIND_CLOSE(wxID_ANY,        DocumentManager::onFindDialogClose)
-wxEND_EVENT_TABLE()
-// clang-format on
-
+// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
 DocumentManager::DocumentManager(Context& ctx)
 : m_ctx(ctx)
 , m_codeTransformer(std::make_unique<CodeTransformer>(ctx.getConfigManager()))
-, m_intellisense(std::make_unique<IntellisenseService>(ctx, this))
 , m_watcher(std::make_unique<DocumentWatcher>(ctx)) {
     Bind(EVT_INTELLISENSE_RESULT, &DocumentManager::onIntellisenseResult, this);
     Bind(EVT_INTELLISENSE_TRACKED_FILES, &DocumentManager::onIntellisenseTrackedFiles, this);
     Bind(EVT_INTELLISENSE_COMPLETION, &DocumentManager::onIntellisenseCompletion, this);
-    // Seed the worker with the keyword completion set; refreshed on settings change
-    // via UIManager::updateSettings.
-    rebuildKeywordCompletions();
+    Bind(EVT_DOCUMENT_TYPE_CHANGED, &DocumentManager::onDocumentTypeChanged, this);
 }
 
 DocumentManager::~DocumentManager() = default;
+
+auto DocumentManager::createNotebook(wxWindow* parent) -> DocumentNotebook& {
+    m_notebook = make_unowned<DocumentNotebook>(parent, m_ctx);
+    // Defer the watcher's first start until the event loop is running:
+    // createNotebook runs during OnInit, and wxFileSystemWatcher wants a live
+    // loop. applyConfig() enumerates the open documents, so any restored by the
+    // session are registered when it fires.
+    CallAfter([this] { m_watcher->applyConfig(); });
+    // Seed the worker with the keyword completion set; refreshed on settings
+    // change via UIManager::updateSettings. Not done in the constructor — the
+    // WorkspaceManager owning the worker is built after this object.
+    rebuildKeywordCompletions();
+    return *m_notebook;
+}
+
+auto DocumentManager::intellisense() const -> IntellisenseService& {
+    return m_ctx.getWorkspaceManager().getIntellisense();
+}
 
 auto DocumentManager::defaultEncoding() const -> TextEncoding {
     const auto& editor = m_ctx.getConfigManager().config().at("editor");
@@ -82,44 +90,55 @@ auto DocumentManager::defaultEncoding() const -> TextEncoding {
     return TextEncoding::parse(key.ToStdString()).value_or(TextEncoding::UTF8);
 }
 
-auto DocumentManager::defaultEolMode() const -> EolMode {
-    const auto& editor = m_ctx.getConfigManager().config().at("editor");
-    const auto key = editor.get_or("eolMode", "LF");
-    return EolMode::parse(key.ToStdString()).value_or(EolMode::LF);
-}
-
 // ---------------------------------------------------------------------------
 // File handling
 // ---------------------------------------------------------------------------
 
 auto DocumentManager::newFile(DocumentType type) -> Document& {
-    const auto thaw = m_ctx.getUIManager().freeze();
-    auto* notebook = getNotebook();
-    auto& doc = *m_documents.emplace_back(std::make_unique<Document>(notebook, m_ctx, type));
-    notebook->AddPage(doc.getPage(), doc.getTitle(), true);
-    return doc;
+    // The shared ephemeral project owns the document; we create its editor.
+    auto doc = std::make_unique<Document>(m_ctx.getConfigManager(), type, nullptr);
+    auto* ptr = m_ctx.getWorkspaceManager().adoptStandalone(std::move(doc));
+    openEditorFor(*ptr);
+    return *ptr;
 }
 
-void DocumentManager::openFile() {
-    wxFileDialog dlg(
-        m_ctx.getUIManager().getMainFrame(),
-        m_ctx.tr("files.loadTitle"),
-        "",
-        ".bas",
-        m_ctx.getConfigManager().filePatterns({ "fbide", "properties", "markdown", "batch", "bash", "makefile", "json", "css", "text", "all" }),
-        wxFD_FILE_MUST_EXIST | wxFD_MULTIPLE
-    );
-    dlg.SetFilterIndex(0); // pre-select the FBIde group (first filter) as the default
+auto DocumentManager::compilerInputs(const Document& doc) const -> CompilerInputs {
+    // The active compiler configuration of the document supplies both the -i
+    // search dirs (its compile command) and the stock inc/ folder (its fbc
+    // binary) — the same compiler a build of this document uses.
+    const auto& compiler = m_ctx.getCompilerManager();
+    const auto* owner = doc.getProject() != nullptr ? &m_ctx.getWorkspaceManager().getBuildProject(*doc.getProject()) : nullptr;
+    const auto& cfg = owner != nullptr ? owner->getCompilerConfig(&doc) : compiler.catalog().resolveByPinnedSlug(std::nullopt);
 
-    if (dlg.ShowModal() != wxID_OK) {
-        return;
+    CompilerInputs result;
+    std::filesystem::path base; // where fbc runs, which relative -i paths are resolved against
+    std::vector<wxString> arguments;
+    if (owner != nullptr && !owner->isEphemeral()) {
+        const auto& project = static_cast<const Project&>(*owner);
+        base = project.getRoot()->path;
+        result.includeDirs.push_back(base);
+        const auto system = compiler.getSystem(cfg);
+        arguments = makeArguments(project.getTargetSettings(system, true), system.family);
+    } else if (!doc.isNew()) {
+        base = doc.getFilePath().parent_path();
     }
 
-    wxArrayString paths;
-    dlg.GetPaths(paths);
-    for (const auto& path : paths) {
-        openFile(path);
+    auto [includePaths, defines] = CompileCommand::extractIncludesAndDefines(cfg.compileCommand, arguments);
+    for (const auto& dir : includePaths) {
+        if (dir.is_absolute() || !base.empty()) { // an unsaved document has no folder
+            result.includeDirs.push_back(base / dir);
+        }
     }
+    // Compiler `inc/` folder: <dir-of-fbc>/inc.
+    if (!cfg.path.empty()) {
+        result.includeDirs.push_back((m_ctx.getConfigManager().getAppDir() / cfg.path).parent_path() / "inc");
+    }
+
+    result.defines = { std::make_move_iterator(defines.begin()), std::make_move_iterator(defines.end()) };
+    if (const auto* info = compiler.findSystem(cfg)) {
+        result.defines.insert(info->defines.begin(), info->defines.end());
+    }
+    return result;
 }
 
 auto DocumentManager::openInclude(const Document& origin, const wxString& includePath) -> Document* {
@@ -136,7 +155,7 @@ auto DocumentManager::openInclude(const Document& origin, const wxString& includ
         if (!std::filesystem::exists(full, ec)) {
             return nullptr;
         }
-        return openFile(full);
+        return openDocument(full);
     };
 
     const auto req = toFsPath(includePath);
@@ -144,14 +163,9 @@ auto DocumentManager::openInclude(const Document& origin, const wxString& includ
         return tryOpen(req);
     }
 
-    // The origin document's active compiler configuration supplies both
-    // the -i search dirs (its compile command) and the stock inc/ folder
-    // (its fbc binary) — the same compiler a build of this document uses.
-    const auto& cfg = m_ctx.getCompilerManager().catalog().resolveByPinnedSlug(origin.getConfiguration());
-
     // Search order mirrors fbc's own resolution of `#include "..."`:
     //   1. the source file's folder,
-    //   2. the -i directories,
+    //   2. the folder fbc runs in and the -i directories,
     //   3. the compiler's default inc/,
     // with the current working directory as a final FBIde-only fallback.
 
@@ -162,29 +176,9 @@ auto DocumentManager::openInclude(const Document& origin, const wxString& includ
         }
     }
 
-    // 2. Directories passed to fbc via -i in the compile command. fbc
-    //    resolves relative ones against its working directory (the source
-    //    file's folder), so do the same; absolute ones apply even to an
-    //    unsaved document.
-    for (auto dir : CompileCommand::extractIncludePaths(cfg.compileCommand)) {
-        if (dir.is_relative()) {
-            if (origin.isNew()) {
-                continue; // no source folder to anchor a relative -i path
-            }
-            dir = origin.getFilePath().parent_path() / dir;
-        }
+    // 2. and 3.
+    for (const auto& dir : compilerInputs(origin).includeDirs) {
         if (auto* doc = tryOpen(dir / req)) {
-            return doc;
-        }
-    }
-
-    // 3. Compiler `inc/` folder: <dir-of-fbc>/inc/<path>.
-    if (!cfg.path.empty()) {
-        auto fbc = cfg.path;
-        if (fbc.is_relative()) {
-            fbc = toFsPath(m_ctx.getConfigManager().getAppDir()) / fbc;
-        }
-        if (auto* doc = tryOpen(fbc.parent_path() / "inc" / req)) {
             return doc;
         }
     }
@@ -203,87 +197,133 @@ auto DocumentManager::openInclude(const Document& origin, const wxString& includ
     return nullptr;
 }
 
-auto DocumentManager::openFile(const wxString& filePath) -> Document* {
-    return openFile(toFsPath(filePath));
-}
-
-auto DocumentManager::openFile(const std::filesystem::path& filePath) -> Document* {
+auto DocumentManager::openDocument(const std::filesystem::path& filePath, const wxConfigBase* state) -> Document* {
     std::error_code ec;
     if (!std::filesystem::exists(filePath, ec)) {
         return nullptr;
     }
 
-    const auto thaw = m_ctx.getUIManager().freeze();
-
     // Canonicalize once at entry — fixes duplicate-tab bug on case-insensitive
     // filesystems (macOS/Windows: `fbgfx.bi` vs `FBGFX.bi`), resolves symlinks,
     // and ensures the stored path is identity-comparable for findByPath.
     const auto canonical = canonicalizePath(filePath);
-    const auto canonicalWx = toWxString(canonical);
 
-    // Session files: activate a session for them, however the file was opened
-    // (Open dialog, recent files, browser, drop). startSession loads the
-    // session's documents; any previously active session is saved + dropped
-    // first. Currently open documents stay open — the session merges them.
-    if (const auto ext = canonical.extension().string(); ext.size() > 1 && ext.substr(1) == SESSION_EXT) {
-        startSession(canonicalWx);
-        m_ctx.getFileHistory().addFile(canonicalWx);
-        return nullptr;
-    }
-
-    // Check if already open
+    // Already known (open tab, or a member of the open persistent project) —
+    // focus it, creating its editor if needed.
     if (auto* existing = findByPath(canonical)) {
-        const auto idx = findPageIndex(*existing);
-        if (idx != wxNOT_FOUND) {
-            getNotebook()->SetSelection(static_cast<size_t>(idx));
-        }
-        return existing;
+        return openEditorFor(*existing) ? existing : nullptr;
     }
 
-    // Read file first — if it fails, don't create an Editor (dangling
-    // child of the notebook). Config-derived defaults seed detection.
-    const auto loaded = DocumentIO::load(canonical, defaultEncoding(), defaultEolMode());
-    if (!loaded.has_value()) {
-        wxLogError(m_ctx.tr("messages.loadFailed"), canonicalWx);
+    // Standalone document, owned by the shared ephemeral project.
+    auto doc = std::make_unique<Document>(m_ctx.getConfigManager(), m_ctx.getConfigManager().documentTypeForPath(canonical), nullptr);
+    doc->setFilePath(canonical);
+    if (state != nullptr) {
+        doc->loadSessionAttributes(*state, SessionScope::Ephemeral);
+    }
+    auto* ptr = m_ctx.getWorkspaceManager().adoptStandalone(std::move(doc));
+    if (!openEditorFor(*ptr)) {
+        m_ctx.getWorkspaceManager().closeStandalone(ptr);
         return nullptr;
     }
-
-    const auto type = m_ctx.getConfigManager().documentTypeForPath(canonical);
-    auto& doc = *m_documents.emplace_back(std::make_unique<Document>(getNotebook(), m_ctx, type));
-
-    // don't reformat code on file load
-    auto* editor = doc.getEditor();
-    editor->disableTransforms(true);
-    editor->SetText(loaded->text);
-    editor->disableTransforms(false);
-    editor->SetEOLMode(loaded->eolMode.toStc());
-    editor->ConvertEOLs(loaded->eolMode.toStc());
-    editor->EmptyUndoBuffer();
-    doc.setEncoding(loaded->encoding);
-    doc.setEolMode(loaded->eolMode);
-    doc.setFilePath(canonical);
-    doc.setModified(false);
-
-    auto* notebook = getNotebook();
-    notebook->AddPage(doc.getPage(), doc.getTitle(), true);
-
-    m_ctx.getFileHistory().addFile(canonicalWx);
-    m_watcher->addDocument(doc);
-
-    // Initial parse: bypass throttle, submit immediately.
-    submitIntellisense(&doc, loaded->text.utf8_string());
-    return &doc;
+    m_ctx.getFileHistory().addFile(canonical);
+    return ptr;
 }
 
-namespace {
+auto DocumentManager::openEditorFor(Document& doc) -> bool {
+    // Already open — just focus its tab.
+    if (doc.hasView()) {
+        m_notebook->selectDocument(doc);
+        return true;
+    }
 
-void reportSaveFailure(Document& doc, const DocumentIO::SaveResult result, Context& ctx,
-    const TextEncoding encoding, const wxString& detail) {
+    // Read the file before creating anything: saving an empty tab that stands
+    // for an unreadable file would wipe the file. The document starts out with
+    // the default encoding and EOL, or with those its project or session stores.
+    std::optional<DocumentIO::LoadResult> loaded;
+    if (!doc.isNew()) {
+        loaded = DocumentIO::load(doc.getFilePath(), doc.getEncoding(), doc.getEolMode());
+        if (!loaded.has_value()) {
+            wxLogError(m_ctx.tr("messages.loadFailed"), toWxString(doc.getFilePath()));
+            return false;
+        }
+    }
+
+    const auto thaw = m_ctx.getUIManager().freeze();
+    make_unowned<EditorPanel>(m_notebook.get(), m_ctx, doc.getType(), doc); // attaches the editor view
+    doc.setSink(this);
+
+    // Untitled documents start empty.
+    if (loaded.has_value()) {
+        loadFile(doc, loaded->text, loaded->eolMode);
+        doc.setEncoding(loaded->encoding);
+        doc.setEolMode(loaded->eolMode);
+        doc.markSaved();
+        doc.updateModTime();
+    }
+
+    m_watcher->addDocument(doc); // watch the file's directory for external changes
+    m_notebook->addPage(doc, true);
+    // Restore any saved per-document session state (project members only;
+    // a no-op for standalone documents).
+    m_ctx.getWorkspaceManager().applyDocumentSession(doc);
+    if (doc.getType() == DocumentType::FreeBASIC) {
+        submitIntellisense(&doc, loaded.has_value() ? loaded->text.utf8_string() : std::string {});
+    }
+    return true;
+}
+
+void DocumentManager::moveToProject(Document& doc, Project& project, Project::Node& node) {
+    // The project may spell the path differently (case, symlink), and watches
+    // are keyed by path: drop the old one before the document switches over.
+    m_watcher->removeDocument(doc);
+    const auto stored = node.document()->getEncoding();
+    project.adoptDocument(
+        &node, doc.getNode() != nullptr ? static_cast<Project*>(doc.getProject())->releaseDocument(doc.getNode())
+                                        : m_ctx.getWorkspaceManager().ephemeral().release(&doc)
+    );
+    m_watcher->addDocument(doc);
+
+    // Either default means that nobody chose an encoding for this file.
+    if (stored == ProjectFile::kDefaultEncoding || stored == defaultEncoding()
+        || stored == doc.getEncoding() || doc.isModified()) {
+        return;
+    }
+    const auto loaded = DocumentIO::load(doc.getFilePath(), stored, doc.getEolMode());
+    if (loaded.has_value() && loaded->encoding != doc.getEncoding()) {
+        doc.setEncoding(loaded->encoding);
+        applyReload(doc);
+    }
+}
+
+void DocumentManager::applyFileOptions(Document& doc, const Document& stored) {
+    const auto encoding = doc.getEncoding();
+    const auto eolMode = doc.getEolMode();
+    doc.copyFileOptions(stored);
+    const auto loaded = DocumentIO::load(doc.getFilePath(), stored.getEncoding(), stored.getEolMode());
+    if (!loaded.has_value()) {
+        return;
+    }
+    doc.setEncoding(loaded->encoding);
+    doc.setEolMode(loaded->eolMode);
+    doc.markSaved();
+    if (loaded->encoding != encoding || loaded->eolMode != eolMode) {
+        applyReload(doc);
+    }
+}
+
+void DocumentManager::closeEditor(Document& doc) {
+    m_watcher->removeDocument(doc); // stop watching before the editor/path goes away
+    m_notebook->removePage(doc);    // destroys the EditorPanel → doc.detachView()
+    doc.setSink(nullptr);           // an editor-less document fires no type-change events
+    doc.setSymbols(nullptr, {});    // symbols describe the open buffer — re-parsed on reopen
+}
+
+void DocumentManager::reportSaveFailure(Document& doc, const DocumentIO::SaveResult result, const wxString& detail) const {
     wxString message;
     if (result == DocumentIO::SaveResult::EncodingError) {
-        message = wxString::Format(ctx.tr("messages.saveEncodingError"), encoding.toString().data());
+        message = wxString::Format(m_ctx.tr("messages.saveEncodingError"), doc.getEncoding().toString().data());
     } else { // IOError — append the OS reason (e.g. "Permission denied") when known.
-        message = ctx.tr("messages.saveIoError");
+        message = m_ctx.tr("messages.saveIoError");
         if (!detail.IsEmpty()) {
             message += " " + detail;
         }
@@ -291,7 +331,16 @@ void reportSaveFailure(Document& doc, const DocumentIO::SaveResult result, Conte
     doc.showSaveError(message);
 }
 
-} // namespace
+void DocumentManager::loadFile(Document& doc, const wxString& text, const EolMode eol) const {
+    auto* editor = doc.getEditor();
+    const auto stcEol = eol.toStc();
+    editor->disableTransforms(true);
+    editor->SetText(text);
+    editor->disableTransforms(false);
+    editor->SetEOLMode(stcEol);
+    editor->ConvertEOLs(stcEol);
+    editor->EmptyUndoBuffer();
+}
 
 void DocumentManager::reloadWithEncoding(Document& doc, const TextEncoding encoding) {
     if (doc.isNew()) {
@@ -316,19 +365,14 @@ void DocumentManager::reloadWithEncoding(Document& doc, const TextEncoding encod
         return;
     }
 
-    auto* editor = doc.getEditor();
-    editor->disableTransforms(true);
-    editor->SetText(loaded->text);
-    editor->disableTransforms(false);
-    editor->SetEOLMode(loaded->eolMode.toStc());
-    editor->ConvertEOLs(loaded->eolMode.toStc());
-    editor->EmptyUndoBuffer();
+    loadFile(doc, loaded->text, loaded->eolMode);
     doc.setEncoding(encoding);
     doc.setEolMode(loaded->eolMode);
-    doc.setModified(false);
+    doc.markSaved();
     doc.updateModTime();
-    updateTabTitle(doc);
-    editor->updateStatusBar();
+    refreshTitleFor(doc);
+    doc.getEditor()->updateStatusBar();
+    m_ctx.getWorkspaceManager().persistProjectFile(doc); // the encoding is project data
 }
 
 auto DocumentManager::saveFile(Document& doc) -> bool {
@@ -353,16 +397,17 @@ auto DocumentManager::saveFile(Document& doc) -> bool {
     wxString ioDetail;
     const auto result = DocumentIO::save(doc.getFilePath(), doc.getEditor()->GetText(), doc.getEncoding(), doc.getEolMode(), &ioDetail);
     if (result != DocumentIO::SaveResult::Success) {
-        reportSaveFailure(doc, result, m_ctx, doc.getEncoding(), ioDetail);
+        reportSaveFailure(doc, result, ioDetail);
         return false;
     }
 
-    doc.setModified(false);
+    doc.markSaved();
     doc.updateModTime();
     doc.dismissExternalNotification(); // a save resolves any external-change bar
     doc.dismissSaveError();            // and clears a prior failed-save bar
-    updateTabTitle(doc);
-    reloadConfigIfMatches(toWxString(doc.getFilePath()));
+    refreshTitleFor(doc);
+    m_ctx.getWorkspaceManager().persistProjectFile(doc); // encoding and line ends are project data
+    promptRestartIfConfig(doc.getFilePath());
     return true;
 }
 
@@ -415,10 +460,31 @@ auto DocumentManager::saveFileAs(Document& doc) -> bool {
 
     const auto newPath = canonicalizePath(toFsPath(dlg.GetPath()));
 
+    // Persistent projects keep all members under their root — Save As
+    // to outside the project folder is a user error. Ephemeral projects
+    // accept any path (their root follows the file).
+    if (const auto* project = doc.getProject(); project != nullptr && !project->isUnderRoot(newPath)) {
+        wxMessageBox(
+            m_ctx.tr("messages.saveOutOfTreeMessage"),
+            m_ctx.tr("messages.saveOutOfTreeTitle"),
+            wxOK | wxICON_EXCLAMATION,
+            m_ctx.getUIManager().getMainFrame()
+        );
+        return false;
+    }
+
     // Guard against overwriting a file that is already loaded in another
-    // tab — the on-disk content would diverge from the open buffer.
-    auto* clash = findByPath(newPath);
-    if (clash != nullptr && clash != &doc) {
+    // tab — the on-disk content would diverge from the open buffer. A project file
+    // without a tab has no buffer.
+    const auto docs = documentsInTabOrder();
+    const auto clash = std::ranges::find_if(docs, [&](const Document* other) {
+        if (other == &doc || other->isNew()) {
+            return false;
+        }
+        std::error_code ec; // the file may be gone, which only the path tells then
+        return samePath(other->getFilePath(), newPath) || std::filesystem::equivalent(other->getFilePath(), newPath, ec);
+    });
+    if (clash != docs.end()) {
         const auto answer = wxMessageBox(
             m_ctx.tr("messages.saveOverwriteOpenMessage"),
             m_ctx.tr("messages.saveOverwriteOpenTitle"),
@@ -433,29 +499,38 @@ auto DocumentManager::saveFileAs(Document& doc) -> bool {
     wxString ioDetail;
     const auto result = DocumentIO::save(newPath, doc.getEditor()->GetText(), doc.getEncoding(), doc.getEolMode(), &ioDetail);
     if (result != DocumentIO::SaveResult::Success) {
-        reportSaveFailure(doc, result, m_ctx, doc.getEncoding(), ioDetail);
+        reportSaveFailure(doc, result, ioDetail);
         return false;
+    }
+
+    // Close any clashing tab BEFORE retargeting `doc`: a persistent project
+    // replaces the clashing document's node with ours, which needs its editor
+    // gone, and a standalone one is destroyed with its tab.
+    if (clash != docs.end()) {
+        (*clash)->markSaved();
+        closeFile(**clash);
+    }
+    // A project may store another encoding for this file; it has ours now.
+    if (auto* member = findByPath(newPath); member != nullptr && member != &doc) {
+        member->setEncoding(doc.getEncoding());
+        member->setEolMode(doc.getEolMode());
+        member->markSaved();
     }
 
     // Re-point the watcher: drop the old directory (no-op when the document
     // was untitled) before the path changes, re-register the new one after.
     m_watcher->removeDocument(doc);
     doc.setFilePath(newPath);
-    doc.setModified(false);
+    doc.markSaved();
     doc.updateModTime();
     doc.dismissExternalNotification(); // a save resolves any external-change bar
     doc.dismissSaveError();            // and clears a prior failed-save bar
     m_watcher->addDocument(doc);
-    updateTabTitle(doc);
-    reloadConfigIfMatches(toWxString(newPath));
-
-    if (clash != nullptr && clash != &doc) {
-        // Two tabs showing the same file is redundant. The user already
-        // confirmed the overwrite, so close the mirror tab without
-        // re-prompting about its now-stale buffer.
-        clash->setModified(false);
-        closeFile(*clash);
-    }
+    // A standalone document may just have been saved over a project file.
+    m_ctx.getWorkspaceManager().claimOpenDocuments();
+    m_ctx.getWorkspaceManager().persistProjectFile(doc);
+    refreshTitleFor(doc);
+    promptRestartIfConfig(newPath);
     return true;
 }
 
@@ -488,10 +563,9 @@ void DocumentManager::applyReload(Document& doc, const bool keepUndo) {
     if (doc.isNew()) {
         return;
     }
-
-    // Reload using the document's currently-active encoding + EOL — the
-    // user already chose them (or they were detected at first load), so a
-    // re-detection on reload would reset their choice unexpectedly.
+    // Reload using the document's currently-active encoding + EOL — the user
+    // already chose them (or they were detected at first load), so re-detecting
+    // on reload would reset their choice unexpectedly.
     const auto loaded = DocumentIO::loadWithEncoding(doc.getFilePath(), doc.getEncoding(), doc.getEolMode());
     if (!loaded.has_value()) {
         wxLogError("%s", m_ctx.tr("messages.reloadFailed"));
@@ -504,10 +578,10 @@ void DocumentManager::applyReload(Document& doc, const bool keepUndo) {
     const int caret = editor->GetCurrentPos();
     const int firstVisible = editor->GetFirstVisibleLine();
 
-    // Keep the document's existing EOL — convert the loaded text to match
-    // it so the editor stays in the user-chosen line-ending mode. When
-    // keeping undo, group the text + EOL changes into one action so a single
-    // Undo restores the user's discarded version.
+    // Keep the document's existing EOL — convert the loaded text to match it so
+    // the editor stays in the user-chosen line-ending mode. When keeping undo,
+    // group the text + EOL changes into one action so a single Undo restores
+    // the user's discarded version.
     const auto eol = doc.getEolMode().toStc();
     if (keepUndo) {
         editor->BeginUndoAction();
@@ -526,143 +600,182 @@ void DocumentManager::applyReload(Document& doc, const bool keepUndo) {
     editor->GotoPos(std::min(caret, editor->GetLength()));
     editor->SetFirstVisibleLine(firstVisible);
 
-    doc.setModified(false);
+    doc.markSaved();
     doc.updateModTime();
-    updateTabTitle(doc);
+    refreshTitleFor(doc);
     editor->updateStatusBar();
-
     submitIntellisense(&doc, loaded->text.utf8_string());
 }
 
-void DocumentManager::reloadConfigIfMatches(const wxString& path) const {
-    // Reload the config tree only — menu/toolbar/sidebar text is not
-    // refreshed in place. Layout / locale tweaks land on the next FBIde
-    // launch (matches the language-change restart flow).
-    if (m_ctx.getConfigManager().reloadIfKnown(path)) {
-        m_ctx.getUIManager().updateSettings();
+void DocumentManager::promptRestartIfConfig(const std::filesystem::path& path) const {
+    // Saving an in-place edit of one of FBIde's own config files (theme,
+    // shortcuts, keywords, etc.) only takes effect on the next launch —
+    // hot-reloading was unreliable. Offer a restart, mirroring the
+    // language-change flow in GeneralPage.
+    if (!m_ctx.getConfigManager().isKnownConfig(path)) {
+        return;
+    }
+    const auto answer = wxMessageBox(
+        m_ctx.tr("messages.configRestartMessage"),
+        m_ctx.tr("messages.configRestartTitle"),
+        wxYES_NO | wxICON_QUESTION,
+        m_ctx.getUIManager().getMainFrame()
+    );
+    if (answer == wxYES) {
+        m_ctx.getApp().scheduleRestart();
     }
 }
 
 auto DocumentManager::saveAllFiles() -> bool {
-    for (auto& doc : m_documents) {
-        if (doc->isModified()) {
-            if (!saveFile(*doc)) {
-                return false;
-            }
-        }
-    }
-    return true;
+    return saveFiles(documentsInTabOrder());
+}
+
+auto DocumentManager::saveFiles(const std::vector<Document*>& docs) -> bool {
+    return std::ranges::all_of(docs, [this](auto* doc) {
+        // Saving a new file over an open one closes the other, which may be next.
+        return !contains(doc) || !doc->isModified() || saveFile(*doc);
+    });
 }
 
 auto DocumentManager::closeFile(Document& doc) -> bool {
-    if (doc.isModified()) {
+    if (!confirmClose({ &doc })) {
+        return false;
+    }
+    discardFile(doc);
+    return true;
+}
+
+auto DocumentManager::confirmClose(const std::vector<Document*>& docs) -> bool {
+    std::vector<Document*> wanted;
+    for (auto* doc : docs) {
+        if (!doc->isModified()) {
+            continue;
+        }
+        wxString message = m_ctx.tr("messages.fileModifiedFormat");
+        message.Replace("{file}", doc->getTitle());
         const auto result = wxMessageBox(
-            wxString::Format(m_ctx.tr("messages.fileModifiedFormat"), doc.getTitle()),
+            message,
             m_ctx.tr("messages.fileModifiedTitle"),
             wxYES_NO | wxCANCEL | wxICON_EXCLAMATION,
             m_ctx.getUIManager().getMainFrame()
         );
-
         if (result == wxCANCEL) {
             return false;
         }
         if (result == wxYES) {
-            if (!saveFile(doc)) {
-                return false;
-            }
+            wanted.push_back(doc);
         }
     }
+    return saveFiles(wanted);
+}
 
-    // Past the Cancel/Save prompt — the close is committed now. Drop the
-    // intellisense graph entry + completion context here (not before the prompt,
-    // so a cancelled close doesn't evict them and lose completion until re-parse).
+void DocumentManager::discardFile(Document& doc) {
+    // Only now that the close is certain: a cancelled one would lose completion
+    // until the next parse.
     closeDocumentIntellisense(&doc);
-    m_watcher->removeDocument(doc);
 
-    if (const auto idx = findPageIndex(doc); idx != wxNOT_FOUND) {
-        getNotebook()->DeletePage(static_cast<size_t>(idx));
+    // Capture the document's session state before its editor is torn down —
+    // project members only, so their scroll/cursor/folds survive to next open.
+    m_ctx.getWorkspaceManager().captureDocumentSession(doc);
+
+    // Tear down the editor/tab. A standalone document dies with its tab; a
+    // persistent project member survives (editor-less) under its node.
+    auto* project = doc.getProject();
+    closeEditor(doc);
+    if (project != nullptr && project->isEphemeral()) {
+        m_ctx.getWorkspaceManager().closeStandalone(&doc); // destroys the document
     }
 
-    std::erase_if(m_documents, [&doc](const auto& ptr) { return ptr.get() == &doc; });
-
-    // Sidebar: reflect post-close state. PAGE_CHANGED isn't always fired
-    // by AUI when the active page is removed, so push explicitly here.
-    // showSymbolsFor handles nullptr (clears) and dedups by shared_ptr.
+    // Reflect the post-close active document — PAGE_CHANGED isn't always fired
+    // by AUI when the active page is removed, so push explicitly. Refresh the
+    // workspace's ephemeral build context first (it drives the capabilities /
+    // config the consumers below read); showSymbolsFor handles nullptr (clears);
+    // onActiveDocumentChanged avoids a dangling cached pointer in the compiler
+    // manager.
+    m_ctx.getWorkspaceManager().onActiveDocumentChanged(getActive());
     m_ctx.getSideBarManager().showSymbolsFor(getActive());
-
-    // Same reason: tell the compiler manager which document is now
-    // active (or none). Otherwise its cached active-document pointer
-    // would dangle and the toolbar combobox / status-bar configuration
-    // cell would keep showing the closed document's selection.
     m_ctx.getCompilerManager().onActiveDocumentChanged(getActive());
 
-    // Update UI state when no documents remain
-    if (m_documents.empty()) {
-        m_ctx.getUIManager().setDocumentState(UIState::None);
-        m_ctx.getUIManager().updateTitle();
-        // Clear every per-document status-bar cell. Going through the
-        // handler (rather than hardcoded field indices) means the
-        // configuration-in-status-bar layout, which shifts the cells,
-        // gets cleared correctly too.
-        m_ctx.getUIManager().getStatusBar().clearDocumentFields();
+    // Update UI state when no tabs remain.
+    if (getCount() == 0) {
+        auto& ui = m_ctx.getUIManager();
+        ui.syncDocCommands();
+        ui.syncBuildCommands();
+        ui.updateTitle();
+        ui.clearDocumentStatus();
     }
-
-    return true;
 }
 
 auto DocumentManager::closeAllFiles() -> bool {
-    while (!m_documents.empty()) {
-        if (!closeFile(*m_documents.back())) {
-            return false;
-        }
-    }
-    return true;
+    return closeFiles(documentsInTabOrder());
 }
 
 auto DocumentManager::closeOtherFiles(const Document& keep) -> bool {
-    // Snapshot first — closeFile mutates m_documents.
-    std::vector<Document*> targets;
-    targets.reserve(m_documents.size());
-    for (const auto& doc : m_documents) {
-        if (doc.get() != &keep) {
-            targets.push_back(doc.get());
-        }
+    auto docs = documentsInTabOrder();
+    std::erase(docs, &keep);
+    return closeFiles(docs);
+}
+
+auto DocumentManager::closeFiles(const std::vector<Document*>& docs) -> bool {
+    if (!confirmClose(docs)) {
+        return false;
     }
-    for (auto* doc : targets) {
-        if (!closeFile(*doc)) {
-            return false;
+    // Look at the tabs again: saving may have closed some of `docs`.
+    for (auto* doc : documentsInTabOrder()) {
+        if (std::ranges::find(docs, doc) != docs.end()) {
+            discardFile(*doc);
         }
     }
     return true;
 }
 
-void DocumentManager::attachNotebook() {
-    auto* notebook = getNotebook();
-    notebook->Bind(wxEVT_AUINOTEBOOK_TAB_RIGHT_UP, &DocumentManager::onTabRightUp, this);
-    // Defer the watcher's first start until the event loop is running:
-    // `attachNotebook` runs during OnInit, and wxFileSystemWatcher wants a
-    // live loop. `start()` enumerates the open documents, so any restored by
-    // the session are registered when it fires.
-    CallAfter([this] { m_watcher->applyConfig(); });
+void DocumentManager::onDocumentTypeChanged(DocumentTypeChangedEvent& event) {
+    auto& doc = *event.getDocument();
+
+    // The shared ephemeral project's capabilities follow the active document's
+    // type, so a flip just needs a build-command + dropdown refresh — there is
+    // no per-document project to create or tear down. Re-point the ephemeral's
+    // build context first so syncBuildCommands sees the new capabilities.
+    m_ctx.getWorkspaceManager().onActiveDocumentChanged(getActive());
+    m_ctx.getUIManager().syncBuildCommands();
+    // The configuration dropdown tracks that same project, and a type
+    // flip fires no page-change event, so re-sync it explicitly.
+    m_ctx.getCompilerManager().onActiveDocumentChanged(getActive());
+
+    // The type override is project data — persist it to the `.fbp` (project
+    // members only; standalone files store it in their `.fbs` session).
+    m_ctx.getWorkspaceManager().persistProjectFile(doc);
+
+    if (doc.getType() == DocumentType::FreeBASIC) {
+        // Re-enter the FreeBASIC pipeline — submit the current buffer
+        // for intellisense so the symbol browser populates. View-less
+        // documents have no buffer; skip until a view attaches.
+        if (auto* editor = doc.getEditor(); editor != nullptr) {
+            submitIntellisense(&doc, editor->utf8Text());
+        }
+        return;
+    }
+    // Leaving FreeBASIC: drop any in-flight intellisense work, release
+    // the symbol table (frees the shared_ptr — workers may still hold
+    // a reference until they finish, which is fine), and clear the
+    // sub/function browser if this is the active document.
+    closeDocumentIntellisense(&doc);
+    doc.setSymbols(nullptr, {});
+    if (getActive() == &doc) {
+        m_ctx.getSideBarManager().showSymbolsFor(nullptr);
+    }
 }
 
 void DocumentManager::submitIntellisense(Document* doc, std::string content) {
-    if (m_intellisense != nullptr) {
-        refreshIntellisenseConfig();
-        m_intellisense->submit(doc, doc->getFilePath(), std::move(content));
-    }
+    refreshIntellisenseConfig();
+    intellisense().submit(doc, doc->getFilePath(), std::move(content));
 }
 
 void DocumentManager::requestCompletion(Document* doc, int pos, std::string prefix, std::size_t seq, int maxItems) {
-    if (m_intellisense != nullptr) {
-        m_intellisense->requestCompletion(doc, pos, std::move(prefix), seq, maxItems);
-    }
+    intellisense().requestCompletion(doc, pos, std::move(prefix), seq, maxItems);
 }
 
 void DocumentManager::rebuildKeywordCompletions() {
-    if (m_intellisense == nullptr) {
-        return;
-    }
     // Collect candidates from the Library / Constants / Preprocessor / Custom
     // keyword groups, in config order. The worker sorts and de-duplicates them
     // when composing the completion list — here we only gather and forward.
@@ -687,49 +800,20 @@ void DocumentManager::rebuildKeywordCompletions() {
     // Skip the push when the set is unchanged (e.g. a non-keyword setting changed).
     if (keywords != m_pushedKeywords) {
         m_pushedKeywords = keywords;
-        m_intellisense->setKeywords(std::move(keywords));
+        intellisense().setKeywords(std::move(keywords));
     }
 }
 
 void DocumentManager::refreshIntellisenseConfig() {
-    if (m_intellisense == nullptr) {
-        return;
-    }
-    auto& compilerMgr = m_ctx.getCompilerManager();
-    std::error_code ec;
-    const auto cwd = std::filesystem::current_path(ec);
-
-    // This runs on every submit (i.e. every edit-debounce), but the inputs only
-    // change on open/close/configuration changes. Skip the re-derivation unless
-    // a signature over those inputs changed: each FreeBASIC document's path and
-    // its resolved compiler config (command template + fbc path), plus the cwd.
-    // Capturing the resolved strings (not just the slug) also catches a Settings
-    // edit that mutates a config in place without changing the pinned slug.
-    std::string signature;
-    for (const auto& doc : m_documents) {
-        if (doc->getType() != DocumentType::FreeBASIC) {
-            continue;
-        }
-        const auto& cfg = compilerMgr.catalog().resolveByPinnedSlug(doc->getConfiguration());
-        signature += doc->isNew() ? std::string {} : doc->getFilePath().generic_string();
-        signature += '\n';
-        signature += cfg.compileCommand.utf8_string();
-        signature += '\n';
-        signature += cfg.path.generic_string();
-        signature += '\n';
-    }
-    signature += ec ? std::string {} : cwd.generic_string();
-    if (m_intellisenseConfigSig == signature) {
-        return;
-    }
-    m_intellisenseConfigSig = signature;
-
-    // The worker resolves every include against one global search-dir set, but
+    // This runs on every submit (i.e. every edit-debounce), but the result only
+    // changes on open/close/configuration changes. The worker is told only then.
+    //
+    // It resolves every include against one global search-dir set, but
     // the -i dirs and stock inc/ are per-document (each document's compiler
-    // configuration), and a relative -i anchors to its own document's folder —
-    // exactly as openInclude resolves them. Union the resolved dirs of every
-    // open FreeBASIC document: over-approximating is harmless for completion (it
-    // can only resolve more includes, never fewer), and keeps the worker's
+    // configuration), and a relative -i anchors to its own document's folder or
+    // project — exactly as openInclude resolves them. Union the resolved dirs of
+    // every open FreeBASIC document: over-approximating is harmless for completion
+    // (it can only resolve more includes, never fewer), and keeps the worker's
     // search-dir model unchanged.
     std::vector<std::filesystem::path> dirs;
     const auto add = [&dirs](std::filesystem::path dir) {
@@ -738,61 +822,41 @@ void DocumentManager::refreshIntellisenseConfig() {
             dirs.push_back(std::move(dir));
         }
     };
+    // Preprocessor defines for `#if` branch selection: the compiler's built-in
+    // __FB_* presence macros plus the -d command-line defines (lowercased to
+    // match the evaluator).
     std::unordered_set<std::string> defines;
-    for (const auto& doc : m_documents) {
+    auto& compiler = m_ctx.getCompilerManager();
+    const ProjectBase* seen = nullptr;
+    for (const auto* doc : documentsInTabOrder()) {
         if (doc->getType() != DocumentType::FreeBASIC) {
             continue;
         }
-        const auto& cfg = compilerMgr.catalog().resolveByPinnedSlug(doc->getConfiguration());
-        const auto base = doc->isNew() ? std::filesystem::path {} : doc->getFilePath().parent_path();
-        const auto args = CompileCommand::extractIncludesAndDefines(cfg.compileCommand);
-        // -i dirs: a relative one anchors to the document's folder (fbc's working
-        // dir); an unsaved document has no folder to anchor it to.
-        for (auto dir : args.includePaths) {
-            if (dir.is_relative()) {
-                if (base.empty()) {
-                    continue;
-                }
-                dir = base / dir;
-            }
-            add(std::move(dir));
+        const auto& project = m_ctx.getWorkspaceManager().getBuildProject(*doc->getProject());
+        if (!project.isEphemeral() && std::exchange(seen, &project) == &project) {
+            continue; // the same for all files of the project
         }
-        // The compiler's stock inc/ (sibling of its fbc binary).
-        if (!cfg.path.empty()) {
-            auto fbc = cfg.path;
-            if (fbc.is_relative()) {
-                fbc = toFsPath(m_ctx.getConfigManager().getAppDir()) / fbc;
-            }
-            add(fbc.parent_path() / "inc");
-        }
-
-        // Preprocessor defines for `#if` branch selection: the compiler's built-in
-        // __FB_* presence macros (probed once per compiler, cached) plus the -d
-        // command-line defines (already lowercased to match the evaluator).
-        for (const auto& builtin : compilerMgr.builtinDefines(cfg.path)) {
-            defines.insert(builtin);
-        }
-        for (auto& def : args.defines) {
-            defines.insert(std::move(def));
-        }
+        compiler.askSystem(project.getCompilerConfig(doc), [this] { refreshIntellisenseConfig(); });
+        auto inputs = compilerInputs(*doc);
+        std::ranges::for_each(inputs.includeDirs, add);
+        defines.merge(inputs.defines);
     }
-    if (!ec) {
+    std::error_code ec;
+    if (const auto cwd = std::filesystem::current_path(ec); !ec) {
         add(cwd);
     }
     if (dirs != m_includeSearchDirs) {
         m_includeSearchDirs = dirs;
-        m_intellisense->setIncludePaths(dirs);
+        intellisense().setIncludePaths(dirs);
     }
     if (defines != m_intellisenseDefines) {
         m_intellisenseDefines = defines;
-        m_intellisense->setDefines(defines);
+        intellisense().setDefines(defines);
     }
 }
 
 void DocumentManager::closeDocumentIntellisense(const Document* doc) {
-    if (m_intellisense != nullptr) {
-        m_intellisense->closeDocument(doc, doc->getFilePath());
-    }
+    intellisense().closeDocument(doc, doc->getFilePath());
 }
 
 void DocumentManager::onIntellisenseResult(wxThreadEvent& event) {
@@ -801,18 +865,30 @@ void DocumentManager::onIntellisenseResult(wxThreadEvent& event) {
     if (!contains(result.owner)) {
         return;
     }
-    // contains() takes const Document*; cast away to call setter.
+    // The worker hands the owner back as const; cast away to call the setter.
     auto* doc = const_cast<Document*>(result.owner); // NOLINT(cppcoreguidelines-pro-type-const-cast)
+
+    // A project member outlives its tab — drop a late result for a closed one.
+    if (!doc->hasView()) {
+        return;
+    }
 
     // Dim the editor's inactive #if branches from this fresh parse (read the own
     // table before it is moved into the document).
-    if (auto* editor = doc->getEditor(); editor != nullptr) {
+    auto* editor = doc->getEditor();
+    if (editor != nullptr) {
         editor->applyInactiveRanges(
             result.own ? result.own->getInactiveRanges() : std::vector<std::pair<int, int>> {}
         );
     }
 
     doc->setSymbols(std::move(result.own), std::move(result.imported));
+
+    // The caret may already sit on a block keyword whose scope only this table
+    // knows, or whose highlight was painted from the previous one.
+    if (editor != nullptr) {
+        editor->updateKeywordMatch();
+    }
 
     // Push to the sidebar only when this document is the active one — the
     // tree always reflects the focused editor.
@@ -891,148 +967,44 @@ void DocumentManager::showEditorContextMenu(Editor& editor, const wxPoint& scree
 }
 
 void DocumentManager::goToLocation(const std::filesystem::path& path, const int line) {
-    Document* target = path.empty() ? getActive() : openFile(path);
-    if (target != nullptr) {
+    Document* target = path.empty() ? getActive() : m_ctx.getWorkspaceManager().openFile(path);
+    if (target != nullptr && target->getEditor() != nullptr) {
         // Symbol/Location lines are 0-based; navigateToLine expects 1-based.
         target->getEditor()->navigateToLine(line + 1);
     }
 }
 
 void DocumentManager::onIntellisenseTrackedFiles(wxThreadEvent& event) {
-    if (m_watcher == nullptr) {
-        return;
+    if (m_watcher == nullptr || !m_watcher->isEnabled()) {
+        return; // refreshAutoReload asks for the paths again
     }
-    auto paths = event.GetPayload<std::vector<std::filesystem::path>>();
     // An include also open in a tab follows the open-document reload path; drop
     // it here so the closed-include watch never double-handles it.
-    std::erase_if(paths, [this](const std::filesystem::path& path) { return findByPath(path) != nullptr; });
+    // A project member without a tab is closed as far as watching is concerned.
+    std::unordered_set<wxString> open;
+    for (const auto* doc : documentsInTabOrder()) {
+        if (!doc->isNew()) {
+            open.insert(pathKey(doc->getFilePath()));
+        }
+    }
+    auto paths = event.GetPayload<std::vector<std::filesystem::path>>();
+    std::erase_if(paths, [&open](const std::filesystem::path& path) { return open.contains(pathKey(path)); });
     m_watcher->setIncludeWatches(std::move(paths));
 }
 
 void DocumentManager::reparseInclude(const std::filesystem::path& path) {
-    if (m_intellisense != nullptr) {
-        m_intellisense->refreshFile(path);
-    }
+    intellisense().refreshFile(path);
 }
 
 void DocumentManager::syncEditCommands() {
-    auto& cmd = m_ctx.getCommandManager();
-    const auto setForceDisabled = [&cmd](const CommandId id, const bool state) {
-        if (auto* entry = cmd.find(+id)) {
-            entry->setForceDisabled(state);
-        }
-    };
-
-    auto* doc = getActive();
-    const auto* editor = (doc != nullptr) ? doc->getEditor() : nullptr;
-    if (editor == nullptr) {
-        // No editor — leave broad `enabled` to applyState; clear our mask.
-        setForceDisabled(CommandId::Undo, false);
-        setForceDisabled(CommandId::Redo, false);
-        setForceDisabled(CommandId::Cut, false);
-        setForceDisabled(CommandId::Copy, false);
-        setForceDisabled(CommandId::Paste, false);
-        setForceDisabled(CommandId::SelectAll, false);
-        return;
-    }
-
-    const bool hasSelection = editor->GetSelectionEnd() > editor->GetSelectionStart();
-    const bool hasText = editor->GetTextLength() > 0;
-    const bool readOnly = editor->GetReadOnly();
-
-    setForceDisabled(CommandId::Undo, !editor->CanUndo());
-    setForceDisabled(CommandId::Redo, !editor->CanRedo());
-    setForceDisabled(CommandId::Cut, !(hasSelection && !readOnly));
-    setForceDisabled(CommandId::Copy, !hasSelection);
-    setForceDisabled(CommandId::Paste, !editor->CanPaste());
-    setForceDisabled(CommandId::SelectAll, !hasText);
+    // Thin forwarder — `CommandManager::syncEditCommands(doc)` owns
+    // the actual mask logic and the list of edit `CommandId`s. This
+    // entry point exists so callers that already hold a
+    // DocumentManager reference (Editor, UIManager, DocumentNotebook)
+    // don't have to chain through Context for the common
+    // "sync against the active doc" case.
+    m_ctx.getCommandManager().syncEditCommands(getActive());
 }
-
-void DocumentManager::onTabRightUp(wxAuiNotebookEvent& event) {
-    // Pop the menu on right-button *up*, not down: showing it on the down event
-    // leaves the paired button-up in flight, and wxGTK delivers that release into
-    // the freshly opened menu — dismissing it immediately (and, with the cursor
-    // over the first item, Close, taking the tab with it). By the up event the
-    // whole press/release cycle is complete, so the menu stays open. Don't Skip.
-    popupTabContextMenu(event.GetSelection());
-}
-
-void DocumentManager::popupTabContextMenu(const int pageIdx) {
-    auto* notebook = getNotebook();
-    if (pageIdx < 0 || pageIdx >= static_cast<int>(notebook->GetPageCount())) {
-        return;
-    }
-    const auto* page = notebook->GetPage(static_cast<size_t>(pageIdx));
-    auto* doc = findByPage(page);
-    if (doc == nullptr) {
-        return;
-    }
-
-    // Activate the right-clicked tab so commands dispatched via CommandIds
-    // act on it (Undo/Cut/etc target the active editor).
-    notebook->SetSelection(static_cast<size_t>(pageIdx));
-    syncEditCommands();
-
-    auto& cmd = m_ctx.getCommandManager();
-    const auto entryEnabled = [&cmd](const CommandId id) -> bool {
-        const auto* entry = cmd.find(+id);
-        return entry != nullptr && entry->isEnabled();
-    };
-
-    const bool hasOthers = m_documents.size() > 1;
-    const bool hasPath = !doc->isNew();
-    const auto path = doc->getFilePath();
-    Document* docPtr = doc;
-
-    std::error_code fsEc;
-    const bool fileOnDisk = hasPath && std::filesystem::exists(path, fsEc);
-
-    wxMenu menu;
-    menu.Append(+CommandId::Close, m_ctx.tr("commands.close.name"));
-    menu.Append(kTabCloseOthersId, m_ctx.tr("tabContext.closeOthers"))
-        ->Enable(hasOthers);
-    menu.AppendSeparator();
-    menu.Append(kTabShowInBrowserId, m_ctx.tr("tabContext.showInBrowser"))
-        ->Enable(hasPath);
-    menu.Append(kTabReloadFromDiskId, m_ctx.tr("tabContext.reloadFromDisk"))
-        ->Enable(fileOnDisk);
-    menu.AppendSeparator();
-    menu.Append(+CommandId::Undo, m_ctx.tr("commands.undo.name"))
-        ->Enable(entryEnabled(CommandId::Undo));
-    menu.Append(+CommandId::Redo, m_ctx.tr("commands.redo.name"))
-        ->Enable(entryEnabled(CommandId::Redo));
-    menu.AppendSeparator();
-    menu.Append(+CommandId::Cut, m_ctx.tr("commands.cut.name"))
-        ->Enable(entryEnabled(CommandId::Cut));
-    menu.Append(+CommandId::Copy, m_ctx.tr("commands.copy.name"))
-        ->Enable(entryEnabled(CommandId::Copy));
-    menu.Append(+CommandId::Paste, m_ctx.tr("commands.paste.name"))
-        ->Enable(entryEnabled(CommandId::Paste));
-    menu.Append(+CommandId::SelectAll, m_ctx.tr("commands.selectAll.name"))
-        ->Enable(entryEnabled(CommandId::SelectAll));
-
-    if (doc->getType() == DocumentType::FreeBASIC) {
-        menu.AppendSeparator();
-        menu.Append(+CommandId::Reformat, m_ctx.tr("commands.reformat.name"));
-    }
-
-    menu.Bind(wxEVT_MENU, [this, docPtr](const wxCommandEvent&) { closeOtherFiles(*docPtr); }, kTabCloseOthersId);
-    menu.Bind(wxEVT_MENU, [this, path](const wxCommandEvent&) {
-        if (auto* entry = m_ctx.getCommandManager().find(+CommandId::Browser)) {
-            entry->setChecked(true);
-        }
-        m_ctx.getSideBarManager().locateFile(toWxString(path)); }, kTabShowInBrowserId);
-    menu.Bind(wxEVT_MENU, [this, docPtr](const wxCommandEvent&) {
-        if (contains(docPtr)) {
-            reloadFromDisk(*docPtr);
-        } }, kTabReloadFromDiskId);
-
-    notebook->PopupMenu(&menu);
-}
-
-// ---------------------------------------------------------------------------
-// Life cycle
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // Sessions
@@ -1064,7 +1036,7 @@ void DocumentManager::newSession() {
     }
 
     startSession(path); // active from now; its file is written when it closes
-    m_ctx.getFileHistory().addFile(path);
+    m_ctx.getFileHistory().addFile(toFsPath(path));
 }
 
 void DocumentManager::saveSessionAs() {
@@ -1095,12 +1067,16 @@ void DocumentManager::saveSessionAs() {
     m_session = std::make_unique<FileSession>(m_ctx, newPath);
     m_session->activate();
     m_session->save();
-    m_ctx.getFileHistory().addFile(newPath);
+    m_ctx.getFileHistory().addFile(toFsPath(newPath));
 }
 
 void DocumentManager::closeSession() {
     m_session.reset();
 }
+
+// ---------------------------------------------------------------------------
+// Life cycle
+// ---------------------------------------------------------------------------
 
 auto DocumentManager::prepareToQuit() -> bool {
     if (getModifiedCount() == 0) {
@@ -1130,105 +1106,51 @@ auto DocumentManager::prepareToQuit() -> bool {
     // document just saved under a real name).
     m_session.reset();
 
-    // Discard all — close without prompting (already saved or user said NO)
-    while (!m_documents.empty()) {
-        auto& doc = *m_documents.back();
-        doc.setModified(false);
-        if (const auto idx = findPageIndex(doc); idx != wxNOT_FOUND) {
-            getNotebook()->DeletePage(static_cast<size_t>(idx));
-        }
-        m_documents.pop_back();
+    // Discard all — close every open tab without prompting (already saved, or
+    // the user chose not to). Documents are owned by their projects and are
+    // released at Context teardown.
+    for (auto* doc : documentsInTabOrder()) {
+        doc->markSaved();
+        closeEditor(*doc);
     }
 
-    m_ctx.getUIManager().setDocumentState(UIState::None);
+    auto& ui = m_ctx.getUIManager();
+    ui.syncDocCommands();
+    ui.syncBuildCommands();
     return true;
 }
 
 auto DocumentManager::getActive() const -> Document* {
-    const auto* notebook = getNotebook();
-    const auto sel = notebook->GetSelection();
-    if (sel == wxNOT_FOUND) {
-        return nullptr;
-    }
-    const auto* page = notebook->GetPage(static_cast<size_t>(sel));
-    return findByPage(page);
+    return m_notebook->activeDocument();
 }
 
+auto DocumentManager::getCount() const -> size_t {
+    return m_notebook != nullptr ? static_cast<size_t>(m_notebook->GetPageCount()) : 0;
+}
+
+auto DocumentManager::documentsInTabOrder() const -> std::vector<Document*> {
+    std::vector<Document*> result;
+    if (m_notebook == nullptr) {
+        return result;
+    }
+    const auto count = m_notebook->GetPageCount();
+    result.reserve(count);
+    for (size_t idx = 0; idx < count; idx++) {
+        if (auto* doc = m_notebook->documentForPage(m_notebook->GetPage(idx))) {
+            result.push_back(doc);
+        }
+    }
+    return result;
+}
+
+// Semantically mutating (changes the active tab) even though
+// notebook access goes through Unowned<>'s pointer operators.
+// NOLINTNEXTLINE(readability-make-member-function-const)
 void DocumentManager::setActive(Document* document) {
     if (!contains(document) || document == getActive()) {
         return;
     }
-    const auto idx = findPageIndex(*document);
-    if (idx != wxNOT_FOUND) {
-        getNotebook()->SetSelection(static_cast<size_t>(idx));
-    }
-}
-
-namespace {
-// Lexical path comparison for matching open documents to a path that was just
-// renamed or deleted in the IDE. std::filesystem::equivalent can't be used here:
-// after the operation the document's current (old) path no longer exists.
-auto normForCompare(const std::filesystem::path& path) -> wxString {
-    wxString str = toWxString(path);
-    while (str.length() > 1 && (str.Last() == '\\' || str.Last() == '/')) {
-        str.RemoveLast();
-    }
-    return wxFileName::IsCaseSensitive() ? str : str.Lower();
-}
-
-auto samePath(const std::filesystem::path& lhs, const std::filesystem::path& rhs) -> bool {
-    return normForCompare(lhs) == normForCompare(rhs);
-}
-
-auto underPath(const std::filesystem::path& child, const std::filesystem::path& parent) -> bool {
-    // Strictly nested: child begins with "parent<sep>". normForCompare yields
-    // native separators, so a single wxFILE_SEP_PATH check suffices.
-    return normForCompare(child).StartsWith(normForCompare(parent) + wxFILE_SEP_PATH);
-}
-} // namespace
-
-void DocumentManager::handleExternalRename(const std::filesystem::path& oldPath, const std::filesystem::path& newPath) {
-    const auto oldLen = normForCompare(oldPath).length();
-    for (const auto& docPtr : m_documents) {
-        auto& doc = *docPtr;
-        if (doc.isNew()) {
-            continue;
-        }
-        std::filesystem::path updated;
-        if (samePath(doc.getFilePath(), oldPath)) {
-            updated = newPath;
-        } else if (underPath(doc.getFilePath(), oldPath)) {
-            // Directory rename: keep the document below the new folder, preserving
-            // the remainder of its path (with its original case).
-            const wxString remainder = toWxString(doc.getFilePath()).Mid(oldLen);
-            updated = toFsPath(toWxString(newPath) + remainder);
-        } else {
-            continue;
-        }
-        // Re-point the watcher around the path change (mirrors saveFileAs).
-        m_watcher->removeDocument(doc);
-        doc.setFilePath(updated);
-        doc.updateModTime();
-        doc.dismissExternalNotification();
-        m_watcher->addDocument(doc);
-        updateTabTitle(doc);
-    }
-    updateActiveTabTitle(); // the active document may have moved
-}
-
-void DocumentManager::handleExternalDelete(const std::filesystem::path& path) {
-    // Collect first — closeFile mutates m_documents.
-    std::vector<Document*> victims;
-    for (const auto& docPtr : m_documents) {
-        auto& doc = *docPtr;
-        if (!doc.isNew() && (samePath(doc.getFilePath(), path) || underPath(doc.getFilePath(), path))) {
-            victims.push_back(&doc);
-        }
-    }
-    for (auto* doc : victims) {
-        doc->setModified(false); // the file is gone; close without prompting to save
-        closeFile(*doc);
-    }
+    m_notebook->selectDocument(*document);
 }
 
 auto DocumentManager::findByPath(const wxString& path) const -> Document* {
@@ -1245,87 +1167,76 @@ auto DocumentManager::findByPath(const std::filesystem::path& path) const -> Doc
         return nullptr;
     }
     std::error_code ec;
-    for (auto& doc : m_documents) {
+    for (auto* doc : m_ctx.getWorkspaceManager().documents()) {
         if (doc->isNew()) {
             continue;
         }
         // equivalent needs both paths to exist; a missing query matches nothing
         // (ec is set, the call returns false), which is the correct answer.
         if (std::filesystem::equivalent(doc->getFilePath(), path, ec)) {
-            return doc.get();
+            return doc;
         }
     }
     return nullptr;
 }
 
 auto DocumentManager::getModifiedCount() const -> size_t {
-    return static_cast<size_t>(std::ranges::count_if(m_documents, [](const auto& doc) {
+    const auto docs = m_ctx.getWorkspaceManager().documents();
+    return static_cast<size_t>(std::ranges::count_if(docs, [](const Document* doc) {
         return doc->isModified();
     }));
 }
 
 auto DocumentManager::findByEditor(const wxWindow* editor) const -> Document* {
-    for (auto& doc : m_documents) {
+    for (auto* doc : documentsInTabOrder()) {
         if (doc->getEditor() == editor) {
-            return doc.get();
-        }
-    }
-    return nullptr;
-}
-
-auto DocumentManager::findByPage(const wxWindow* page) const -> Document* {
-    for (auto& doc : m_documents) {
-        if (doc->getPage() == page) {
-            return doc.get();
+            return doc;
         }
     }
     return nullptr;
 }
 
 void DocumentManager::setMinimapVisible(const bool visible) {
-    for (const auto& doc : m_documents) {
+    for (auto* doc : documentsInTabOrder()) {
         doc->showMinimap(visible);
     }
 }
 
 auto DocumentManager::contains(const Document* doc) const -> bool {
-    return doc != nullptr
-        && std::ranges::find(m_documents, doc, &std::unique_ptr<Document>::get) != m_documents.end();
-}
-
-auto DocumentManager::findPageIndex(const Document& doc) const -> int {
-    const auto* notebook = m_ctx.getUIManager().getNotebook();
-    for (size_t idx = 0; idx < notebook->GetPageCount(); idx++) {
-        if (notebook->GetPage(idx) == doc.getPage()) {
-            return static_cast<int>(idx);
-        }
+    if (doc == nullptr) {
+        return false;
     }
-    return wxNOT_FOUND;
-}
-
-auto DocumentManager::getNotebook() const -> wxAuiNotebook* {
-    return m_ctx.getUIManager().getNotebook();
+    const auto docs = m_ctx.getWorkspaceManager().documents();
+    return std::ranges::find(docs, doc) != docs.end();
 }
 
 void DocumentManager::updateActiveTabTitle() const {
     if (const auto* doc = getActive()) {
-        updateTabTitle(*doc);
+        refreshTitleFor(*doc);
     }
 }
 
-void DocumentManager::updateTabTitle(const Document& doc) const {
-    const auto idx = findPageIndex(doc);
-    if (idx != wxNOT_FOUND) {
-        getNotebook()->SetPageText(static_cast<size_t>(idx), doc.getTitle());
+void DocumentManager::refreshTitleFor(const Document& doc) const {
+    // Tab text always reflects the doc; frame title only when the doc
+    // is the focused tab. Without the active-only guard, saveAllFiles
+    // walks the whole modified set and leaves the frame title pointing
+    // at whichever doc was saved last rather than the visible one.
+    m_notebook->updateTitle(doc);
+    if (&doc == getActive()) {
+        m_ctx.getUIManager().updateTitle();
     }
 }
+
+// ---------------------------------------------------------------------------
+// External-file watcher integration
+// ---------------------------------------------------------------------------
 
 void DocumentManager::refreshAutoReload() {
     m_watcher->applyConfig();
     // Re-enabling the watcher dropped its include watches; ask the worker to
     // re-post its tracked set so they rebuild without waiting for an edit.
-    if (m_watcher->isEnabled() && m_intellisense != nullptr) {
-        m_intellisense->resendTrackedFiles();
+    if (m_watcher->isEnabled()) {
+        intellisense().resendTrackedFiles();
     }
 }
 
@@ -1340,114 +1251,55 @@ void DocumentManager::flushExternalPending(Document& doc) {
 }
 
 void DocumentManager::refreshTabTitle(const Document& doc) const {
-    if (const auto idx = findPageIndex(doc); idx != wxNOT_FOUND) {
-        getNotebook()->SetPageText(static_cast<size_t>(idx), doc.getTitle());
-    }
+    m_notebook->updateTitle(doc);
 }
 
-// ---------------------------------------------------------------------------
-// Find / Replace
-// ---------------------------------------------------------------------------
-
-void DocumentManager::showFind() {
-    showFindDialog(false);
+auto DocumentManager::relocate(
+    const std::filesystem::path& oldPath, const std::filesystem::path& newPath, const std::function<bool()>& rename
+) -> bool {
+    std::vector<Document*> affected;
+    for (auto* doc : documentsInTabOrder()) {
+        if (!doc->isNew() && (samePath(doc->getFilePath(), oldPath) || underPath(doc->getFilePath(), oldPath))) {
+            affected.push_back(doc);
+        }
+    }
+    // Watches are keyed by path.
+    for (auto* doc : affected) {
+        m_watcher->removeDocument(*doc);
+    }
+    const bool renamed = m_watcher->withoutWatching(rename);
+    for (auto* doc : affected) {
+        // The projects have updated the paths of their own documents. One that can't
+        // have the file at its new place keeps the old path, but the document moves.
+        const auto moved = rebasePath(doc->getFilePath(), oldPath, newPath);
+        if (renamed && moved && (doc->getNode() == nullptr || !samePath(doc->getFilePath(), *moved))) {
+            if (doc->getNode() != nullptr) {
+                m_ctx.getWorkspaceManager().releaseDocument(*doc);
+            }
+            doc->setFilePath(*moved);
+        }
+        m_watcher->addDocument(*doc);
+        if (renamed) {
+            doc->dismissExternalNotification();
+            refreshTitleFor(*doc);
+        }
+    }
+    return renamed;
 }
 
-void DocumentManager::showReplace() {
-    showFindDialog(true);
-}
-
-void DocumentManager::findNext() {
-    auto* doc = getActive();
-    if (!doc) {
-        return;
+auto DocumentManager::deletePath(const std::filesystem::path& path, const std::function<bool()>& erase) -> bool {
+    if (!m_watcher->withoutWatching(erase)) {
+        return false;
     }
-    const auto text = m_findData.GetFindString();
-    if (text.empty()) {
-        showFindDialog(false);
-        return;
+    // Collect first — discardFile mutates the open-document set.
+    std::vector<Document*> victims;
+    for (auto* doc : documentsInTabOrder()) {
+        if (!doc->isNew() && (samePath(doc->getFilePath(), path) || underPath(doc->getFilePath(), path))) {
+            victims.push_back(doc);
+        }
     }
-    const bool forward = (m_findData.GetFlags() & wxFR_DOWN) != 0;
-    doc->getEditor()->findNext(text, m_findData.GetFlags(), forward);
-}
-
-void DocumentManager::gotoLine() {
-    auto* doc = getActive();
-    if (!doc) {
-        return;
+    for (auto* doc : victims) {
+        discardFile(*doc);
     }
-    const auto input = wxGetTextFromUser(
-        m_ctx.tr("dialogs.goto.prompt"),
-        m_ctx.tr("dialogs.goto.title"),
-        "",
-        m_ctx.getUIManager().getMainFrame()
-    );
-    if (!input.empty()) {
-        doc->getEditor()->gotoLine(input);
-    }
-}
-
-void DocumentManager::showFindDialog(const bool replace) {
-    auto* doc = getActive();
-    if (!doc) {
-        return;
-    }
-
-    // Single instance: raise the open dialog instead of stacking another.
-    // Find and Replace share the one slot — close it to switch modes.
-    if (m_findDialog != nullptr) {
-        m_findDialog->Raise();
-        m_findDialog->SetFocus();
-        return;
-    }
-
-    // Pre-fill with selection or word under cursor
-    if (const auto word = doc->getEditor()->getWordAtCursor(); !word.empty()) {
-        m_findData.SetFindString(word);
-    }
-
-    auto* frame = m_ctx.getUIManager().getMainFrame();
-    const int style = replace ? wxFR_REPLACEDIALOG : 0;
-    const auto title = replace ? m_ctx.tr("dialogs.replace.title") : m_ctx.tr("dialogs.find.title");
-
-    m_findDialog = make_unowned<wxFindReplaceDialog>(frame, &m_findData, title, style);
-    m_findDialog->PushEventHandler(this);
-    m_findDialog->Show();
-}
-
-void DocumentManager::onFindDialog(wxFindDialogEvent& event) {
-    auto* doc = getActive();
-    if (!doc) {
-        return;
-    }
-    const bool forward = (event.GetFlags() & wxFR_DOWN) != 0;
-    doc->getEditor()->findNext(event.GetFindString(), event.GetFlags(), forward);
-}
-
-void DocumentManager::onFindDialogNext(wxFindDialogEvent& event) {
-    onFindDialog(event);
-}
-
-void DocumentManager::onReplaceDialog(wxFindDialogEvent& event) {
-    auto* doc = getActive();
-    if (!doc) {
-        return;
-    }
-    doc->getEditor()->replaceNext(event.GetFindString(), event.GetReplaceString(), event.GetFlags());
-}
-
-void DocumentManager::onReplaceAllDialog(wxFindDialogEvent& event) {
-    auto* doc = getActive();
-    if (!doc) {
-        return;
-    }
-    doc->getEditor()->replaceAll(event.GetFindString(), event.GetReplaceString(), event.GetFlags());
-}
-
-void DocumentManager::onFindDialogClose(wxFindDialogEvent& event) {
-    if (auto* dlg = event.GetDialog()) {
-        dlg->PopEventHandler();
-        dlg->Destroy();
-    }
-    m_findDialog = nullptr;
+    return true;
 }

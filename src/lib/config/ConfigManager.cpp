@@ -138,7 +138,7 @@ namespace {
         if (!entry.is_regular_file(ec)) {
             continue;
         }
-        const auto ext = entry.path().extension().string();
+        const auto ext = toUtf8(entry.path().extension());
         for (const auto sv : exts) {
             if (ext == sv) {
                 files.emplace_back(entry.path());
@@ -178,10 +178,10 @@ auto ConfigManager::getAllThemes() const -> std::vector<wxString> {
     // but not ordered map; sort by basename in a separate pass.
     std::unordered_map<std::string, fs::path> byName;
     for (auto& path : bundle) {
-        byName[path.filename().string()] = std::move(path);
+        byName[toUtf8(path.filename())] = std::move(path);
     }
     for (auto& path : user) {
-        byName[path.filename().string()] = std::move(path);
+        byName[toUtf8(path.filename())] = std::move(path);
     }
     std::vector<fs::path> merged;
     merged.reserve(byName.size());
@@ -477,16 +477,16 @@ void ConfigManager::setCategoryPath(const Category category, const wxString& pat
     }
 
     const auto key = getCategoryName(category);
-    config()[wxString { key.data(), key.size() }] = relative(path);
+    config()[wxString { key.data(), key.size() }] = toWxString(relative(toFsPath(path)));
 
     load(category);
 }
 
 void ConfigManager::reloadConfig(const wxString& configPath) {
     // Runtime equivalent of `--config=PATH` — flip to explicit mode so
-    // subsequent strategy rebuilds (sub-categories, reloadIfKnown) stay
-    // `Direct`. Sub-categories already loaded under prior mode are
-    // unaffected here; full sub-category rebind is task #13 territory.
+    // subsequent strategy rebuilds (sub-categories) stay `Direct`.
+    // Sub-categories already loaded under prior mode are unaffected
+    // here; full sub-category rebind is task #13 territory.
     m_explicitConfig = true;
     auto& entry = m_categories.at(static_cast<std::size_t>(Category::Config));
     entry.strategy = buildStrategy(Category::Config, absolutePath(toFsPath(configPath)));
@@ -719,39 +719,19 @@ void ConfigManager::save(const Category category) const {
     cfg.Save(outStream, wxConvUTF8);
 }
 
-auto ConfigManager::reloadIfKnown(const wxString& path) -> bool {
-    const auto target = toFsPath(path);
+auto ConfigManager::isKnownConfig(const fs::path& path) const -> bool {
     for (std::size_t index = 0; index < CAT_COUNT; index++) {
         const auto& entry = m_categories.at(index);
-        // Trigger reload when the user touches either side of the
-        // layered pair — the bundle base (rare; usually requires elevated
-        // perms inside a bundle) or the writable overlay.
-        const bool baseMatch = samePath(target, entry.strategy.basePath());
+        // Match either side of the layered pair — bundle base or
+        // writable overlay; the user could have edited either.
+        const bool baseMatch = samePath(path, entry.strategy.basePath());
         const bool overlayMatch = entry.strategy.usesOverlay()
-                               && samePath(target, entry.strategy.overlayPath());
+                               && samePath(path, entry.strategy.overlayPath());
         if (baseMatch || overlayMatch) {
-            load(entry.category);
-            // if this was config, then reload all other files as well.
-            if (entry.category == Category::Config) {
-                for (std::size_t sub = 1; sub < CAT_COUNT; sub++) {
-                    load(m_categories.at(sub).category);
-                }
-                if (const auto themeRel = config().get_or("theme", ""); !themeRel.empty()) {
-                    m_theme.load(themePath(themeRel));
-                }
-            }
             return true;
         }
     }
-
-    // Theme reload requires a copied path — Theme::load(path) resets the
-    // object and then assigns the incoming path back into m_themePath.
-    if (const auto currentThemePath = m_theme.getPath(); samePath(target, toFsPath(currentThemePath))) {
-        m_theme.load(currentThemePath);
-        return true;
-    }
-
-    return false;
+    return samePath(path, toFsPath(m_theme.getPath()));
 }
 
 auto ConfigManager::isFirstRun() const -> bool {
@@ -860,7 +840,8 @@ auto ConfigManager::isEditorFile(const wxString& filename) -> bool {
     }
     // `session` (.fbs) and the hidden `plaintext` key (extensionless README/
     // LICENSE/… ) open in fbide but are kept out of the Open/Save dialog filters.
-    return matchesKey("session") || matchesKey("plaintext");
+    // Project files (.fbp) open in fbide too, but not as an editor document.
+    return matchesKey("session") || matchesKey("fbproject") || matchesKey("plaintext");
 }
 
 auto ConfigManager::documentTypeForPath(const std::filesystem::path& path) -> DocumentType {
@@ -885,16 +866,8 @@ auto ConfigManager::documentTypeForPath(const std::filesystem::path& path) -> Do
 // Path handling
 // ---------------------------------------------------------------------------
 
-auto ConfigManager::getAppDir() const -> wxString {
-    return toWxString(m_appDir);
-}
-
-auto ConfigManager::getIdeDir() const -> wxString {
-    return toWxString(m_ideDir);
-}
-
-auto ConfigManager::absolute(const wxString& pathName) const -> wxString {
-    return toWxString(absolutePath(toFsPath(pathName)));
+auto ConfigManager::absolute(const fs::path& pathName) const -> fs::path {
+    return absolutePath(pathName);
 }
 
 auto ConfigManager::absolutePath(const fs::path& rel) const -> fs::path {
@@ -941,8 +914,8 @@ namespace {
 }
 } // namespace
 
-auto ConfigManager::relative(const wxString& path) const -> wxString {
-    const auto abs = absolutePath(toFsPath(path));
+auto ConfigManager::relative(const fs::path& path) const -> fs::path {
+    const auto abs = absolutePath(path);
     // Candidate base dirs, in priority order:
     // - m_ideDir       — bundle resources.
     // - m_userDataDir  — writable equivalent of ide/. A path like
@@ -954,7 +927,7 @@ auto ConfigManager::relative(const wxString& path) const -> wxString {
     //                    side-by-side layouts.
     for (const auto* base : { &m_ideDir, &m_userDataDir, &m_appDir }) {
         if (const auto rel = makeRelative(*base, abs)) {
-            return toWxString(rel->generic_string());
+            return *rel;
         }
     }
     return path;

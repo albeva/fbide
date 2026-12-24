@@ -8,9 +8,10 @@
 #include "app/Context.hpp"
 #include "config/ConfigManager.hpp"
 #include "config/Version.hpp"
-#include "document/DocumentManager.hpp"
+#include "document/DocumentPath.hpp"
 #include "markdown/MarkdownView.hpp"
 #include "ui/controls/SmartBoxSizer.hpp"
+#include "workspace/WorkspaceManager.hpp"
 
 using namespace fbide;
 
@@ -55,7 +56,7 @@ void AboutDialog::create() {
         constexpr double ratio = 177.985 / 210.777;
         const wxSize logoSize(size, static_cast<int>(std::round(size / ratio))); // matches logo.svg's width / height
         const auto logo = wxBitmapBundle::FromSVGFile(
-            m_ctx.getConfigManager().absolute("logo.svg"), logoSize
+            toWxString(m_ctx.getConfigManager().absolute("logo.svg")), logoSize
         );
         if (logo.IsOk()) {
             const auto bitmap = make_unowned<wxStaticBitmap>(currentParent(), wxID_ANY, logo);
@@ -90,7 +91,7 @@ auto AboutDialog::loadAbout() const -> wxString {
     // ide/readme.md ships with {{...}} placeholders filled here at load time, so
     // the running binary — not a possibly-stale generated file — is the source
     // of truth (someone may swap fbide and keep an old ide/ folder beside it).
-    const auto path = m_ctx.getConfigManager().absolute("locales/about_" + locale + ".md");
+    const auto path = toWxString(m_ctx.getConfigManager().absolute(toFsPath("locales/about_" + locale + ".md")));
     wxString content;
     if (wxFile file(path); file.IsOpened()) {
         file.ReadAll(&content);
@@ -110,7 +111,7 @@ void AboutDialog::onLink(wxCommandEvent& event) {
         return;
     }
     // A bundled file (a license) — open it in an editor tab and close the dialog.
-    m_ctx.getDocumentManager().openFile(m_ctx.getConfigManager().absolute(url));
+    m_ctx.getWorkspaceManager().openFile(m_ctx.getConfigManager().absolute(toFsPath(url)));
     EndModal(wxID_OK);
 }
 

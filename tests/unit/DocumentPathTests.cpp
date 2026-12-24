@@ -52,6 +52,45 @@ TEST_F(DocumentPathTests, EmptyInputReturnsEmpty) {
     EXPECT_TRUE(canonicalizePath(fs::path {}).empty());
 }
 
+TEST_F(DocumentPathTests, KeyIsTheSameForEverySpelling) {
+    const TempDir dir;
+    const auto file = dir.touch("Hello.bas");
+    fs::create_directories(dir.path() / "sub");
+    EXPECT_EQ(pathKey(dir.path() / "sub" / ".." / "Hello.bas"), pathKey(file));
+    EXPECT_NE(pathKey(dir.touch("Other.bas")), pathKey(file));
+    if (!wxFileName::IsCaseSensitive()) {
+        EXPECT_EQ(pathKey(dir.path() / "hELLO.BAS"), pathKey(file));
+    }
+    std::error_code ec;
+    fs::create_symlink(file, dir.path() / "link.bas", ec);
+    if (!ec) { // needs special rights on Windows
+        EXPECT_EQ(pathKey(dir.path() / "link.bas"), pathKey(file));
+    }
+}
+
+TEST_F(DocumentPathTests, UnderPathIsStrictlyBelow) {
+    const auto root = fs::path { "/work" }.make_preferred();
+    EXPECT_TRUE(underPath(root / "demo" / "a.bas", root / "demo"));
+    EXPECT_TRUE(underPath("/work/demo/a.bas", root / "demo/")); // either separator
+    EXPECT_FALSE(underPath(root / "demo", root / "demo"));
+    EXPECT_FALSE(underPath(root / "demo/", root / "demo"));
+    EXPECT_FALSE(underPath(root / "demo2" / "a.bas", root / "demo"));
+    EXPECT_TRUE(underPath(root, "/"));
+    EXPECT_FALSE(underPath("/", "/"));
+    EXPECT_TRUE(samePath("/work/demo/", root / "demo"));
+    EXPECT_EQ(samePath(root / "Demo", root / "demo"), !wxFileName::IsCaseSensitive());
+}
+
+TEST_F(DocumentPathTests, RebaseFollowsARename) {
+    const auto root = fs::path { "/work" }.make_preferred();
+    const auto rebase = [&](const fs::path& path) { return rebasePath(root / path, root / "demo", root / "game"); };
+    EXPECT_EQ(rebase("demo"), root / "game");
+    EXPECT_EQ(rebase(fs::path { "demo" } / "Src" / "Main.bas"), root / "game" / "Src" / "Main.bas");
+    EXPECT_EQ(rebase("demo.fbp"), std::nullopt); // only starts with the same text
+    EXPECT_EQ(rebase("other"), std::nullopt);
+    EXPECT_EQ(rebasePath(root, root / "demo", root / "game"), std::nullopt);
+}
+
 TEST_F(DocumentPathTests, RelativePathBecomesAbsolute) {
     const TempDir dir;
     const auto file = dir.touch("hello.bas");
@@ -132,4 +171,13 @@ TEST_F(DocumentPathTests, ToFsPathAndBackRoundTrips) {
     const auto file = dir.touch("round.trip.bas");
     const auto wx = toWxString(file);
     EXPECT_EQ(toFsPath(wx), file);
+}
+
+TEST(PathConversionTests, ToUtf8KeepsCharactersOutsideTheCodePage) {
+    // Japanese + Czech + Cyrillic: no ANSI code page covers all three, so
+    // path::string() would throw on Windows.
+    const std::string text = "\xE6\x97\xA5/\xC5\xA5/\xD0\xBA.bas";
+    const auto path = toFsPath(wxString::FromUTF8(text));
+    EXPECT_EQ(toUtf8(path), text);
+    EXPECT_EQ(toUtf8(fs::path {}), "");
 }

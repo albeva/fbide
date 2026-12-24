@@ -23,6 +23,8 @@ ArtiProvider::ArtiProvider()
     { CommandId::Undo, XPM::undo_xpm },
     { CommandId::Redo, XPM::redo_xpm },
     { CommandId::Compile, XPM::compile_xpm },
+    { CommandId::Rebuild, XPM::rebuild_xpm },
+    { CommandId::Clean, XPM::clean_xpm },
     { CommandId::Run, XPM::run_xpm },
     { CommandId::CompileAndRun, XPM::compnrun_xpm },
     { CommandId::QuickRun, XPM::qrun_xpm },

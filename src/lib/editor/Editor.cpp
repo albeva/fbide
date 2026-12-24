@@ -58,7 +58,7 @@ constexpr int kChangeMarkersMask
 // text colour. The container range is free — the FB lexer sets no decorations.
 constexpr int kIndicOccurrenceBg = wxSTC_INDIC_CONTAINER;
 constexpr int kIndicOccurrenceText = wxSTC_INDIC_CONTAINER + 1;
-constexpr int kIndicKeywordBg = wxSTC_INDIC_CONTAINER + 2;
+constexpr int kIndicKeywordBg = Editor::kKeywordMatchIndicator;
 constexpr int kIndicKeywordText = wxSTC_INDIC_CONTAINER + 3;
 constexpr int kIndicInactive = wxSTC_INDIC_CONTAINER + 4; ///< Dim recolor for inactive #if branches.
 
@@ -149,12 +149,6 @@ Editor::Editor(
     Bind(wxEVT_STC_AUTOCOMP_CANCELLED, &Editor::onAutoCompDismissed, this);
     Bind(wxEVT_STC_AUTOCOMP_COMPLETED, &Editor::onAutoCompDismissed, this);
 
-    // Establish an initial baseline for the change tracker. Scintilla
-    // only fires `SAVEPOINTREACHED` on a *transition* into the clean
-    // state, so a brand-new editor (e.g. File → New) never gets one;
-    // without this seed, modify events would land on an empty
-    // `LineHistory` and produce no markers. A subsequent file load
-    // re-baselines through the SAVEPOINTREACHED path.
     if (!m_preview && m_changeTracking) {
         resnapshotChangeTracker();
     }
@@ -172,6 +166,11 @@ void Editor::applySettings() {
 
     Colourise(0, -1);
     Refresh();
+
+    // The document type decides whether a match applies and the theme which of
+    // its indicators are filled, so paint it afresh.
+    m_keywordMatchSpans.reset();
+    updateKeywordMatch();
 }
 
 void Editor::applyEditorSettings() {
@@ -656,8 +655,6 @@ void Editor::updateLineNumberMarginWidth() {
 void Editor::setDocType(const DocumentType type) {
     m_docType = type;
     applySettings();
-    // Status bar (type label) and menu-enable state (Compile/Run, etc.)
-    // both depend on the document type — refresh both now that it changed.
     updateStatusBar();
     updateDocumentState();
 }
@@ -678,6 +675,28 @@ auto Editor::getWordAtCursor() -> wxString {
         return GetTextRange(start, end);
     }
     return {};
+}
+
+auto Editor::getKeywordAtCursor() const -> wxString {
+    // wxSTC's position / word boundary helpers aren't const, so cast away
+    // const for the duration of this read-only query.
+    auto* self = const_cast<Editor*>(this);
+    const auto pos = self->GetCurrentPos();
+    const auto start = self->WordStartPosition(pos, true);
+    const auto end = self->WordEndPosition(pos, true);
+    auto keyword = self->GetTextRange(start, end).Strip(wxString::both);
+    keyword.MakeLower();
+
+    if (keyword.empty()) {
+        return {};
+    }
+
+    // Include '#' for preprocessor directives like #IFDEF
+    if (m_docType == DocumentType::FreeBASIC && start > 0 && self->GetCharAt(start - 1) == '#') {
+        keyword = "#" + keyword;
+    }
+
+    return keyword;
 }
 
 auto Editor::utf8Text() -> std::string {
@@ -1308,37 +1327,15 @@ void Editor::fillOccurrences(const wxString& word) {
 }
 
 void Editor::updateKeywordMatch() {
+    auto spans = keywordMatchSpans();
+    if (m_keywordMatchSpans == spans) {
+        return;
+    }
     clearKeywordMatch();
-    if (m_matchSuppressed || m_docType != DocumentType::FreeBASIC || m_documentManager == nullptr) {
-        return;
-    }
-    const auto* doc = m_documentManager->findByEditor(this);
-    if (doc == nullptr) {
-        return;
-    }
-    const auto symbols = doc->getSymbolTable();
-    if (symbols == nullptr) {
-        return;
-    }
-    const int pos = GetCurrentPos();
-    const std::vector<std::pair<int, int>>* spans = &symbols->matchBlockAt(pos);
-    if (spans->empty()) {
-        // `Return` is not a block keyword — detect it on the caret and match the
-        // enclosing procedure (opener + closer + the Return keyword itself).
-        const int start = WordStartPosition(pos, true);
-        const int end = WordEndPosition(pos, true);
-        if (end > start && isKeywordCategory(static_cast<ThemeCategory>(GetStyleAt(start)))
-            && GetTextRange(start, end).Lower() == "return") {
-            spans = &symbols->matchProcedureAt(pos, std::pair { start, end });
-        }
-    }
-    if (spans->empty()) {
-        return;
-    }
     const auto& wordHl = m_theme.getWordHighlight();
     const bool hasBg = wordHl.background.IsOk();
     const bool hasFg = wordHl.foreground.IsOk();
-    for (const auto& [from, to] : *spans) {
+    for (const auto& [from, to] : spans) {
         if (to <= from) {
             continue;
         }
@@ -1351,6 +1348,34 @@ void Editor::updateKeywordMatch() {
             IndicatorFillRange(from, to - from);
         }
     }
+    m_keywordMatchSpans = std::move(spans);
+}
+
+auto Editor::keywordMatchSpans() -> std::vector<std::pair<int, int>> {
+    if (m_matchSuppressed || m_docType != DocumentType::FreeBASIC || m_documentManager == nullptr) {
+        return {};
+    }
+    const auto* doc = m_documentManager->findByEditor(this);
+    if (doc == nullptr) {
+        return {};
+    }
+    const auto symbols = doc->getSymbolTable();
+    if (symbols == nullptr) {
+        return {};
+    }
+    const int pos = GetCurrentPos();
+    if (const auto& spans = symbols->matchBlockAt(pos); !spans.empty()) {
+        return spans;
+    }
+    // `Return` is not a block keyword — detect it on the caret and match the
+    // enclosing procedure (opener + closer + the Return keyword itself).
+    const int start = WordStartPosition(pos, true);
+    const int end = WordEndPosition(pos, true);
+    if (end > start && isKeywordCategory(static_cast<ThemeCategory>(GetStyleAt(start)))
+        && GetTextRange(start, end).Lower() == "return") {
+        return symbols->matchProcedureAt(pos, std::pair { start, end });
+    }
+    return {};
 }
 
 void Editor::clearKeywordMatch() {
@@ -1386,10 +1411,13 @@ void Editor::updateDocumentState() const {
     if (m_uiManager == nullptr) {
         return;
     }
-    const auto state = m_docType == DocumentType::FreeBASIC
-                         ? UIState::FocusedValidSourceFile
-                         : UIState::FocusedUnknownFile;
-    m_uiManager->setDocumentState(state);
+    // Doc-bound commands (Save / Comment / Subs / Format / …) follow
+    // the active document's type. Build commands follow the active
+    // *project*'s capabilities — refresh both because focus changes
+    // can collide with active-tab switches that didn't fire their
+    // own page-change event yet.
+    m_uiManager->syncDocCommands();
+    m_uiManager->syncBuildCommands();
 }
 
 void Editor::onFocus(wxFocusEvent& event) {
@@ -1502,6 +1530,10 @@ void Editor::onModified(wxStyledTextEvent& event) {
     if ((mod & (wxSTC_MOD_INSERTTEXT | wxSTC_MOD_DELETETEXT | wxSTC_PERFORMED_UNDO | wxSTC_PERFORMED_REDO)) == 0) {
         return;
     }
+
+    // Scintilla shifts, stretches or drops indicators along with the text, so
+    // what the keyword match last painted no longer describes the buffer.
+    m_keywordMatchSpans.reset();
 
     // A genuine user edit disables match highlighting until the next navigation
     // (arrow key / mouse click). Edits made by the on-type transformer run with

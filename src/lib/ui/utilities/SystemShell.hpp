@@ -21,11 +21,6 @@ public:
     /// the containing folder.
     static void revealInFileManager(const wxString& path);
 
-    /// Move `path` (file or directory) to the OS recycle bin / trash. Returns
-    /// false when the platform has no trash support or the operation failed —
-    /// the caller may then fall back to a permanent delete.
-    [[nodiscard]] static auto moveToTrash(const wxString& path) -> bool;
-
     /// Open the native file-properties dialog for `path`. No-op where
     /// unsupported; gate the menu entry on `propertiesSupported`.
     static void showProperties(const wxString& path);

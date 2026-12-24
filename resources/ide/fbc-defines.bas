@@ -1,19 +1,19 @@
 '' Built-in #define probe for FBIde intellisense.
 ''
-'' FBIde compiles this with `fbc -c` at startup and captures the `FBDEF <name>`
-'' lines emitted by #print — those name the compiler's predefined symbols for the
-'' active target. The intellisense preprocessor evaluator uses them (plus -d
+'' FBIde runs `fbc -v -pp` on this once per compiler and system, and captures the
+'' `FBDEF <name>` lines emitted by #print — those name the compiler's predefined
+'' symbols for that system. The intellisense preprocessor evaluator uses them (plus -d
 '' command-line defines) to decide which `#if`/`#ifdef` branches are live.
 ''
 '' Only *presence* macros are probed: operating-system and architecture symbols,
-'' each defined solely on its target, so an absent one means "not this target".
+'' each defined solely on its system, so an absent one means "not this system".
 '' Value macros (__FB_VERSION__, __FB_OUT_*__, __FB_OPTION_*__, …) are always
 '' defined and would mislead a value check, so they are intentionally omitted.
 ''
 '' Keep this list in sync with kKnownBuiltins in PpConditional.cpp. This file is
 '' never compiled into a user program.
 
-'' --- operating system / platform ---
+'' --- operating system ---
 #ifdef __FB_UNIX__
     #print FBDEF __FB_UNIX__
 #endif

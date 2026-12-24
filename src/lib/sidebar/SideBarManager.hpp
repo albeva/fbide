@@ -13,6 +13,7 @@ class Document;
 class FileBrowser;
 class FileSession;
 class SymbolBrowserPanel;
+class ProjectTreeView;
 
 /**
  * Populates the Browser sidebar notebook with tabs (Browse Files,
@@ -67,6 +68,28 @@ public:
     /// box. Bound to the "Show Subs" command (F2).
     void showSymbolBrowser();
 
+    /// Insert a tree view of the open project, and of those that it uses, as the
+    /// first sidebar tab, select it, and reveal the Browser pane. Called by `WorkspaceManager` when a
+    /// persistent project is loaded.
+    void showProjectTree();
+
+    /// Delete the project tree view tab (destroying the view). Called by
+    /// `WorkspaceManager` when the persistent project closes. No-op when
+    /// no project tree is shown.
+    void hideProjectTree();
+
+    /// Bring the project tree up to date after the project's name or tree
+    /// changed. No-op when no project tree is shown.
+    void refreshProjectTree();
+
+    /// A file of the open project was saved.
+    void projectFileSaved();
+
+    /// Capture the project tree's expanded folders + selected node into the
+    /// project session. No-op when no project tree is shown. Called by
+    /// `WorkspaceManager::saveProjectSession`.
+    void captureProjectSession();
+
     /// Store the sidebar's session state — the active tab plus the file browser's
     /// tree state — into `session` (through its config + path mapping). The
     /// session layer calls only this.
@@ -84,8 +107,7 @@ private:
     wxAuiNotebook* m_notebook = nullptr;       ///< Non-owning pointer into the sidebar notebook (owned by the frame).
     Unowned<FileBrowser> m_fileBrowser;        ///< Browse Files tab (self-manages its filesystem watch).
     Unowned<SymbolBrowserPanel> m_symbolPanel; ///< Sub/Function tab (filter box + tree).
-    int m_subFunctionPage = wxNOT_FOUND;       ///< Cached page index of the Sub/Function tab.
-    int m_browseFilesPage = wxNOT_FOUND;       ///< Cached page index of the Browse Files tab.
+    Unowned<ProjectTreeView> m_projectTree;    ///< Project tree tab — present only while a project is open.
 };
 
 } // namespace fbide

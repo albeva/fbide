@@ -17,14 +17,17 @@
 #include "document/DocumentManager.hpp"
 #include "document/DocumentPath.hpp"
 #include "editor/Editor.hpp"
+#include "editor/EditorSearchService.hpp"
 #include "format/FormatDialog.hpp"
 #include "format/QuickFormat.hpp"
 #include "help/HelpManager.hpp"
 #include "settings/SettingsDialog.hpp"
 #include "sidebar/SideBarManager.hpp"
+#include "ui/CompilerLog.hpp"
 #include "ui/UIManager.hpp"
 #include "ui/utilities/SystemShell.hpp"
 #include "update/UpdateManager.hpp"
+#include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
 
 // clang-format off
@@ -39,6 +42,8 @@ wxBEGIN_EVENT_TABLE(CommandManager, wxEvtHandler)
     EVT_MENU(+CommandId::SaveAll,      CommandManager::onSaveAll)
     EVT_MENU(+CommandId::Close,        CommandManager::onClose)
     EVT_MENU(+CommandId::CloseAll,     CommandManager::onCloseAll)
+    EVT_MENU(+CommandId::NewProject,   CommandManager::onNewProject)
+    EVT_MENU(+CommandId::CloseProject, CommandManager::onCloseProject)
     EVT_MENU(+CommandId::NewWindow,    CommandManager::onNewWindow)
     EVT_MENU(+CommandId::Quit,         CommandManager::onQuit)
     EVT_MENU(+CommandId::SessionNew,    CommandManager::onSessionNew)
@@ -78,6 +83,9 @@ wxBEGIN_EVENT_TABLE(CommandManager, wxEvtHandler)
     EVT_MENU(+CommandId::CompileAndRun, CommandManager::onCompileAndRun)
     EVT_MENU(+CommandId::Run,           CommandManager::onRun)
     EVT_MENU(+CommandId::QuickRun,      CommandManager::onQuickRun)
+    EVT_MENU(+CommandId::CompileFile,   CommandManager::onCompileFile)
+    EVT_MENU(+CommandId::Rebuild,       CommandManager::onRebuild)
+    EVT_MENU(+CommandId::Clean,         CommandManager::onClean)
     EVT_MENU(+CommandId::KillProcess,   CommandManager::onKillProcess)
     EVT_MENU(+CommandId::CmdPrompt,     CommandManager::onCmdPrompt)
     EVT_MENU(+CommandId::Parameters,    CommandManager::onParameters)
@@ -103,12 +111,15 @@ CommandManager::CommandManager(Context& ctx)
         CommandEntry { .name="menus.help",   .kind = wxITEM_DROPDOWN },
         // commands
         CommandEntry { .id = +CommandId::About,            .name="about" },
+        CommandEntry { .id = +CommandId::Clean,            .name="clean" },
         CommandEntry { .id = +CommandId::Close,            .name="close" },
         CommandEntry { .id = +CommandId::CloseAll,         .name="closeAll" },
+        CommandEntry { .id = +CommandId::CloseProject,     .name="closeProject", .enabled = false },
         CommandEntry { .id = +CommandId::CmdPrompt,        .name="cmdPrompt" },
         CommandEntry { .id = +CommandId::Comment,          .name="comment" },
         CommandEntry { .id = +CommandId::Compile,          .name="compile" },
         CommandEntry { .id = +CommandId::CompileAndRun,    .name="compileAndRun" },
+        CommandEntry { .id = +CommandId::CompileFile,      .name="compileFile" },
         CommandEntry { .id = +CommandId::CompilerLog,      .name="compilerLog" },
         CommandEntry { .id = +CommandId::Configuration,    .name="configuration", .kind = wxITEM_DROPDOWN },
         CommandEntry { .id = +CommandId::Copy,             .name="copy" },
@@ -125,6 +136,7 @@ CommandManager::CommandManager(Context& ctx)
         CommandEntry { .id = +CommandId::IndentDecrease,   .name="indentDec" },
         CommandEntry { .id = +CommandId::IndentIncrease,   .name="indentInc" },
         CommandEntry { .id = +CommandId::New,              .name="new" },
+        CommandEntry { .id = +CommandId::NewProject,       .name="newProject" },
         CommandEntry { .id = +CommandId::NewWindow,        .name="newWindow" },
         CommandEntry { .id = +CommandId::Open,             .name="open" },
         CommandEntry { .id = +CommandId::Parameters,       .name="parameters" },
@@ -133,6 +145,7 @@ CommandManager::CommandManager(Context& ctx)
         CommandEntry { .id = +CommandId::QuickRun,         .name="quickRun" },
         CommandEntry { .id = +CommandId::KillProcess,      .name="killProcess" },
         CommandEntry { .id = +CommandId::Quit,             .name="quit"  },
+        CommandEntry { .id = +CommandId::Rebuild,          .name="rebuild" },
         CommandEntry { .id = +CommandId::RecentFiles,      .name="recentFiles", .kind = wxITEM_DROPDOWN },
         CommandEntry { .id = +CommandId::ClearRecentFiles, .name="clearRecentFiles" },
         CommandEntry { .id = +CommandId::Redo,             .name="redo" },
@@ -173,6 +186,39 @@ void CommandManager::initializeCommands() {
     }
 }
 
+void CommandManager::syncEditCommands(const Document* active) {
+    const auto setForceDisabled = [this](const CommandId id, const bool state) {
+        if (auto* entry = find(+id)) {
+            entry->setForceDisabled(state);
+        }
+    };
+
+    const auto* editor = (active != nullptr) ? active->getEditor() : nullptr;
+    if (editor == nullptr) {
+        // No editor — leave the broad enable to `applyState`; clear
+        // every per-editor mask bit so previously-disabled commands
+        // aren't stuck off.
+        setForceDisabled(CommandId::Undo, false);
+        setForceDisabled(CommandId::Redo, false);
+        setForceDisabled(CommandId::Cut, false);
+        setForceDisabled(CommandId::Copy, false);
+        setForceDisabled(CommandId::Paste, false);
+        setForceDisabled(CommandId::SelectAll, false);
+        return;
+    }
+
+    const bool hasSelection = editor->GetSelectionEnd() > editor->GetSelectionStart();
+    const bool hasText = editor->GetTextLength() > 0;
+    const bool readOnly = editor->GetReadOnly();
+
+    setForceDisabled(CommandId::Undo, !editor->CanUndo());
+    setForceDisabled(CommandId::Redo, !editor->CanRedo());
+    setForceDisabled(CommandId::Cut, !(hasSelection && !readOnly));
+    setForceDisabled(CommandId::Copy, !hasSelection);
+    setForceDisabled(CommandId::Paste, !editor->CanPaste());
+    setForceDisabled(CommandId::SelectAll, !hasText);
+}
+
 void CommandManager::onAnyEvent(wxCommandEvent& event) {
     event.Skip();
 
@@ -204,7 +250,7 @@ void CommandManager::onNew(wxCommandEvent&) {
 }
 
 void CommandManager::onOpen(wxCommandEvent&) {
-    m_ctx.getDocumentManager().openFile();
+    m_ctx.getWorkspaceManager().openFile();
 }
 
 void CommandManager::onSave(wxCommandEvent&) {
@@ -233,6 +279,14 @@ void CommandManager::onCloseAll(wxCommandEvent&) {
     m_ctx.getDocumentManager().closeAllFiles();
 }
 
+void CommandManager::onNewProject(wxCommandEvent&) {
+    m_ctx.getWorkspaceManager().newProject();
+}
+
+void CommandManager::onCloseProject(wxCommandEvent&) {
+    m_ctx.getWorkspaceManager().closeProject();
+}
+
 void CommandManager::onNewWindow(wxCommandEvent&) {
     const auto exe = wxStandardPaths::Get().GetExecutablePath();
     wxExecute("\"" + exe + "\" --new-window");
@@ -257,7 +311,7 @@ void CommandManager::onSessionClose(wxCommandEvent&) {
 void CommandManager::onFileHistory(wxCommandEvent& event) {
     const auto idx = static_cast<size_t>(event.GetId() - wxID_FILE1);
     if (const auto file = m_ctx.getFileHistory().getFile(idx)) {
-        m_ctx.getDocumentManager().openFile(*file);
+        m_ctx.getWorkspaceManager().openFile(*file);
     }
 }
 
@@ -280,7 +334,9 @@ void CommandManager::onCut(wxCommandEvent&) {
 }
 
 void CommandManager::onCopy(wxCommandEvent&) {
-    if (auto* doc = m_ctx.getDocumentManager().getActive()) {
+    if (auto& log = m_ctx.getUIManager().getCompilerLog(); log.HasFocus()) {
+        log.Copy();
+    } else if (auto* doc = m_ctx.getDocumentManager().getActive()) {
         doc->getEditor()->Copy();
     }
 }
@@ -292,7 +348,9 @@ void CommandManager::onPaste(wxCommandEvent&) {
 }
 
 void CommandManager::onSelectAll(wxCommandEvent&) {
-    if (auto* doc = m_ctx.getDocumentManager().getActive()) {
+    if (auto& log = m_ctx.getUIManager().getCompilerLog(); log.HasFocus()) {
+        log.SelectAll();
+    } else if (auto* doc = m_ctx.getDocumentManager().getActive()) {
         doc->getEditor()->SelectAll();
     }
 }
@@ -328,19 +386,19 @@ void CommandManager::onUncomment(wxCommandEvent&) {
 }
 
 void CommandManager::onFind(wxCommandEvent&) {
-    m_ctx.getDocumentManager().showFind();
+    m_ctx.getEditorSearchService().showFind();
 }
 
 void CommandManager::onFindNext(wxCommandEvent&) {
-    m_ctx.getDocumentManager().findNext();
+    m_ctx.getEditorSearchService().findNext();
 }
 
 void CommandManager::onReplace(wxCommandEvent&) {
-    m_ctx.getDocumentManager().showReplace();
+    m_ctx.getEditorSearchService().showReplace();
 }
 
 void CommandManager::onGotoLine(wxCommandEvent&) {
-    m_ctx.getDocumentManager().gotoLine();
+    m_ctx.getEditorSearchService().gotoLine();
 }
 
 void CommandManager::onSettings(wxCommandEvent&) {
@@ -372,7 +430,7 @@ void CommandManager::onMinimap(wxCommandEvent& event) {
 }
 
 void CommandManager::onCompilerLog(wxCommandEvent&) {
-    m_ctx.getCompilerManager().showCompilerLog();
+    m_ctx.getUIManager().showCompilerLog();
 }
 
 void CommandManager::onCompile(wxCommandEvent&) {
@@ -391,6 +449,18 @@ void CommandManager::onQuickRun(wxCommandEvent&) {
     m_ctx.getCompilerManager().quickRun();
 }
 
+void CommandManager::onCompileFile(wxCommandEvent&) {
+    m_ctx.getCompilerManager().compileFile();
+}
+
+void CommandManager::onRebuild(wxCommandEvent&) {
+    m_ctx.getCompilerManager().rebuild();
+}
+
+void CommandManager::onClean(wxCommandEvent&) {
+    m_ctx.getCompilerManager().clean();
+}
+
 void CommandManager::onKillProcess(wxCommandEvent&) {
     m_ctx.getCompilerManager().killProcess();
 }
@@ -404,29 +474,35 @@ void CommandManager::onCmdPrompt(wxCommandEvent&) {
         if (std::filesystem::is_directory(parent, ec)) {
             dir = toWxString(parent);
         }
+    } else if (const auto* open = m_ctx.getWorkspaceManager().getProject(); doc == nullptr && open != nullptr) {
+        dir = toWxString(open->getRoot()->path);
     }
     // Resolve which configuration's terminal launcher to invoke: the
-    // active doc's pinned config when there's a FreeBASIC source open,
+    // active doc's or the open project's when there is one,
     // otherwise the catalog's active config. Fall back to the platform
     // default when the resolved terminal field is empty.
-    const auto pinned = (doc != nullptr && doc->getType() == DocumentType::FreeBASIC)
-                          ? doc->getConfiguration()
-                          : std::optional<wxString> {};
-    const auto& cfg = m_ctx.getCompilerManager().catalog().resolveByPinnedSlug(pinned);
+    const auto* project = m_ctx.getWorkspaceManager().getActiveProject();
+    const auto& cfg = project != nullptr
+                        ? project->getCompilerConfig(doc)
+                        : m_ctx.getCompilerManager().catalog().resolveByPinnedSlug(std::nullopt);
     const auto terminal = cfg.terminal.IsEmpty() ? ConfigManager::getTerminal() : cfg.terminal;
     SystemShell::openTerminal(dir, terminal);
 }
 
 void CommandManager::onParameters(wxCommandEvent&) {
+    auto* project = m_ctx.getWorkspaceManager().getActiveProject();
+    if (project == nullptr) {
+        return;
+    }
     wxTextEntryDialog dlg(
         m_ctx.getUIManager().getMainFrame(),
         m_ctx.tr("dialogs.runParams.prompt"),
-        m_ctx.tr("dialogs.settings.themes.nameDialogTitle"),
-        m_parameters,
+        m_ctx.tr("dialogs.runParams.title"),
+        project->getParameters(),
         wxOK | wxCANCEL
     );
     if (dlg.ShowModal() == wxID_OK) {
-        m_parameters = dlg.GetValue();
+        project->setParameters(dlg.GetValue());
     }
 }
 

@@ -23,7 +23,7 @@ namespace {
 /// One associable document type. `iconIndex` is the position of its icon in the
 /// executable's icon resources. Those are sorted by name in the PE (see
 /// src/lib/rc/app.rc), so the order is: appicon=0, doc_bas=1, doc_bi=2,
-/// doc_fbs=3. Keep this in sync with app.rc if the icon names change.
+/// doc_fbp=3, doc_fbs=4. Keep this in sync with app.rc if the icon names change.
 struct DocType {
     const char* ext;     ///< extension, e.g. ".bas"
     const char* progId;  ///< per-user ProgID, e.g. "FBIde.bas"
@@ -31,10 +31,11 @@ struct DocType {
     int iconIndex;       ///< icon index into the exe's resources
 };
 
-constexpr std::array<DocType, 3> kDocTypes { {
+constexpr std::array<DocType, 4> kDocTypes { {
     { ".bas", "FBIde.bas", "FreeBASIC Source File", 1 },
     { ".bi", "FBIde.bi", "FreeBASIC Header File", 2 },
-    { ".fbs", "FBIde.fbs", "FBIde Session", 3 },
+    { ".fbp", "FBIde.fbp", "FBIde Project", 3 },
+    { ".fbs", "FBIde.fbs", "FBIde Session", 4 },
 } };
 
 /// Create `path` under HKCU if needed and set value `name` to `value`, but only
