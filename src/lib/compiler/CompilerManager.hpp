@@ -236,9 +236,8 @@ private:
     void endBuild(const wxString& status);
     void failBuild(const wxString& status);
 
-    /// Whether the commands of the build of `project` may run. Asks the user when one is new. False
-    /// also when `open` isn't the open project any more after that.
-    [[nodiscard]] auto mayRunCommands(const Project& open, const Project& project, const BuildCommands& commands) const -> bool;
+    /// Whether the system can run `commands` of `project`. Tells the user when it can't.
+    [[nodiscard]] auto checkCommands(const Project& project, const BuildCommands& commands) const -> bool;
 
     /// Delete what builds of `project` have made, and say so. The caller has the
     /// lock. False when a file could not be deleted.

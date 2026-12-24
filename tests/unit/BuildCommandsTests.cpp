@@ -28,7 +28,6 @@ protected:
         m_catalog = std::make_unique<CompilerConfigCatalog>(*m_config);
         m_catalog->reload();
         m_project = std::make_unique<Project>(*m_catalog, *m_config, "demo", m_root);
-        m_store = m_root / "commands.local.ini";
     }
 
     void TearDown() override {
@@ -50,7 +49,6 @@ protected:
     }
 
     fs::path m_root;
-    fs::path m_store;
     std::unique_ptr<ConfigManager> m_config;
     std::unique_ptr<CompilerConfigCatalog> m_catalog;
     std::unique_ptr<Project> m_project;
@@ -59,14 +57,12 @@ protected:
 
 TEST_F(BuildCommandsTests, CommandsOfTheTarget) {
     EXPECT_TRUE(commands().empty());
-    EXPECT_TRUE(commands().textsToAgree().empty());
 
     m_settings.defaults.before = "make <$target> <$system>";
     m_settings.defaults.after = "copy <$name>";
     m_settings.defaults.name = "app";
     EXPECT_EQ(commands("Fast").before, "make Fast win64");
     EXPECT_EQ(commands("Fast").after, "copy app");
-    EXPECT_EQ(commands().textsToAgree(), (std::vector<wxString> { commands().before, "copy app" }));
 }
 
 TEST_F(BuildCommandsTests, Variables) {
@@ -82,35 +78,6 @@ TEST_F(BuildCommandsTests, Variables) {
     EXPECT_EQ(values["FBIDE_SYSTEM"], "win64");
     EXPECT_EQ(values["FBIDE_FBC"], native(m_root / "fb/fbc.exe"));
     EXPECT_EQ(all.directory, m_root);
-}
-
-TEST_F(BuildCommandsTests, ValuesOfTheVariablesInACommand) {
-    using Texts = std::vector<wxString>;
-    m_settings.defaults.before = "%fbide_Target% x";
-    m_settings.defaults.after = "echo $FBIDE_SYSTEM";
-    EXPECT_EQ(commands("make").textsToAgree(), (Texts { "%fbide_Target% x\nFBIDE_TARGET=make", "echo $FBIDE_SYSTEM\nFBIDE_SYSTEM=win64" }));
-    EXPECT_EQ(commands("evil").textsToAgree()[0], "%fbide_Target% x\nFBIDE_TARGET=evil");
-
-    // A command that doesn't name it may still start a script that does.
-    m_settings.defaults.after = "pack";
-#ifdef __WXMSW__
-    EXPECT_EQ(commands("a & calc").textsToAgree()[1], "pack\nFBIDE_TARGET=a & calc");
-#else
-    EXPECT_EQ(commands("a & calc").textsToAgree()[1], "pack");
-#endif
-    m_settings.defaults.before.clear();
-    m_settings.defaults.after.clear();
-    EXPECT_TRUE(commands("a & calc").textsToAgree().empty()); // nothing runs
-}
-
-TEST_F(BuildCommandsTests, HarmlessValueOfAnotherCommand) {
-    const auto project = m_root / "demo.fbp";
-    m_settings.defaults.before = "echo %FBIDE_TARGET%";
-    rememberAgreed(m_store, project, commands("evil").textsToAgree());
-    m_settings.defaults.before = "%FBIDE_TARGET%";
-    rememberAgreed(m_store, project, commands("make").textsToAgree());
-    EXPECT_TRUE(isAgreed(m_store, project, commands("make").textsToAgree()));
-    EXPECT_FALSE(isAgreed(m_store, project, commands("evil").textsToAgree()));
 }
 
 TEST_F(BuildCommandsTests, Shell) {
@@ -129,56 +96,4 @@ TEST_F(BuildCommandsTests, Shell) {
                                 R"(copy \"a b\" & echo \"50%\" \\ !x!")");
 #endif
     EXPECT_EQ(call.environment.at("FBIDE_OUTPUT"), "new");
-}
-
-TEST_F(BuildCommandsTests, NothingIsHidden) {
-    EXPECT_EQ(showHidden("copy a b && x"), "copy a b && x");
-    EXPECT_EQ(showHidden(wxString::FromUTF8("grün 日")), wxString::FromUTF8("grün 日"));
-    EXPECT_EQ(showHidden("a" + wxString(' ', 300) + "b"), "a<300 spaces>b");
-    EXPECT_EQ(showHidden("a\tb\nc"), "a<U+0009>b<U+000A>c");
-    EXPECT_EQ(showHidden(wxString("a") + wxUniChar(0x202E) + "b" + wxUniChar(0x200B) + wxUniChar(0xA0)), "a<U+202E>b<U+200B><U+00A0>");
-    for (const auto code : { 0x180B, 0x180D, 0xFFF9, 0xFFFB }) {
-        EXPECT_EQ(showHidden(wxUniChar(code)), wxString::Format("<U+%04X>", static_cast<unsigned>(code)));
-    }
-#ifdef __WXMSW__
-    EXPECT_EQ(showHidden(wxUniChar(0xE0041)), "<U+DB40><U+DC41>");
-#else
-    EXPECT_EQ(showHidden(wxUniChar(0xE0041)), "<U+E0041>");
-#endif
-}
-
-TEST_F(BuildCommandsTests, AgreedToExactlyThis) {
-    const auto project = m_root / "demo.fbp";
-    const std::vector<wxString> texts {
-        R"(copy "%FBIDE_OUTPUT%" "C:\new folder\" $HOME ; # = [x])",
-        "  two  spaces ",
-        wxString::FromUTF8("grün\t日\nline"),
-        "\"quoted\"",
-    };
-    EXPECT_FALSE(isAgreed(m_store, project, texts));
-    rememberAgreed(m_store, project, texts);
-    EXPECT_TRUE(isAgreed(m_store, project, texts));
-    for (const auto& text : texts) {
-        EXPECT_TRUE(isAgreed(m_store, project, { text }));
-        for (const auto& other : { text + " ", " " + text, text.Upper(), text + "\\", text.Left(text.length() - 1) }) {
-            EXPECT_TRUE(other == text || !isAgreed(m_store, project, { other })) << other;
-        }
-    }
-    EXPECT_FALSE(isAgreed(m_store, project, { texts[0], "new" }));
-    EXPECT_FALSE(isAgreed(m_store, m_root / "other.fbp", { texts[0] }));
-}
-
-TEST_F(BuildCommandsTests, SeveralProjectsAndTexts) {
-    const auto one = m_root / "one.fbp";
-    const auto two = m_root / wxString::FromUTF8("zwei ü.fbp").ToStdWstring();
-    rememberAgreed(m_store, one, { "a", "b" });
-    rememberAgreed(m_store, two, { "c" });
-    rememberAgreed(m_store, one, { "b", "d" }); // another target
-    EXPECT_TRUE(isAgreed(m_store, one, { "a", "b", "d" }));
-    EXPECT_FALSE(isAgreed(m_store, one, { "c" }));
-    EXPECT_TRUE(isAgreed(m_store, two, { "c" }));
-    EXPECT_FALSE(isAgreed(m_store, two, { "a" }));
-
-    std::ofstream(m_store, std::ios::binary) << "no such file\x01\xFF";
-    EXPECT_FALSE(isAgreed(m_store, one, { "a" }));
 }

@@ -41,7 +41,7 @@ struct CompilerManager::ProjectBuild final {
     /// One of the projects that are built.
     struct Part final {
         const Project* project;
-        BuildCommands commands; ///< Those that the user has agreed to.
+        BuildCommands commands;
     };
 
     ProjectBase::Id project;     ///< The open one.
@@ -165,7 +165,7 @@ void CompilerManager::buildProject(Project& project, const ProjectBase::Capabili
     std::vector<ProjectBuild::Part> parts;
     for (const auto* part : projects) {
         auto commands = BuildCommands::forProject(*part, system, m_ctx.getConfigManager());
-        if (!mayRunCommands(project, *part, commands)) {
+        if (!checkCommands(*part, commands)) {
             return;
         }
         parts.push_back({ .project = part, .commands = std::move(commands) });
@@ -242,11 +242,11 @@ void CompilerManager::onProjectBuilt(const bool success) {
     });
 }
 
-auto CompilerManager::mayRunCommands(const Project& open, const Project& project, const BuildCommands& commands) const -> bool {
+auto CompilerManager::checkCommands([[maybe_unused]] const Project& project, [[maybe_unused]] const BuildCommands& commands) const -> bool {
+#ifdef __WXMSW__
     if (commands.empty()) {
         return true;
     }
-#ifdef __WXMSW__
     // cmd can't have such a folder as the current one, and would run in that of Windows.
     if (const auto folder = toWxString(commands.directory); folder.StartsWith("\\\\")) {
         showBuildProblem(project, wxString::Format(m_ctx.tr("project.build.commands.networkFolder"), folder));
@@ -258,17 +258,6 @@ auto CompilerManager::mayRunCommands(const Project& open, const Project& project
         return false;
     }
 #endif
-    const auto store = m_ctx.getConfigManager().agreedCommandsPath();
-    const auto file = project.getProjectFile();
-    const auto texts = commands.textsToAgree();
-    if (isAgreed(store, file, texts)) {
-        return true;
-    }
-    const auto id = open.getId();
-    if (!askToRunCommands(m_ctx, project, commands) || !isOpen(open, id)) {
-        return false;
-    }
-    rememberAgreed(store, file, texts);
     return true;
 }
 

@@ -149,8 +149,7 @@ has no `[build]`, and one without targets no `[targets]`.
 - `main`, `type` and `oneCall` are only in `[build]`. The others can also be in a target.
 - An empty text is the same as none: a target has then what `[build]` has.
 - `before` and `after` are command lines for the shell, see
-  [the design](./project-build.md#commands-before-and-after-the-build). That the user has agreed to run them
-  is never stored here or in `.fbide/`.
+  [the design](./project-build.md#commands-before-and-after-the-build).
 - **Lists** are separated by spaces. An item with a space, a tab or a quote is in double
   quotes, and a quote inside of these is doubled: `"TITLE=My app" "SAY=""hi"""`.
 - wxFileConfig writes a backslash as `\\`. A value that starts with a quote or a space is

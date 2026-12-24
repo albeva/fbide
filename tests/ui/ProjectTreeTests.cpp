@@ -2151,44 +2151,6 @@ TEST_F(ProjectBuildTests, ProjectIsReplacedWhileItIsCompiled) {
 }
 #endif
 
-/// Answers the question before the commands of a project run, and counts how often it comes.
-class CommandAnswer final : public wxModalDialogHook {
-public:
-    explicit CommandAnswer(const int answer = wxID_YES)
-    : m_answer(answer) {
-        Register();
-    }
-    [[nodiscard]] auto count() const -> int { return m_count; }
-    /// What the fields show, such as `before=make\n`.
-    [[nodiscard]] auto text() const -> const wxString& { return m_text; }
-    /// The titles or texts of other dialogs.
-    [[nodiscard]] auto others() const -> const wxString& { return m_others; }
-
-private:
-    auto Enter(wxDialog* dialog) -> int override {
-        if (const auto* message = dynamic_cast<wxMessageDialogBase*>(dialog)) {
-            m_others += message->GetMessage() + "\n";
-            return wxID_OK;
-        }
-        m_count++;
-        m_text.clear();
-        for (auto* child : dialog->GetChildren()) {
-            if (const auto* field = dynamic_cast<wxTextCtrl*>(child)) {
-                EXPECT_FALSE(field->IsEditable());
-                m_text += field->GetName() + "=" + field->GetValue() + "\n";
-            }
-        }
-        EXPECT_EQ(dialog->GetEscapeId(), wxID_NO);
-        EXPECT_NE(dialog->GetDefaultItem(), nullptr);
-        EXPECT_EQ(dialog->GetDefaultItem()->GetId(), wxID_NO);
-        return m_answer;
-    }
-    int m_answer;
-    int m_count = 0;
-    wxString m_text;
-    wxString m_others;
-};
-
 /// Builds with commands before and after. The file order.txt has what ran, see `noteCall` in uimain.cpp.
 class ProjectCommandTests : public ProjectBuildTests {
 protected:
@@ -2246,16 +2208,13 @@ protected:
     }
 };
 
-TEST_F(ProjectCommandTests, OrderAndAgreement) {
+TEST_F(ProjectCommandTests, Order) {
     setCommands(kBefore, kAfter);
-    const CommandAnswer yes;
+    const BuildAnswers answers;
     EXPECT_EQ(build(), "Build done: 3 files compiled");
     auto done = portable(order());
     EXPECT_TRUE(done.starts_with("before,compile ") && done.ends_with(",link,after,")) << done;
     EXPECT_EQ(std::ranges::count(done, ','), 6) << done;
-    EXPECT_EQ(yes.count(), 1);
-    EXPECT_EQ(yes.text(), "project=" + toWxString(m_root / "demo.fbp") + "\nbefore=" + kBefore + "\nafter=" + kAfter + "\n");
-    EXPECT_EQ(read("demo.fbp").find("command1"), std::string::npos);
 
     EXPECT_EQ(build(), "Up to date");
     EXPECT_EQ(order(), "before,"); // nothing is linked, so there is no after
@@ -2280,77 +2239,7 @@ TEST_F(ProjectCommandTests, OrderAndAgreement) {
     build(&CompilerManager::clean);
     EXPECT_EQ(order(), "");
     EXPECT_FALSE(fs::exists(program()));
-    EXPECT_EQ(yes.count(), 1);
-
-    // It is kept for the next FBIde.
-    ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
-    EXPECT_TRUE(fs::exists(m_ctx->getConfigManager().agreedCommandsPath()));
-    EXPECT_FALSE(m_ctx->getConfigManager().agreedCommandsPath().string().starts_with(m_root.string()));
-}
-
-TEST_F(ProjectCommandTests, NothingRunsAfterNo) {
-    setCommands(kBefore, kAfter);
-    {
-        const CommandAnswer no(wxID_NO);
-        build();
-        build(&CompilerManager::rebuild);
-        build(&CompilerManager::compileAndRun);
-        pump(200);
-        EXPECT_EQ(no.count(), 3); // the answer isn't kept
-    }
-    EXPECT_EQ(order(), "");
-    EXPECT_FALSE(fs::exists(program()));
-    EXPECT_EQ(lastRun(), "");
-    {
-        const CommandAnswer yes;
-        EXPECT_EQ(build(), "Build done: 3 files compiled");
-        EXPECT_EQ(yes.count(), 1);
-    }
-    std::ignore = order();
-
-    // Each other text is a new one. Rebuild must not delete anything either.
-    const CommandAnswer no(wxID_NO);
-    setCommands(kBefore, wxString(kAfter) + " ");
-    compiler().rebuild();
-    EXPECT_EQ(no.count(), 1);
-    EXPECT_TRUE(no.text().EndsWith(wxString("after=") + kAfter + " \n")) << no.text();
-    setCommands(wxString(kBefore) + wxString(' ', 500) + "& echo evil>>order.txt", {});
-    compiler().compile();
-    EXPECT_EQ(no.count(), 2);
-    EXPECT_TRUE(no.text().EndsWith("before=" + wxString(kBefore) + "<500 spaces>& echo evil>>order.txt\n")) << no.text();
-    EXPECT_TRUE(fs::exists(program()));
-    pump(100);
-    EXPECT_EQ(order(), "");
-
-    setCommands({}, kAfter); // only what was agreed to
-    EXPECT_EQ(build(), "Up to date");
-}
-
-TEST_F(ProjectCommandTests, AsksForTheValuesInACommand) {
-    useTargets();
-#ifdef __WXMSW__
-    setCommands("echo %FBIDE_TARGET%>>order.txt", {});
-#else
-    setCommands("echo $FBIDE_TARGET>>order.txt", {});
-#endif
-    const auto rename = [&](const wxString& name) {
-        auto settings = m_project->getBuildSettings();
-        settings.targets.front().name = name;
-        m_project->setBuildSettings(settings);
-    };
-    rename("harmless");
-    chooseTarget(Debug);
-    const CommandAnswer yes;
-    build();
-    EXPECT_TRUE(yes.text().EndsWith("variables=FBIDE_TARGET = harmless\n")) << yes.text();
-    build();
-    EXPECT_EQ(yes.count(), 1);
-    std::ignore = order();
-    rename("evil");
-    const CommandAnswer no(wxID_NO);
-    build();
-    EXPECT_EQ(no.count(), 1);
-    EXPECT_EQ(order(), "");
+    EXPECT_EQ(answers.log(), "");
 }
 
 TEST_F(ProjectCommandTests, SameFileAgainCompilesNothing) {
@@ -2361,7 +2250,6 @@ TEST_F(ProjectCommandTests, SameFileAgainCompilesNothing) {
 #else
     setCommands("cat content.txt>gen.bi", {});
 #endif
-    const CommandAnswer yes;
     EXPECT_EQ(build(), "Build done: 3 files compiled");
     for (int count = 0; count < 3; count++) {
         const auto time = fs::last_write_time(m_root / "gen.bi");
@@ -2376,7 +2264,6 @@ TEST_F(ProjectCommandTests, SameFileAgainCompilesNothing) {
 
 TEST_F(ProjectCommandTests, FailingCommandBefore) {
     setCommands("echo before>>order.txt& exit 3", kAfter);
-    const CommandAnswer yes;
     for (const bool oneCall : { false, true }) {
         if (oneCall) {
             setOneCall();
@@ -2391,7 +2278,6 @@ TEST_F(ProjectCommandTests, FailingCommandBefore) {
 
 TEST_F(ProjectCommandTests, FailingCommandAfter) {
     const wxString failing = "echo after>>order.txt& exit 4";
-    const CommandAnswer yes;
     for (const bool oneCall : { false, true }) {
         setCommands({}, failing);
         if (oneCall) {
@@ -2417,7 +2303,6 @@ TEST_F(ProjectCommandTests, OutputIsChangedByACommandThatFails) {
 #else
     const wxString change = "echo more>>\"$FBIDE_OUTPUT\"";
 #endif
-    const CommandAnswer yes;
     for (const bool oneCall : { false, true }) {
         if (oneCall) {
             setOneCall();
@@ -2444,7 +2329,7 @@ TEST_F(ProjectCommandTests, OutputIsChangedByACommandThatFails) {
 
 #ifdef __WXMSW__
 TEST_F(ProjectCommandTests, CommandIsTooLong) {
-    const CommandAnswer yes;
+    const BuildAnswers answers;
     const auto command = [](const std::size_t length) {
         const wxString start = "echo before>>order.txt& rem ";
         return start + wxString('x', length - start.length());
@@ -2452,18 +2337,17 @@ TEST_F(ProjectCommandTests, CommandIsTooLong) {
     setCommands(command(kMaxCommandLength), {});
     EXPECT_EQ(build(), "Build done: 3 files compiled");
     EXPECT_TRUE(order().starts_with("before,"));
-    EXPECT_EQ(yes.others(), "");
+    EXPECT_EQ(answers.log(), "");
 
     for (const bool before : { true, false }) {
         const auto tooLong = command(kMaxCommandLength + 1);
         setCommands(before ? tooLong : wxString {}, before ? wxString {} : tooLong);
         compiler().rebuild();
         pump(100);
-        EXPECT_TRUE(yes.others().Contains("has more than 8000 characters")) << yes.others();
+        EXPECT_TRUE(answers.log().Contains("has more than 8000 characters")) << answers.log();
         EXPECT_EQ(order(), "");
         EXPECT_TRUE(fs::exists(program()));
     }
-    EXPECT_EQ(yes.count(), 1);
 
     // Values make it too long: cmd says so.
     auto settings = m_project->getBuildSettings();
@@ -2472,11 +2356,11 @@ TEST_F(ProjectCommandTests, CommandIsTooLong) {
     m_project->setBuildSettings(settings);
     chooseTarget(Debug);
     EXPECT_TRUE(build().StartsWith("The command before the build failed with exit code ")) << status();
-    EXPECT_EQ(yes.count(), 2);
+    const auto told = answers.log();
     settings.targets.front().name = wxString('x', 9000); // cmd takes this as empty
     m_project->setBuildSettings(settings);
     build();
-    EXPECT_EQ(yes.count(), 2);
+    EXPECT_TRUE(answers.log().Mid(told.length()).Contains("has more than 8000 characters")) << answers.log();
 }
 #endif
 
@@ -2486,14 +2370,12 @@ TEST_F(ProjectCommandTests, OutputIsGoneAfterTheCommand) {
 #else
     setCommands({}, "rm \"$FBIDE_OUTPUT\"");
 #endif
-    const CommandAnswer yes;
     EXPECT_EQ(build(), "Build failed: 1 error");
     EXPECT_TRUE(messages().StartsWith("||The compiler did not make \"")) << messages();
 }
 
 TEST_F(ProjectCommandTests, StopDuringACommand) {
     const auto wait = waiting("w1.txt") + " && echo end>>order.txt";
-    const CommandAnswer yes;
     for (const bool oneCall : { false, true }) {
         for (const bool before : { true, false }) {
             setCommands(before ? wait : wxString {}, before ? wxString {} : wait);
@@ -2527,7 +2409,6 @@ TEST_F(ProjectCommandTests, StopDuringACommand) {
 
 TEST_F(ProjectCommandTests, AfterRunsAgainWhenItWasStopped) {
     setCommands({}, waiting("w1.txt") + " && echo end>>order.txt");
-    const CommandAnswer yes;
     compiler().compile();
     ASSERT_TRUE(waitFor("w1.txt"));
     compiler().killProcess();
@@ -2540,7 +2421,7 @@ TEST_F(ProjectCommandTests, AfterRunsAgainWhenItWasStopped) {
 }
 
 TEST_F(ProjectCommandTests, ProjectIsClosedDuringACommand) {
-    const CommandAnswer yes;
+    const BuildAnswers answers;
     const auto wait = waiting("w1.txt") + " && echo end>>order.txt";
     for (const bool oneCall : { false, true }) {
         for (const bool before : { true, false }) {
@@ -2561,19 +2442,17 @@ TEST_F(ProjectCommandTests, ProjectIsClosedDuringACommand) {
             fs::remove(m_root / "w1.txt.go");
         }
     }
-    EXPECT_EQ(yes.others(), "");
+    EXPECT_EQ(answers.log(), "");
 }
 
 TEST_F(ProjectCommandTests, FbideEndsDuringACommandBefore) {
     setCommands(waiting("w1.txt"), {});
-    const CommandAnswer yes;
     compiler().compile();
     ASSERT_TRUE(waitFor("w1.txt")); // TearDown closes the window
 }
 
 TEST_F(ProjectCommandTests, FbideEndsDuringACommandAfter) {
     setCommands({}, waiting("w1.txt"));
-    const CommandAnswer yes;
     compiler().compile();
     ASSERT_TRUE(waitFor("w1.txt"));
 }
@@ -2581,7 +2460,6 @@ TEST_F(ProjectCommandTests, FbideEndsDuringACommandAfter) {
 TEST_F(ProjectCommandTests, SettingsChangeDuringTheCommandBefore) {
     useTargets();
     setCommands(waiting("w1.txt"), {});
-    const CommandAnswer yes;
     compiler().compileAndRun();
     ASSERT_TRUE(waitFor("w1.txt"));
     chooseTarget(Release);
@@ -2596,16 +2474,13 @@ TEST_F(ProjectCommandTests, SettingsChangeDuringTheCommandBefore) {
 TEST_F(ProjectCommandTests, SettingsChangeDuringTheCommandAfter) {
     useTargets();
     setCommands({}, waiting("w1.txt"));
-    const CommandAnswer yes;
     compiler().compile();
     ASSERT_TRUE(waitFor("w1.txt"));
-    const auto agreed = yes.count();
     chooseTarget(Release);
     letGo("w1.txt");
     ASSERT_TRUE(finish());
     EXPECT_EQ(outcome(), "Build done: 3 files compiled");
     EXPECT_TRUE(m_project->getArtefact(nullptr).empty());
-    EXPECT_EQ(yes.count(), agreed);
 }
 
 TEST_F(ProjectCommandTests, CommandChangesTheProject) {
@@ -2614,7 +2489,6 @@ TEST_F(ProjectCommandTests, CommandChangesTheProject) {
 #ifndef __WXMSW__
     setCommands("echo \"'error\">src/util.bas", {});
 #endif
-    const CommandAnswer yes;
     EXPECT_EQ(build(), "Build failed: 1 error");
     EXPECT_EQ(messages(), "1|util.bas|broken\n");
 }
@@ -2629,16 +2503,11 @@ TEST_F(ProjectCommandTests, VariablesReachTheCommand) {
 #else
     setCommands("env>vars.txt", {});
 #endif
-    const CommandAnswer yes;
     build();
     const auto vars = read("vars.txt");
     EXPECT_NE(vars.find("FBIDE_TARGET=a & echo evil>evil.txt"), std::string::npos) << vars;
     EXPECT_NE(vars.find("FBIDE_SYSTEM=win64"), std::string::npos) << vars;
     EXPECT_NE(vars.find("FBIDE_PROJECT_DIR=" + m_root.string()), std::string::npos) << vars;
-    EXPECT_EQ(yes.count(), 1);
-#ifdef __WXMSW__
-    EXPECT_TRUE(yes.text().Contains("variables=FBIDE_TARGET = a & echo evil>evil.txt\n")) << yes.text();
-#endif
 }
 
 TEST_F(ProjectCommandTests, OutputInTheLog) {
@@ -2652,7 +2521,6 @@ TEST_F(ProjectCommandTests, OutputInTheLog) {
     const auto umlauts = wxString::FromUTF8("grün 日");
     setCommands("echo one; echo " + umlauts + ">&2; " + self + " --write-output 1 done.txt; " + self + " -c -o w.o w1.txt", {});
 #endif
-    const CommandAnswer yes;
     compiler().compile();
     ASSERT_TRUE(waitFor("w1.txt"));
     const auto during = log(); // while it runs
@@ -2676,7 +2544,6 @@ TEST_F(ProjectCommandTests, LongLineInTheLog) {
 #else
     setCommands("cat long.txt", {});
 #endif
-    const CommandAnswer yes;
     build();
     auto text = log();
     text.Replace("\n", "");
@@ -2685,7 +2552,6 @@ TEST_F(ProjectCommandTests, LongLineInTheLog) {
 
 TEST_F(ProjectCommandTests, MuchOutput) {
     setCommands("\"" + wxStandardPaths::Get().GetExecutablePath() + "\" --write-output 100000 done.txt", {});
-    const CommandAnswer yes;
     m_ctx->getUIManager().getCompilerLog().Show();
     compiler().compile();
     auto longest = std::chrono::milliseconds {};
@@ -2712,7 +2578,6 @@ TEST_F(ProjectCommandTests, CommandThatAsks) {
 #else
     setCommands("read answer; true", {});
 #endif
-    const CommandAnswer yes;
     compiler().compile();
     ASSERT_TRUE(pumpUntil([&] { return !commands().empty(); }, 5000)); // doesn't wait
 }
@@ -3061,26 +2926,14 @@ TEST_F(ProjectDependencyTests, SettingsChangeDuringADependency) {
     EXPECT_EQ(build(), "Build done: 3 files compiled");
 }
 
-TEST_F(ProjectDependencyTests, CommandsOfAllAreAskedForFirst) {
+TEST_F(ProjectDependencyTests, CommandsOfAll) {
     make("base", "type=staticLibrary\nbefore=echo base>>order.txt\n");
     make("engine", "type=staticLibrary\nafter=echo engine>>order.txt\n", "base");
     setCommands(kBefore, {});
-    {
-        const CommandAnswer no(wxID_NO);
-        build();
-        EXPECT_EQ(no.count(), 1);
-        EXPECT_TRUE(no.text().Contains(toWxString(m_dir / "base" / "base.fbp"))) << no.text();
-        EXPECT_EQ(commands(), "cbr");
-    }
-    EXPECT_EQ(steps(), "");
-    EXPECT_FALSE(fs::exists(m_dir / "base" / "libbase.a"));
-    const CommandAnswer yes;
     EXPECT_EQ(build(), "Build done: 5 files compiled");
-    EXPECT_EQ(yes.count(), 3);
     const auto done = steps();
     EXPECT_TRUE(done.starts_with("base,compile base.bas,link,compile engine.bas,link,engine,before,compile ")) << done;
     EXPECT_EQ(build(), "Up to date");
-    EXPECT_EQ(yes.count(), 3);
 
     make("base", "type=staticLibrary\nbefore=exit 3\n");
     EXPECT_TRUE(build().StartsWith("The command before the build failed with exit code 3"));

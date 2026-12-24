@@ -176,11 +176,11 @@ code of platforms as layers or of profiles.
 
 ### 4 Commands and resources
 
-Commands before and after the build with their variables, their output as it comes, the
-safety question, and the *Commands* tab. `.rc` files.
+Commands before and after the build with their variables, their output as it comes, and
+the *Commands* tab. `.rc` files.
 
 *Accepted when* a command that writes the same file again causes no compile, a failing one
-stops the build, a changed one asks again, and nothing runs after the answer No.
+stops the build.
 
 ## Phase 5: dependencies
 
@@ -392,7 +392,7 @@ All in `src/lib/compiler/`.
 
 | What | Where |
 |---|---|
-| Order of a build: save, checks, main file, locks, question about commands, Clean for Rebuild | `CompilerManager::buildProject` |
+| Order of a build: save, checks, main file, locks, commands that Windows can't run, Clean for Rebuild | `CompilerManager::buildProject` |
 | Then for each project: command *before* | `CompilerManager::buildNext` |
 | The rest: modules, then one call or steps | `CompilerManager::continueBuild` |
 | Run the steps of a plan | `BuildRunner`. `next` starts what can be started, `onDone` gets each result, `finish` is the end of every build |
@@ -440,7 +440,7 @@ All in `src/lib/compiler/`.
 | What | Where |
 |---|---|
 | Commands, folder and variables for the chosen target | `BuildCommands::forProject` |
-| The question, and what was agreed to | `CompilerManager::mayRunCommands`, `askToRunCommands`, `isAgreed`, `rememberAgreed` |
+| Commands that Windows can't run: too long, or in a network folder | `CompilerManager::checkCommands` |
 | Run a command | `CommandRunner`. Its callback gets the text for the status bar when it failed, and may destroy it |
 | The build of a project, from its first command to its end | `CompilerManager::m_build`. There is no new `m_task` while a command *before* runs |
 | Command *after* | `BuildRunner::onLinked`, `onCommandDone`; in one call `BuildTask::onCompileFinished`, `onBuilt` |
@@ -448,8 +448,7 @@ All in `src/lib/compiler/`.
 | Files that a `.rc` uses | `findResourceFiles` (`ResourceScript.hpp`) |
 | Tests | `ProjectCommandTests` in `tests/ui/ProjectTreeTests.cpp`. With a file `order.txt` in the project, the program that plays `fbc` writes there what it was called for |
 
-- `isAgreed` compares texts from `textsToAgree`: a command with the values of its variables in one text. A
-  new variable has to be added in `BuildCommands::forProject` only.
+- A new variable has to be added in `BuildCommands::forProject` only.
 - The compiler of the configuration is checked before the files of the project, as *before* runs in
   between.
 - While *after* runs, and when it has failed, the record has the output with a command of 0. So Clean knows it, and the next build

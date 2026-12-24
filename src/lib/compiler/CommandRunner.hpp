@@ -16,9 +16,6 @@ class BuildReport;
 class Context;
 struct ProcessResult;
 
-/// Let the user decide whether `commands` of `project` may run. Shows them completely.
-[[nodiscard]] auto askToRunCommands(Context& ctx, const Project& project, const BuildCommands& commands) -> bool;
-
 /**
  * Runs the command before or after the build of a project. The log gets what it writes, as it comes.
  *

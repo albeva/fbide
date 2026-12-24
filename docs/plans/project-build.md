@@ -436,7 +436,7 @@ also outside the project root.
   name, ignoring case, or *Default* when there is none.
 - A `.fbp` that is missing or damaged, or a loop, stops the build with a message that names the projects.
 - Everything that can keep one of them from being built comes before the first one is: refused flags, unsaved
-  files, the main file, the question about commands, the locks. *No* builds nothing. Only what depends on the
+  files, the main file, the locks, commands that Windows can't run. Only what depends on the
   files is checked when its turn comes, as a command can make some.
 - Two projects that would write the same file aren't built, and a message names both and the file. That can be
   an output, an import library, or a dynamic library that is copied next to an output.
@@ -571,33 +571,9 @@ So a project there that has commands isn't built, with a message.
 value as empty, both with 0 as the exit code. So on Windows a project isn't built when a command or a
 value has more than 8000. When values make a command too long, `cmd` fails and so does the build.
 
-#### Safety
-
-A cloned project would run its author's commands on the first build. So a command only runs when the user
-has agreed to exactly this text, and to the values in it, for this project file.
-
-- FBIde asks once for both commands when one of them is new, after the files are saved and before
-  anything is deleted or run. With several projects it asks for each that has commands, before the first one is built. The question has the path of the project and the complete commands as they
-  will run, with the tags replaced. Long ones can be scrolled. Four or more spaces in a row are shown as
-  their number, and characters that can't be seen, or are above U+FFFF, as their code.
-- The answer *Don't Build* is the default, builds nothing, and isn't remembered.
-- The question also shows the value of each variable that is named in one of the commands, ignoring case,
-  and the user agrees to it together with the command. Most values come from the `.fbp`: with
-  `%FBIDE_TARGET%` as the command, the name of the target is what runs, and without quotes it can add
-  arguments, also in `sh`. So another output path or name asks again when the command uses it.
-- On Windows `cmd` puts a value into the command, and then looks for characters such as `&` in it. So any
-  variable with one of `& | < > ^ " % !` in its value is shown, as a script may use it.
-- The answers are in `commands.local.ini`, next to the list of recent files in the user's settings of
-  FBIde. Not in the project or in `.fbide/`, which could come with the clone. It has the texts, not a hash.
-
-This doesn't make it safe to build a project from a stranger, and the question says so. It doesn't notice
-
-- what is in a script that the command starts, also when that changes later;
-- a program in the project folder with the name of a tool, such as `git.exe`, which `cmd` finds first;
-- a command that puts the name of a variable together from parts, or lists all of them, such as `set FBIDE`;
-- the values that a script uses, unless one has such a character;
-- what a build runs without commands: `#cmdline "-prefix evil"` in a source file makes `fbc` look for
-  `gcc.exe` in the project's own folder (tested).
+FBIde doesn't ask before it runs the commands of a project for the first time. Building runs code from the
+project anyway, and whoever opens a project is expected to know what it does. See
+[decision 6](#decisions).
 
 ### IntelliSense
 
@@ -818,12 +794,6 @@ end
 - It is replaced as a whole, once at the end of a build. A crash loses what the build has
   recorded, but nothing wrong stays.
 
-### In the settings of FBIde, per user
-
-`commands.local.ini` has the commands that the user has agreed to, see [Safety](#safety). It has a section
-`[project1]`, `[project2]` and so on for each project, with `file`, the path of the `.fbp`, and `command1`,
-`command2` and so on. Texts that were agreed to stay, so going back to an older command doesn't ask again.
-
 ## Code structure
 
 KISS before SOLID: plain structs and free functions where they do, a class only when it
@@ -839,8 +809,8 @@ later phase, except that the file format reads and writes all keys from the star
 | `BuildRecord` | Struct with what was built from what; reads and writes `record.txt` | no |
 | `BuildPlan` | Functions that decide what to compile and link, and why, that record what is done, and that clean | no |
 | `ResourceScript` | Functions that find the files a `.rc` uses, and read the messages of resource compilers | no |
-| `BuildCommands` | Struct with the commands of a build and their variables; functions for the call of the shell and for what the user has agreed to | no |
-| `CommandRunner` | Runs one of these commands, with its output in the log; the question | yes |
+| `BuildCommands` | Struct with the commands of a build and their variables; a function for the call of the shell | no |
+| `CommandRunner` | Runs one of these commands, with its output in the log | yes |
 | `BuildReport` | Shows how a build goes: output list, jump to the first error, versions in the log, summary | yes |
 | `BuildRunner` | Runs the plan with several `AsyncProcess`; shows progress | yes |
 | `BuildTask` | One `fbc` call for a standalone file, a project in one call, or Compile File; runs the program | yes |
@@ -881,8 +851,7 @@ Each phase leaves FBIde usable. Details, acceptance criteria and state are in
    Projects are useful from here on, so this is the point to merge to `develop`.
 3. **Build engine.** Only what changed, in parallel, with progress. Rebuild, Clean, Compile
    File.
-4. **Commands and resources.** Before and after the build, with the safety question. `.rc`
-   files.
+4. **Commands and resources.** Before and after the build. `.rc` files.
 5. **Dependencies.** Projects that use other projects: first building them, then showing
    and editing them in the tree.
 
@@ -899,7 +868,7 @@ and runs them. `ProjectUsedTests` works with the used projects in the tree.
 Not in the original request, included above: Debug and Release, include and
 library folders, output type and name, window type, build in one call, Rebuild, Clean,
 Compile File, files excluded from the build, `.rc` files, folder to run in, public
-settings of libraries, the safety question, IntelliSense that follows the project.
+settings of libraries, IntelliSense that follows the project.
 
 For later, each on its own:
 
@@ -929,3 +898,5 @@ Accepted by the maintainer on 2026-12-23.
 5. **Targets instead of fixed platforms and profiles.** With *Default*, the system and the
    target there would be three places a value can come from, which is hard to show. The price
    is more targets in a project that needs other settings on each system.
+6. **No question before the commands of a project run**, decided on 2026-12-24. There was one that showed the
+   commands and remembered the answer. Who opens a project knows what they are doing.

@@ -10,7 +10,6 @@
 #include "app/Context.hpp"
 #include "ui/CompilerLog.hpp"
 #include "ui/UIManager.hpp"
-#include "ui/controls/Layout.hpp"
 #include "utils/PathConversions.hpp"
 using namespace fbide;
 
@@ -18,95 +17,7 @@ namespace {
 /// The log gets slow with more characters than this. Then it only gets the last lines.
 constexpr std::size_t kMaxLogged = 500'000;
 constexpr std::size_t kLastLines = 50;
-
-constexpr int kTextWidth = 520;
-constexpr int kMinLines = 2;
-constexpr int kMaxLines = 10;
-
-/// The question before the commands of a project run for the first time. What the commands contain is
-/// from someone else, so they are in fields that can be scrolled and don't interpret anything.
-class CommandQuestion final : public Layout<wxDialog> {
-public:
-    NO_COPY_AND_MOVE(CommandQuestion)
-
-    CommandQuestion(Context& ctx, const Project& project, const BuildCommands& commands)
-    : Layout(
-          ctx.getUIManager().getMainFrame(), wxID_ANY, ctx.tr("project.build.commands.title"),
-          wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER
-      )
-    , m_ctx(ctx) {
-        label(tr("question"));
-        addText({}, toWxString(project.getProjectFile()), 1);
-        addText("before", commands.before, kMinLines);
-        addText("after", commands.after, kMinLines);
-        wxString variables;
-        for (const auto& [name, value] : commands.variablesFor(commands.before + "\n" + commands.after)) {
-            variables += (variables.empty() ? "" : "\n") + name + " = " + showHidden(value);
-        }
-        if (!variables.empty()) {
-            addField("variables", variables, kMinLines);
-        }
-        const auto note = label(tr("note"));
-        note->Wrap(FromDIP(kTextWidth));
-
-        separator();
-        hbox({ .margin = false }, [&] {
-            currentSizer()->AddStretchSpacer();
-            button(tr("run"), {}, wxID_YES);
-            m_no = button(tr("dontRun"), {}, wxID_NO);
-        });
-        for (const auto id : { wxID_YES, wxID_NO }) {
-            Bind(wxEVT_BUTTON, [this, id](wxCommandEvent&) { EndModal(id); }, id);
-        }
-        // Whoever presses a key without reading must not run anything.
-        m_no->SetDefault();
-        m_no->SetFocus();
-        SetEscapeId(wxID_NO);
-        SetSizerAndFit(currentSizer());
-        CentreOnParent();
-    }
-
-private:
-    [[nodiscard]] auto tr(const wxString& key) const -> wxString { return m_ctx.tr("project.build.commands." + key); }
-
-    /// A field with `text`, unless that is empty.
-    void addText(const wxString& key, const wxString& text, const int minLines) {
-        if (!text.empty()) {
-            addField(key, showHidden(text), minLines);
-        }
-    }
-
-    /// A read-only field that is as high as `shown` needs, within limits.
-    void addField(const wxString& key, const wxString& shown, const int minLines) {
-        if (!key.empty()) {
-            label(tr(key));
-        }
-        const auto field = make_unowned<wxTextCtrl>(
-            currentParent(), wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_MULTILINE | wxTE_READONLY | wxTE_RICH2 | wxTE_BESTWRAP
-        );
-        field->SetFont(wxFont(wxFontInfo(GetFont().GetPointSize()).Family(wxFONTFAMILY_TELETYPE)));
-        field->ChangeValue(shown);
-        int lines = 0;
-        const int width = FromDIP(kTextWidth - 40); // less than there is, as lines end at a word
-        for (const auto& line : wxSplit(shown, '\n', '\0')) {
-            lines += 1 + (field->GetTextExtent(line).x / width);
-        }
-        lines = std::clamp(lines, minLines, kMaxLines);
-        const int height = (lines * field->GetCharHeight()) + FromDIP(8);
-        field->SetInitialSize(wxSize(FromDIP(kTextWidth), height));
-        field->SetName(key.empty() ? wxString("project") : key);
-        add(field, { .proportion = minLines > 1 ? height : 0 }); // who makes the dialog larger wants to see more of these
-    }
-
-    Context& m_ctx;
-    Unowned<wxButton> m_no;
-};
 } // namespace
-
-auto fbide::askToRunCommands(Context& ctx, const Project& project, const BuildCommands& commands) -> bool {
-    CommandQuestion question(ctx, project, commands);
-    return question.ShowModal() == wxID_YES;
-}
 
 CommandRunner::~CommandRunner() {
     if (m_process != nullptr) {
@@ -123,7 +34,7 @@ void CommandRunner::start(const BuildCommands& commands) {
     ui.getCompilerLog().add(m_ctx.tr(isBefore ? "dialogs.log.sectionBefore" : "dialogs.log.sectionAfter"), m_command);
     ui.setCompilerState(UIState::Compiling);
     auto status = m_ctx.tr(isBefore ? "project.build.commands.runningBefore" : "project.build.commands.runningAfter");
-    status.Replace("{command}", showHidden(m_command));
+    status.Replace("{command}", m_command);
     m_report.showProgress(status);
 
     const wxLogNull quiet; // the report says it when this fails
@@ -195,7 +106,7 @@ void CommandRunner::onEnd(const ProcessResult& result) {
     }
     const auto status = failure.empty() ? failure : m_report.summary(failure);
     if (!result && !m_stopped) {
-        m_report.addMessages({ { .severity = FbcSeverity::Error, .text = failure + ": " + showHidden(m_command) } });
+        m_report.addMessages({ { .severity = FbcSeverity::Error, .text = failure + ": " + m_command } });
     }
     const auto done = std::move(m_onDone); // it may destroy this
     done(status);
