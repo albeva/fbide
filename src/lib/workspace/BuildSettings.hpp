@@ -118,6 +118,9 @@ struct BuildSettings final {
 /// for the output, which depend on more than the layer.
 [[nodiscard]] auto makeArguments(const BuildLayer& layer, BuildPlatform platform) -> std::vector<wxString>;
 
+/// Whether the `option` of fbc has the next argument as its value, whatever that is.
+[[nodiscard]] auto takesValue(const wxString& option) -> bool;
+
 /// A flag that can't be used in the settings of a project.
 struct RefusedFlag final {
     wxString flag;

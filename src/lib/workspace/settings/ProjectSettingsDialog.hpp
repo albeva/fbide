@@ -6,15 +6,16 @@
 //
 #pragma once
 #include "pch.hpp"
+#include "workspace/BuildSettings.hpp"
 
 namespace fbide {
 class Context;
 class Project;
+class ProjectBuildPage;
 class ProjectGeneralPage;
 
-/// Modal dialog for per-project settings — a notebook of setting pages
-/// (currently just General). Edits are applied on OK and persisted to the
-/// project's `.fbp`.
+/// Modal dialog for per-project settings — a notebook of setting pages. Edits
+/// are applied on OK, and persisted to the project's `.fbp` and `options.ini`.
 class ProjectSettingsDialog final : public wxDialog {
 public:
     NO_COPY_AND_MOVE(ProjectSettingsDialog)
@@ -27,14 +28,16 @@ public:
     void create();
 
 private:
-    /// Run every page's `apply()`. Returns `false` (keeping the dialog open,
+    /// Validate all pages, then apply them. Returns `false` (keeping the dialog open,
     /// offending page selected) when a page rejects its input.
     [[nodiscard]] auto applyChanges() -> bool;
 
     Context& m_ctx;                            ///< Application context.
     Project& m_project;                        ///< The project being configured.
+    BuildSettings m_settings;                  ///< Copy that the pages edit.
     Unowned<wxNotebook> m_notebook;            ///< Tab notebook owning the pages.
     Unowned<ProjectGeneralPage> m_generalPage; ///< General tab.
+    Unowned<ProjectBuildPage> m_buildPage;     ///< Build tab.
 };
 
 } // namespace fbide

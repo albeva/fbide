@@ -12,7 +12,7 @@ its state and adds what the next one needs to know under [Notes](#notes).
 | [1B](#1b-compiler-output) | Compiler output parser | done |
 | [1C](#1c-build-and-run-a-project) | Build and run a project | done |
 | [2A](#2a-layers-profile-and-intellisense) | Layers, profile, IntelliSense | done |
-| [2B](#2b-settings-dialog) | Settings dialog | open |
+| [2B](#2b-settings-dialog) | Settings dialog | done |
 | [3A](#3a-build-plan) | Build plan and dependency store | open |
 | [3B](#3b-build-runner) | Build runner, progress, new commands | open |
 | [4](#4-commands-and-resources) | Commands and resources | open |
@@ -148,6 +148,7 @@ build.
 - `BuildTask::startCompiler` asks `fbc` for its version synchronously at the start of each
   build. That has to go when the build runner replaces it.
 - Setting for the number of processes, next to the other compiler settings of FBIde.
+- Checkbox *Build in one call* on the page General of Project Settings.
 
 *Accepted when* a change to a `.bi` compiles exactly the modules that include it, a second
 build starts no compiler, all errors of several broken modules are shown, and Stop during a
@@ -287,10 +288,6 @@ For all packages:
 - `BuildTask::getProject` compares the id too, as a new project can get the same address.
 - After a failed build the previous program is still there, and Run starts it.
 
-For 2B:
-
-- `alerts.ignore.saveProjectFiles` in FBIde's settings turns off the question before a build.
-
 For 3B:
 
 - `CompilerManager::prepareProject` has all that has to happen before `fbc` starts. The check
@@ -318,18 +315,14 @@ For 5A: `-dll` also makes the import library `lib<name>.dll.a` next to the `.dll
 | Profile dropdown, and its part of the status bar menu | `CompilerManager::createProfileCombo`, `setProfile`, `buildConfigurationMenu` |
 | A compiler for tests | `compile` in `tests/ui/uimain.cpp`: `ui-tests` plays `fbc` and writes its arguments to the output. `ProjectBuildTests::useFakeCompiler` turns it on |
 
-For 2B:
+For all packages:
 
-- `describeRefusedFlag(flags, locale)` returns an empty text when all flags are fine. It takes
-  the flags of one layer.
 - After `Project::setOptions` call `CompilerManager::refreshConfigurationCombo`. It updates
   both dropdowns, the status bar and IntelliSense. `Project::setBuildSettings` needs nothing.
-- The design has a rule that users can't guess: `-g` and `-exx` of *all* can't be turned off
-  or made weaker by a profile. The dialog is the place to say it.
 - A string constant needs its quotes in the define: `TITLE="My app"`, without any around it.
   Include and library folders must not have quotes around them.
-- `BuildLayer::name` is a text without extension. Nothing checks it for characters that a file
-  name can't have, or for `/`.
+- Only the dialog checks that `BuildLayer::name` can be a file name (`isValidOutputName`). A
+  `.fbp` edited by hand can have anything there.
 
 For 3A:
 
@@ -354,3 +347,31 @@ For 5A:
 - `getOutputPath(target)` is the file of a library too, with the same restriction.
 - `-l` wants the name without `lib` and extension, and `fbc` can't take one with a space.
   Passing the path of the file as an argument works for `.a`, as `fbc` hands it to the linker.
+
+### From 2B: settings dialog
+
+| What | Where |
+|---|---|
+| The dialog, with the copy of the settings that its pages edit | `ProjectSettingsDialog` (`workspace/settings/`) |
+| Page General | `ProjectGeneralPage` |
+| Page Build: list of layers, tabs | `ProjectBuildPage` |
+| Table of the flags with a checkbox; functions for flags, lists, folders and names, without UI | `SettingsText.hpp` |
+| Main file that is used without a choice | `Project::findMainFile` |
+| Tests that use the dialog like a user | `tests/ui/ProjectSettingsTests.cpp`. Fields are found by their window name, which is the locale key |
+
+For all packages:
+
+- A new flag with a checkbox is one line in `kKnownFlags` and a text in
+  `[project/settings/flags]`.
+- `BuildSettings` is assigned once, on OK. What has no field, such as `oneCall`, `before`,
+  `after` and the dependencies, keeps its value.
+
+For 3B: *Build in one call* is a checkbox on `ProjectGeneralPage`, bound to
+`m_settings.oneCall`.
+
+For 4: a tab is a value in `ProjectBuildPage::Tab`, in the order of the tabs, and a function
+that calls `page()`. In it, `textRow` with `&BuildLayer::before` makes a field that is loaded,
+stored and has the hint of *All*. `goTo` shows a tab, for `validate`.
+
+For 5A: a page is a `Panel` that gets the project and `m_settings`, added in
+`ProjectSettingsDialog::create`, with its `validate` and `apply` called in `applyChanges`.

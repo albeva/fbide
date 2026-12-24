@@ -51,6 +51,13 @@ protected:
     /// Add a section title plus a horizontal separator.
     void makeTitle(const wxString& labelText);
 
+    /// Give the labels of stacked "label: field" rows the width of the widest one,
+    /// so the fields start at the same x. Null entries (hidden rows) are skipped.
+    static void alignLabels(const std::vector<wxStaticText*>& labels);
+
+    /// Show this page of the notebook it is in.
+    void selectTab();
+
     /// Static text (synonym for `Layout::label`, avoids a name clash with any future `Layout::text`).
     auto text(const wxString& labelText, LayoutItemOptions opts = {}, wxWindowID id = wxID_ANY, long style = 0) -> Unowned<wxStaticText>;
 

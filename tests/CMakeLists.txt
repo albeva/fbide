@@ -46,6 +46,7 @@ add_executable(tests
     unit/RunCommandTests.cpp
     unit/SymbolBrowserFilterTests.cpp
     unit/PpConditionalTests.cpp
+    unit/SettingsTextTests.cpp
     unit/SourceGraphTests.cpp
     unit/SymbolTableTests.cpp
     unit/TextEncodingTests.cpp
@@ -90,6 +91,7 @@ add_executable(ui-tests
     ui/EditorKeywordMatchTests.cpp
     ui/EditorTests.cpp
     ui/EditorPerfTests.cpp
+    ui/ProjectSettingsTests.cpp
     ui/ProjectTreeTests.cpp
     ui/StoredEncodingTests.cpp
 )

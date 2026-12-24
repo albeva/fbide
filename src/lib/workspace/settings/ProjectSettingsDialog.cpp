@@ -5,6 +5,7 @@
 // https://github.com/albeva/fbide
 //
 #include "ProjectSettingsDialog.hpp"
+#include "ProjectBuildPage.hpp"
 #include "ProjectGeneralPage.hpp"
 #include "app/Context.hpp"
 #include "workspace/Project.hpp"
@@ -17,16 +18,25 @@ ProjectSettingsDialog::ProjectSettingsDialog(wxWindow* parent, Context& ctx, Pro
       wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER
   )
 , m_ctx(ctx)
-, m_project(project) {}
+, m_project(project)
+, m_settings(project.getBuildSettings()) {}
 
 ProjectSettingsDialog::~ProjectSettingsDialog() = default;
 
 void ProjectSettingsDialog::create() {
     m_notebook = make_unowned<wxNotebook>(this, wxID_ANY);
 
-    m_generalPage = make_unowned<ProjectGeneralPage>(m_ctx, m_notebook.get(), m_project);
+    m_generalPage = make_unowned<ProjectGeneralPage>(m_ctx, m_notebook, m_project, m_settings);
     m_generalPage->create();
     m_notebook->AddPage(m_generalPage, m_ctx.tr("project.settings.general"));
+
+    m_buildPage = make_unowned<ProjectBuildPage>(m_ctx, m_notebook, m_project, m_settings);
+    m_buildPage->create();
+    m_notebook->AddPage(m_buildPage, m_ctx.tr("project.settings.build"));
+    m_notebook->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [this](wxBookCtrlEvent& event) {
+        event.Skip();
+        m_buildPage->updateVisibility(); // the output type may have changed
+    });
 
     const auto mainSizer = make_unowned<wxBoxSizer>(wxVERTICAL);
     mainSizer->Add(m_notebook, 1, wxEXPAND | wxALL, 5);
@@ -51,10 +61,11 @@ void ProjectSettingsDialog::create() {
 }
 
 auto ProjectSettingsDialog::applyChanges() -> bool {
-    // Single page today; iterate the notebook (active page first) when more land.
-    if (!m_generalPage->validate()) {
+    if (!m_generalPage->validate() || !m_buildPage->validate()) {
         return false;
     }
     m_generalPage->apply();
+    m_buildPage->apply();
+    m_project.setBuildSettings(m_settings);
     return true;
 }

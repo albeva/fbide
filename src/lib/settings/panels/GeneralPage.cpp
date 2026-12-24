@@ -34,22 +34,6 @@ auto eolModeChoices() -> wxArrayString {
     return names;
 }
 
-/// Give stacked "label: dropdown" rows the width of their widest label so
-/// the dropdowns start at the same x. Null entries (hidden rows) are skipped.
-void alignLabels(const std::initializer_list<wxStaticText*> labels) {
-    int width = 0;
-    for (const auto* label : labels) {
-        if (label != nullptr) {
-            width = std::max(width, label->GetBestSize().x);
-        }
-    }
-    for (auto* label : labels) {
-        if (label != nullptr) {
-            label->SetMinSize(wxSize(width, -1));
-        }
-    }
-}
-
 /// One entry in the language dropdown: the file we persist back to
 /// config (`locales/<file>`) plus the human-readable display name we
 /// pull from the file's `name=` header (falling back to the filename

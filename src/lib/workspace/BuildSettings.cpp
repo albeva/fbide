@@ -128,6 +128,15 @@ auto fbide::makeArguments(const BuildLayer& layer, const BuildPlatform platform)
     return arguments;
 }
 
+auto fbide::takesValue(const wxString& option) -> bool {
+    static constexpr std::array options {
+        "-a", "-arch", "-asm", "-b", "-buildprefix", "-d", "-entry", "-forcelang", "-fpmode", "-fpu", "-gen", "-i",
+        "-include", "-l", "-lang", "-m", "-map", "-maxerr", "-nolib", "-o", "-O", "-p", "-prefix", "-print", "-s", "-t",
+        "-target", "-title", "-vec", "-w", "-Wa", "-Wc", "-Wl", "-x", "-z"
+    };
+    return std::ranges::any_of(options, [&option](const char* other) { return option == other; });
+}
+
 auto fbide::findRefusedFlag(const wxString& flags) -> std::optional<RefusedFlag> {
     static const std::unordered_map<wxString, const char*> refused {
         { "-c", "setByFbide" },
@@ -155,9 +164,12 @@ auto fbide::findRefusedFlag(const wxString& flags) -> std::optional<RefusedFlag>
         if (const auto found = refused.find(*it); found != refused.end()) {
             return RefusedFlag { .flag = *it, .reason = found->second };
         }
-        // What follows is not for fbc.
-        if ((*it == "-Wl" || *it == "-Wa" || *it == "-Wc") && std::next(it) != tokens.end()) {
-            ++it;
+        // It would be compiled first, and so take the place of the main file.
+        if (it->Lower().EndsWith(".bas")) {
+            return RefusedFlag { .flag = *it, .reason = "source" };
+        }
+        if (takesValue(*it) && std::next(it) != tokens.end()) {
+            ++it; // the value can be anything
         }
     }
     return std::nullopt;

@@ -1828,6 +1828,34 @@ protected:
     std::unique_ptr<Project> m_project;
 };
 
+TEST_F(ProjectModulesTest, MainFileThatIsFoundDoesNotDependOnTheChosenOne) {
+    using Type = BuildSettings::OutputType;
+    EXPECT_EQ(m_project->findMainFile(Type::Executable), nullptr);
+    EXPECT_EQ(m_project->findMainFile(Type::DynamicLibrary), nullptr);
+    auto* first = add("a.bas");
+    auto* second = add("b.bas");
+    EXPECT_EQ(m_project->findMainFile(Type::Executable), nullptr); // the user is asked
+    EXPECT_EQ(m_project->findMainFile(Type::DynamicLibrary), first);
+    EXPECT_EQ(m_project->findMainFile(Type::StaticLibrary), nullptr);
+
+    // An excluded file is a module only as long as it is the chosen one.
+    m_project->setExcluded(first, true);
+    m_project->setMainFile(first);
+    EXPECT_EQ(m_project->getModules().size(), 2U);
+    EXPECT_EQ(m_project->findMainFile(Type::Executable), second);
+    EXPECT_EQ(mainFile(), first);
+}
+
+TEST_F(ProjectModulesTest, ArtefactIsForOneMainFile) {
+    auto* first = add("a.bas");
+    auto* second = add("b.bas");
+    m_project->setMainFile(first);
+    m_project->setArtefact(nullptr, "/out/demo.exe");
+    EXPECT_FALSE(m_project->getArtefact(nullptr).empty());
+    m_project->setMainFile(second);
+    EXPECT_TRUE(m_project->getArtefact(nullptr).empty()); // Run must compile first
+}
+
 TEST_F(ProjectModulesTest, EveryBasFileInTreeOrder) {
     add("b.bas");
     add("A.BAS");

@@ -66,7 +66,8 @@ Time for 16 modules that each include `windows.bi`, on a machine with 32 threads
 ### Main file
 
 - Context menu of a `.bas` in the tree: **Set as Main File**. Shown in bold.
-- The same choice in Project Settings, as a list of the project's `.bas` files.
+- The same choice in Project Settings, as a list of the files that are compiled. The first
+  entry is *Automatic* and names the file that is used then. Disabled for a static library.
 - Not set: use the only `.bas`, or `main.bas` in the project root. Otherwise ask
   when the user builds, and store the answer.
 - Deleting or removing the main file clears it. Renaming and moving keep it, as it
@@ -169,13 +170,14 @@ the name of the `.fbp`, which is also the default.
 
 **Refused flags**, because FBIde sets them or because they break the build: `-c`,
 `-o`, `-x`, `-m`, `-a`, `-b`, `-lib`, `-dll`, `-dylib`, `-r`, `-rr`, `-pp`, `-print`,
-`-prefix`, `-target`, `@file`. `-target` belongs in the compiler configuration. A build
-stops when any layer has one of them, also a layer that isn't used, and the message names the
-flag and the reason. What follows `-Wl`, `-Wa` and `-Wc` isn't checked.
+`-prefix`, `-target`, `@file`, and a `.bas` file, which fbc would take as the main file.
+`-target` belongs in the compiler configuration. A build stops when any layer has one of
+them, also a layer that isn't used, and the message names the flag and the reason. The value
+of an option isn't checked.
 
 **Run** starts what was built last, as long as a build would still make the same. After a
-change of the settings, the profile, the compiler configuration or its command, it asks to
-compile first. Going back to what was built makes it valid again. When the folder to run in
+change of the settings, the main file, the profile, the compiler configuration or its
+command, it asks to compile first. The same after a build during which one of them changed. Going back to what was built makes it valid again. When the folder to run in
 doesn't exist, FBIde says so and doesn't start the program.
 
 **Run parameters** are asked for by *Parameters*. A project has its own, in `options.ini`.
@@ -315,61 +317,74 @@ Built from `Panel` and `Layout` (`src/lib/ui/controls/`), like
 `src/lib/settings/panels/`. The dialog edits a copy of the settings and assigns it on OK.
 
 ```
-[ General ][ Build ][ Dependencies ]
+[ General ][ Build ]
 
 General
   Project ────────────────────────────────────────────
     Name:                   [ snake game             ]
-    Main file:              [ src/main.bas          v]
+    Main file:              [ Automatic (main.bas)  v]
     Output type:            [ Executable            v]
-    [ ] Build in one call
   This computer ──────────────────────────────────────
-    Compiler configuration: [ FBC 64bit (default)   v]
+    Compiler configuration: [ FBC 64bit (active)    v]
     Profile:                [ Debug                 v]
     Run parameters:         [                        ]
 
 Build
-  +-----------+ [ Compiler ][ Folders ][ Linker ][ Output ][ Commands ]
-  | All       | +---------------------------------------------------+
-  | Windows   | | [x] Add debug information [-g]                    |
-  | Linux     | | [ ] Check errors at run time [-e]                 |
-  | macOS     | | [ ] ... and support RESUME [-ex]                  |
-  | DOS       | | [x] ... and check array bounds, pointers [-exx]   |
-  | FreeBSD   | | [ ] Thread-safe runtime [-mt]                     |
-  | Debug     | | [ ] Optimize [-O 1]                               |
-  | Release   | | ...                                               |
-  +-----------+ +---------------------------------------------------+
-                  Other options: [                                ]
-                  Defines, one per line:
-                  [                                               ]
+  +-----------+ Lists and options are added to those of All. Other ...
+  | All       | [ Compiler ][ Folders ][ Linker ][ Output ]
+  | Windows   | +---------------------------------------------------+
+  | Linux     | | Debugging                                         |
+  | macOS     | | [x] Add debug information, turn on Assert [-g]    |
+  | DOS       | | [ ] Check errors at run time [-e]                 |
+  | FreeBSD   | | [ ] ... and support Resume [-ex]                  |
+  | Debug     | | [x] ... and check array bounds and null ... [-exx]|
+  | Release   | | Optimization, for code generated with gcc         |
+  |           | | [ ] Optimize [-O 1]                               |
+  |           | | ...                                               |
+  |           | +---------------------------------------------------+
+  |           | Other options: [                                    ]
+  |           | Defines, one per line, such as ...:
+  +-----------+ [                                                   ]
 ```
+
+Phase 3 adds *Build in one call* to General, phase 4 the tab *Commands*, and phase 5 the page
+*Dependencies*.
 
 **General** has what applies to the project as a whole. *This computer* is stored in
 `options.ini`, the rest in the `.fbp`.
 
 **Build** has what can differ. The list on the left picks the layer, as the list of
 configurations does on FBIde's Compiler page. The tabs show the values of that layer only.
-An empty field in a platform or profile means "as in *All*", and shows that value as a grey
-hint.
+In a platform or profile, lists and options are added to those of *All*. Any other field means
+"as in *All*" when it is empty, and shows that value as a grey hint. A line above the tabs says
+so. A flag that is ticked in *All* has "on in All" behind it, and stays unticked here.
 
 | Tab | Content |
 |---|---|
 | Compiler | List of checkboxes for common flags; other options; defines |
 | Folders | Include folders; library folders |
-| Linker | Libraries; window type; options for linker, assembler and C compiler |
+| Linker | Libraries; options for linker, assembler and C compiler; window type, except in the platforms other than Windows |
 | Output | Name; folder; folder to run in; for libraries the public folders and defines |
-| Commands | Before the build; after the build |
+| Commands (phase 4) | Before the build; after the build |
 
-**Flags as checkboxes.** One checklist, each line with a description and the flag in
-brackets. Lines that exclude each other (`-O 1` / `-O 2`, `-gen gas` / `-gen gcc`, `-e` /
-`-ex` / `-exx`, `-w all` / `-w pedantic`) untick one another. The list is one table in the
-code: flag, text, group. Checkboxes and *Other options* are two views of the one `flags`
-value: known flags are ticked, the rest is in the text field. So the `.fbp` stays readable,
-and a flag that FBIde doesn't know is never lost.
+**Flags as checkboxes.** One checklist with a title for each group (debugging, optimization,
+warnings, code), each line with a description and the flag in brackets. Lines that exclude
+each other (`-O 1` / `-O 2`, `-gen gas` / `-gen gcc`, `-e` / `-ex` / `-exx`, `-w all` / `-w
+pedantic` / `-w none`, `-lang fblite` / `-lang qb`) untick one another. The list is one
+table in the code: flag, text, group. Checkboxes and *Other options* are two views of the
+one `flags` value: known flags are ticked, the rest is in the text field. So the `.fbp`
+stays readable, and a flag that FBIde doesn't know is never lost. The text stays exactly as
+it is unless the user changes something in it; a newly ticked flag goes to the end. A flag
+typed as other option that has a checkbox becomes a tick. `-static` has no checkbox, as
+linking with it fails on Windows.
 
 **Lists** (defines, folders, libraries) are plain text fields with one item per line. That
 is quick to edit, sort and paste. Folders have an *Add…* button that picks a folder and
-appends it relative to the project root.
+appends it relative to the project root, or absolute when it is on another drive. A field for a
+single folder has a *...* button.
+
+**OK** checks all layers. For a refused flag, or an output name that can't be a file name, it
+goes to the layer and field, says why, and the dialog stays open.
 
 **Profile in the toolbar.** A second dropdown next to the compiler configuration, there while
 a project is open and enabled when the project is what gets built. So the buttons after it

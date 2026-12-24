@@ -154,6 +154,17 @@ auto followLinks(const FileLinks& links, const Project::Node* start) -> std::uno
     return found;
 }
 
+// The one of `modules` that is the main file without the user choosing it.
+auto obviousMainFile(const std::vector<const Project::Node*>& modules, const fs::path& root) -> const Project::Node* {
+    if (modules.size() == 1) {
+        return modules.front();
+    }
+    const auto found = std::ranges::find_if(modules, [&root](const Project::Node* file) {
+        return samePath(file->path, root / "main.bas");
+    });
+    return found != modules.end() ? *found : nullptr;
+}
+
 // The file name of an output for `platform`.
 auto outputFileName(const wxString& name, const BuildSettings::OutputType type, const BuildPlatform platform) -> wxString {
     switch (type) {
@@ -444,6 +455,10 @@ auto Project::countOtherFiles(const Node* node) const -> std::size_t {
     return onDisk - std::min(onDisk, members.size());
 }
 
+auto Project::getRelativePath(const Node& node) const -> wxString {
+    return wxString::FromUTF8(toUtf8(node.path.lexically_relative(m_root->path)));
+}
+
 auto Project::findMissing() const -> std::unordered_set<Node::Id> {
     std::unordered_set<Node::Id> ids;
     collectMissing(*m_root, ids);
@@ -657,16 +672,20 @@ auto Project::getMainFile(const std::vector<const Node*>& modules) const -> cons
     if (m_buildSettings.type == BuildSettings::OutputType::StaticLibrary) {
         return nullptr;
     }
-    if (const auto* chosen = usableMainFile()) {
-        return chosen;
+    const auto* chosen = usableMainFile();
+    return chosen != nullptr ? chosen : obviousMainFile(modules, m_root->path);
+}
+
+auto Project::findMainFile(const BuildSettings::OutputType type) const -> const Node* {
+    if (type == BuildSettings::OutputType::StaticLibrary) {
+        return nullptr;
     }
-    if (modules.size() == 1) {
-        return modules.front();
-    }
-    const auto found = std::ranges::find_if(modules, [this](const Node* file) {
-        return samePath(file->path, m_root->path / "main.bas");
-    });
-    return found != modules.end() ? *found : nullptr;
+    std::ignore = getModules(); // reads what changed on disk
+    std::vector<const Node*> files;
+    collectSources(*m_root, files);
+    const auto modules = findModules(files, nullptr);
+    const auto* found = obviousMainFile(modules, m_root->path);
+    return found == nullptr && type == BuildSettings::OutputType::DynamicLibrary && !modules.empty() ? modules.front() : found;
 }
 
 auto Project::isExcluded(const Node* node) const -> bool {
@@ -699,12 +718,12 @@ auto Project::getModules() const -> std::vector<const Node*> {
         }
     }
     if (!m_modules) {
-        m_modules = findModules(files);
+        m_modules = findModules(files, usableMainFile());
     }
     return *m_modules;
 }
 
-auto Project::findModules(const std::vector<const Node*>& files) const -> std::vector<const Node*> {
+auto Project::findModules(const std::vector<const Node*>& files, const Node* main) const -> std::vector<const Node*> {
     // Where fbc looks after the folder of the including file: the folder it runs
     // in, and the include folders. These depend on the platform and profile, but
     // the tree shows one answer for all: a file counts as included when it is for
@@ -738,7 +757,6 @@ auto Project::findModules(const std::vector<const Node*>& files) const -> std::v
         }
     }
 
-    const auto* main = usableMainFile();
     std::vector<const Node*> modules;
     const auto isIncluded = [&](const Node* file) {
         const auto above = followLinks(includedBy, file);
@@ -829,6 +847,7 @@ auto Project::getBuildInputs() const -> BuildInputs {
     const auto& config = getCompilerConfig(nullptr);
     return {
         .settings = m_buildSettings,
+        .mainFile = m_mainFile != nullptr ? m_mainFile->id : Node::Id {},
         .profile = m_options.profile,
         .compiler = config.path,
         .compileCommand = config.compileCommand,

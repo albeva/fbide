@@ -116,8 +116,10 @@ target_sources(fbide_lib
     workspace/BuildSettings.cpp
     workspace/ProjectSession.cpp
     workspace/WorkspaceManager.cpp
+    workspace/settings/ProjectBuildPage.cpp
     workspace/settings/ProjectGeneralPage.cpp
     workspace/settings/ProjectSettingsDialog.cpp
+    workspace/settings/SettingsText.cpp
 
     PUBLIC FILE_SET HEADERS FILES
     about/AboutDialog.hpp
@@ -241,8 +243,10 @@ target_sources(fbide_lib
     workspace/ProjectOptions.hpp
     workspace/ProjectSession.hpp
     workspace/WorkspaceManager.hpp
+    workspace/settings/ProjectBuildPage.hpp
     workspace/settings/ProjectGeneralPage.hpp
     workspace/settings/ProjectSettingsDialog.hpp
+    workspace/settings/SettingsText.hpp
     utils/DeferHandler.hpp
     utils/Identifier.hpp
     utils/Macros.hpp

@@ -138,11 +138,13 @@ TEST(BuildSettingsTests, RefusedFlags) {
     EXPECT_EQ(refused("-target linux"), "-target configuration");
     EXPECT_EQ(refused("\"-prefix\" x"), "-prefix configuration");
     EXPECT_EQ(refused("-g \"@my flags.txt\""), "@my flags.txt file");
+    EXPECT_EQ(refused("-g ../Tools.BAS"), "../Tools.BAS source");
 
     EXPECT_EQ(refused(""), "");
     EXPECT_EQ(refused("-g -exx -mt -arch 686 -gen gcc -C -R -RR -i inc -l x"), ""); // differ in case only
     EXPECT_EQ(refused("-Wl -r -Wc -c"), "");                                        // not for fbc
     EXPECT_EQ(refused("-Wl -r -c -Wl"), "-c setByFbide");
+    EXPECT_EQ(refused("-include all.bas -i @inc extra.o"), ""); // values, and a file to link
 }
 
 TEST(BuildSettingsTests, RefusedFlagIsDescribed) {

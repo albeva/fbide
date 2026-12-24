@@ -1461,6 +1461,8 @@ TEST_F(ProjectBuildTests, NothingIsRecordedWhenTheProfileChangesDuringTheBuild) 
     chooseProfile(BuildProfile::Release);
     ASSERT_TRUE(finish());
     EXPECT_TRUE(m_project->getArtefact(nullptr).empty());
+    chooseProfile(BuildProfile::Debug); // its program may be overwritten
+    EXPECT_TRUE(m_project->getArtefact(nullptr).empty());
 }
 
 TEST_F(ProjectBuildTests, RunsWithParametersInTheChosenFolder) {

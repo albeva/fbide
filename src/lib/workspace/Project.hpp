@@ -213,6 +213,9 @@ public:
     /// are not in the project. Deleting the folder deletes them too.
     [[nodiscard]] auto countOtherFiles(const Node* node) const -> std::size_t;
 
+    /// The path of `node` as the `.fbp` would have it: relative to the root, with '/'.
+    [[nodiscard]] auto getRelativePath(const Node& node) const -> wxString;
+
     /// The files and folders in the tree that are not on disk. Everything in a
     /// missing folder is missing too. Looks at the disk, so don't call it often.
     [[nodiscard]] auto findMissing() const -> std::unordered_set<Node::Id>;
@@ -275,6 +278,9 @@ public:
     /// program starts: the chosen one, else the only one, else `main.bas` in the
     /// project root. Null when there is none, and for a static library.
     [[nodiscard]] auto getMainFile(const std::vector<const Node*>& modules) const -> const Node*;
+    /// The main file for an output of `type` when the user chooses none. Null for a
+    /// static library, and when the user would be asked.
+    [[nodiscard]] auto findMainFile(BuildSettings::OutputType type) const -> const Node*;
 
     /// Whether the user excluded `node`, or a folder that it is in, from the build.
     [[nodiscard]] auto isExcluded(const Node* node) const -> bool;
@@ -290,6 +296,9 @@ public:
     /// and looks at the time stamp of the others.
     [[nodiscard]] auto getModules() const -> std::vector<const Node*>;
 
+    /// The name of the output when the settings have none.
+    [[nodiscard]] auto defaultOutputName() const -> wxString;
+
     /// The settings that apply to a build for `target` with the chosen profile, see
     /// `combineLayers`. The output is named like the `.fbp` when it has no name.
     [[nodiscard]] auto getBuildLayer(const BuildTarget& target) const -> BuildLayer;
@@ -303,6 +312,7 @@ public:
     /// Everything but the files that decides what a build makes.
     struct BuildInputs final {
         BuildSettings settings {};
+        Node::Id mainFile {}; ///< The one that the user chose, if any.
         BuildProfile profile {};
         std::filesystem::path compiler {};
         wxString compileCommand {};
@@ -412,9 +422,6 @@ private:
     /// Whether something else than `self` has `path`, on disk or in the project.
     [[nodiscard]] auto isTaken(const std::filesystem::path& path, const Node* self = nullptr) const -> bool;
 
-    /// The name of the output when the settings have none.
-    [[nodiscard]] auto defaultOutputName() const -> wxString;
-
     /// The chosen main file, unless it has no use: in a static library, or when it
     /// is no `.bas` file any more.
     [[nodiscard]] auto usableMainFile() const -> const Node*;
@@ -423,8 +430,9 @@ private:
     /// Returns whether they are others than before.
     auto updateIncludes(const Node& file) const -> bool;
 
-    /// Those of `files`, which are all that may hold code, that are modules.
-    [[nodiscard]] auto findModules(const std::vector<const Node*>& files) const -> std::vector<const Node*>;
+    /// Those of `files`, which are all that may hold code, that are modules when
+    /// `main` is the chosen main file, or null.
+    [[nodiscard]] auto findModules(const std::vector<const Node*>& files, const Node* main) const -> std::vector<const Node*>;
 
     /// The file of the project that `target` in an `#include` means, or null.
     /// `folders` are the ones to search, in order.

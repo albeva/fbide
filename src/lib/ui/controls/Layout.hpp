@@ -232,6 +232,18 @@ public:
         makeBox(title, wxVERTICAL, opts, std::forward<Func>(func));
     }
 
+    /// Add a page to `book`, and run `func` with it as the parent of new controls.
+    template<std::invocable Func>
+    void page(wxBookCtrlBase* book, const wxString& title, Func&& func) {
+        const ValueRestorer restoreState { m_currentSizer, m_currentParent, m_namedLabel };
+        const auto panel = make_unowned<wxPanel>(book, wxID_ANY);
+        m_currentParent = panel;
+        m_currentSizer = make_unowned<SmartBoxSizer>(SmartBoxSizer::Options {}, wxVERTICAL);
+        std::invoke(std::forward<Func>(func));
+        panel->SetSizer(m_currentSizer);
+        book->AddPage(panel, title);
+    }
+
     // -----------------------------------------------------------------------
     // Accessors
     // -----------------------------------------------------------------------

@@ -253,10 +253,12 @@ void BuildTask::onCompileFinished(const ProcessResult& result) {
     // Record the produced executable with the project it was built for, so
     // subsequent run() invocations (without a fresh compile) can find it. The
     // user may have switched to another document while the compiler ran, or to
-    // another profile: then this isn't what Run should start.
+    // another profile: then this isn't what Run should start. Neither is what was
+    // built before, as this may have overwritten it.
     auto* project = getProject();
-    if (project != nullptr && (project->isEphemeral() || static_cast<const Project*>(project)->getBuildInputs() == m_inputs)) {
-        project->setArtefact(getDocument(), toFsPath(m_compiledFile));
+    if (project != nullptr) {
+        const bool isCurrent = project->isEphemeral() || static_cast<const Project*>(project)->getBuildInputs() == m_inputs;
+        project->setArtefact(getDocument(), isCurrent ? toFsPath(m_compiledFile) : std::filesystem::path {});
     }
 
     if (!m_shouldRun || project == nullptr) {
