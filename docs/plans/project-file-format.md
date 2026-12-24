@@ -166,7 +166,7 @@ Read and written into `BuildSettings` (`src/lib/workspace/BuildSettings.hpp`).
 `<id>=<path of a .fbp>`, one line per project that must be built first. The path is
 relative to the project root, with `/`, and may lead out of it. It is absolute only for a project on another
 drive. One that starts with two slashes or backslashes, in any mix, is on another computer: it is kept, but
-FBIde never looks there and can't build the project. The id is made like that of a file. Lines are ordered by path. The same path is listed once, and the
+FBIde never looks there and can't build the project. The id is made like that of a file. Lines are ordered by path, and FBIde always uses the projects in that order, whatever their ids are. The same path is listed once, and the
 first one read is kept.
 
 ### `[options/<id>]`
@@ -223,7 +223,11 @@ A file that can't be written is reported once per change, and tried again with e
 later save.
 
 Renaming the `.fbp`, the project folder or a folder above it in FBIde's file browser
-moves the open project along.
+moves the open project along. The paths in `[dependencies]` follow what is renamed, moved or
+deleted in FBIde.
+
+The projects that the open one uses can be edited in the tree, and are saved in the same way, each to
+its own `.fbp`. For them *Load from Disk* loads only that project again.
 
 ### Loading
 
@@ -275,7 +279,8 @@ q7Lm2Xc=cfg-2
   that isn't there has that of `default`, and without that it is the active one of FBIde.
 
 Written at once when a value changes, never otherwise. Read when the project is opened.
-Missing or invalid values have their default. The file is written as a whole, so the
+Missing or invalid values have their default. That of a project which another one uses is neither read nor
+written there. The file is written as a whole, so the
 session file should be in a folder that FBIde has for itself. Read and written by
 `ProjectOptions` (`src/lib/workspace/ProjectOptions.cpp`).
 
@@ -300,7 +305,7 @@ version=1
 open=d4Rb9nW,e8Tz3kP       ; open documents, in tab order (Node::Ids)
 activeDocument=d4Rb9nW     ; focused editor tab; empty if none
 selectedNode=c1Qf8Lp       ; project-tree selection (file or folder); empty if none
-expanded=aZ3kP9q,c1Qf8Lp   ; expanded folder nodes
+expanded=aZ3kP9q,c1Qf8Lp   ; expanded folders, and used projects by the id of the dependency
 
 [files/d4Rb9nW]
 scroll=10
@@ -316,6 +321,14 @@ compiler configurations again.
 
 - Keyed by `Project::Node::Id` (a short base-62 string). No paths; the
   project file is the source of truth for tree structure.
+- The session of the open project also has the files and folders of the projects that it uses,
+  in the same lists and sections. These never read or write a session of their own. As ids are random,
+  they differ, except in a copied project folder: then only the first project with an id has a session for it,
+  in the order of the tree.
+- While a used project can't be loaded, ids in `open` and `expanded` that no project has are kept. So its tabs are there again when the open project is opened after it has come back.
+- The top item of a used project is in `expanded` with the id of its line in `[dependencies]`, as a
+  root has no id in the file. That of the open project isn't listed, as it is always expanded on load.
+  When two projects have the same id for different dependencies, as in a copied project, both are expanded.
 - On load the listed `open` documents are reopened (each restoring its
   editor state), the `activeDocument` tab is focused, and the tree's
   expanded folders + selected node are restored.

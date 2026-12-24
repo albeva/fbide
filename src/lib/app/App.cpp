@@ -623,24 +623,7 @@ auto App::getFbidePath() -> wxString {
 }
 
 void App::openFiles(const wxArrayString& files) {
-    for (const auto& file : files) {
-        m_pendingFiles.Add(file);
-    }
-
-    // The notebook only exists once createMainFrame() has run. Files
-    // forwarded by a second instance can arrive during the splash
-    // screen (showSplash's wxYield pumps IPC events), before that —
-    // hold them until OnInit reaches the open call after the frame is
-    // built, which drains the whole queue at once.
-    if (m_context->getUIManager().getMainFrame() == nullptr) {
-        return;
-    }
-
-    auto& workspace = m_context->getWorkspaceManager();
-    for (const auto& file : m_pendingFiles) {
-        workspace.openFile(toFsPath(file));
-    }
-    m_pendingFiles.Clear();
+    m_context->getWorkspaceManager().openFiles(files);
 }
 
 #ifdef __WXOSX__

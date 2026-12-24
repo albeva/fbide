@@ -7,6 +7,7 @@
 #include "WorkspaceManager.hpp"
 #include "EphemeralProject.hpp"
 #include "Project.hpp"
+#include "ProjectDependencies.hpp"
 #include "ProjectSession.hpp"
 #include "analyses/intellisense/IntellisenseService.hpp"
 #include "app/Context.hpp"
@@ -27,25 +28,28 @@ namespace {
 constexpr int kProjectSaveDelayMs = 500;
 
 /// The project's node for the file at `path`, or null when it isn't a member.
-/// Identity is on-disk sameness (see `DocumentManager::findByPath`); the exact
-/// path lookup only spares the scan in the common case.
+/// Identity is on-disk sameness (see `DocumentManager::findByPath`), as the path of
+/// a member may lead through a linked folder. Only files with the same name are
+/// compared on disk, which is slow.
 auto findMember(Project& project, const std::filesystem::path& path) -> Project::Node* {
     if (auto* node = project.findByPath(path)) {
         return node;
     }
+    const auto name = path.filename().native();
     std::error_code ec;
     for (const auto* doc : project.getDocuments()) {
-        if (std::filesystem::equivalent(doc->getFilePath(), path, ec)) {
+        const auto& member = doc->getNode()->path;
+        if (member.native().ends_with(name) && std::filesystem::equivalent(member, path, ec)) {
             return doc->getNode();
         }
     }
     return nullptr;
 }
 
-/// The documents of `project` that have a tab, in the order of the tabs.
-auto openMembers(const DocumentManager& docManager, const Project& project) -> std::vector<Document*> {
+/// The documents of all projects that have a tab, in the order of the tabs.
+auto openMembers(const DocumentManager& docManager) -> std::vector<Document*> {
     auto docs = docManager.documentsInTabOrder();
-    std::erase_if(docs, [&project](const Document* doc) { return doc->getProject() != &project; });
+    std::erase_if(docs, [](const Document* doc) { return doc->getNode() == nullptr; });
     return docs;
 }
 } // namespace
@@ -58,9 +62,31 @@ WorkspaceManager::WorkspaceManager(Context& ctx)
     m_projectSaveTimer.Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
         m_projectSaveTimer.CallAfter([this] { onProjectSaveDue(); });
     });
+    Register(); // for `openFiles`
 }
 
 WorkspaceManager::~WorkspaceManager() = default;
+
+void WorkspaceManager::Exit(wxDialog* /*dialog*/) {
+    if (!m_pendingFiles.empty()) {
+        // Later, as what has opened the dialog still works with the project.
+        m_projectSaveTimer.CallAfter([this] { openFiles({}); });
+    }
+}
+
+void WorkspaceManager::openFiles(const wxArrayString& files) {
+    for (const auto& file : files) {
+        m_pendingFiles.Add(file);
+    }
+    const auto* frame = m_ctx.getUIManager().getMainFrame();
+    if (frame == nullptr || frame->IsBeingDeleted() || GetOpenCount() > 0) {
+        return;
+    }
+    // Opening one may ask something, and more can come meanwhile.
+    for (const auto& file : std::exchange(m_pendingFiles, {})) {
+        openFile(toFsPath(file));
+    }
+}
 
 auto WorkspaceManager::openFile(const std::filesystem::path& path, const wxConfigBase* state) -> Document* {
     std::error_code ec;
@@ -167,10 +193,11 @@ auto WorkspaceManager::loadProject(const std::filesystem::path& projectFile) -> 
     // Read it first: when that fails, or the user cancels, the current project
     // stays open.
     auto loaded = readProject(path);
-    if (loaded == nullptr || (m_project != nullptr && !confirmCloseProject())) {
-        return nullptr;
+    if (loaded != nullptr && m_project != nullptr) {
+        // Closing may save this project too, if the current one uses it: read it again.
+        loaded = confirmCloseProject() ? readProject(path) : nullptr;
     }
-    return installProject(std::move(loaded));
+    return loaded != nullptr ? installProject(std::move(loaded)) : nullptr;
 }
 
 auto WorkspaceManager::readProject(const std::filesystem::path& path) const -> std::unique_ptr<Project> {
@@ -193,13 +220,12 @@ auto WorkspaceManager::installProject(std::unique_ptr<Project> project) -> Proje
     }
     m_project = std::move(project);
     m_project->session()->load(); // again, as closing the same project has written it
-    m_project->onChange([this] { onProjectChanged(); });
-    m_projectSaveProblemShown = false;
+    m_project->onChange([this] { onProjectChanged(*m_project); });
+    updateUsedProjects();
 
     m_ctx.getFileHistory().addFile(m_project->getProjectFile());
-    m_ctx.getSideBarManager().showProjectTree(*m_project);
+    m_ctx.getSideBarManager().showProjectTree();
     m_ctx.getUIManager().syncProjectCommands();
-    claimOpenDocuments(); // before the session reopens the same files
     restoreProjectSession();
     syncActiveProject(); // it may have opened no file
     return m_project.get();
@@ -265,6 +291,130 @@ auto WorkspaceManager::newProject() -> Project* {
     return installProject(std::move(created));
 }
 
+auto WorkspaceManager::getProjects() const -> std::vector<Project*> {
+    std::vector<Project*> projects;
+    if (m_project != nullptr) {
+        projects.push_back(m_project.get());
+    }
+    for (const auto& used : m_usedProjects) {
+        if (used.project != nullptr) {
+            projects.push_back(used.project.get());
+        }
+    }
+    return projects;
+}
+
+auto WorkspaceManager::getProjectOf(const Project::Node& node) const -> Project& {
+    const auto* root = &node;
+    while (root->parent != nullptr) {
+        root = root->parent;
+    }
+    const auto projects = getProjects();
+    const auto found = std::ranges::find_if(projects, [root](const Project* project) { return project->getRoot() == root; });
+    assert(found != projects.end() && "the node of a project that is closed");
+    return **found;
+}
+
+auto WorkspaceManager::findNode(const Project::Node::Id id) const -> Project::Node* {
+    for (auto* project : getProjects()) {
+        if (auto* node = project->findNode(id)) {
+            return node;
+        }
+    }
+    return nullptr;
+}
+
+auto WorkspaceManager::getDocumentOf(const Project::Node& file) const -> Document& {
+    for (auto* project : getProjects()) {
+        if (const auto* node = project->findByPath(file.path); node != nullptr && node->isFile()) {
+            return *node->document();
+        }
+    }
+    return *file.document();
+}
+
+auto WorkspaceManager::getBuildProject(const ProjectBase& project) const -> const ProjectBase& {
+    if (m_project == nullptr || project.isEphemeral() || &project == m_project.get()) {
+        return project;
+    }
+    const auto& file = static_cast<const Project&>(project).getProjectFile();
+    const auto& copies = m_project->getDependencies()->projects;
+    const auto found = std::ranges::find_if(copies, [&file](const auto& copy) { return samePath(copy->getProjectFile(), file); });
+    return found != copies.end() ? **found : project;
+}
+
+void WorkspaceManager::updateUsedProjects() {
+    auto previous = std::exchange(m_usedProjects, {});
+    std::unordered_set seen { pathKey(m_project->getProjectFile()) };
+    const auto addFrom = [&](const Project& user) {
+        for (const auto& dependency : user.getBuildSettings().dependencies) {
+            const auto file = user.getFileOf(dependency);
+            if (!seen.insert(spellingKey(file)).second) {
+                continue;
+            }
+            const auto kept = std::ranges::find_if(previous, [&file](const UsedProject& used) {
+                return used.project != nullptr && samePath(used.project->getProjectFile(), file);
+            });
+            auto used = kept != previous.end() ? std::move(*kept) : loadUsedProject(file, user.getProjectFile());
+            used.id = dependency.id;
+            used.file = file;
+            m_usedProjects.push_back(std::move(used));
+        }
+    };
+    addFrom(*m_project);
+    for (std::size_t index = 0; index < m_usedProjects.size(); index++) { // gets longer meanwhile
+        if (const auto* project = m_usedProjects[index].project.get()) {
+            addFrom(*project);
+        }
+    }
+    for (const auto& gone : previous) {
+        if (gone.project != nullptr) {
+            releaseDocuments(*gone.project);
+        }
+    }
+    claimOpenDocuments();
+}
+
+auto WorkspaceManager::loadUsedProject(const std::filesystem::path& file, const std::filesystem::path& user) -> UsedProject {
+    const wxLogNull quiet;                                                     // the tree shows the problem
+    auto error = ProjectFile::Error { ProjectFile::Error::Kind::NetworkPath }; // would block FBIde when it can't be reached
+    if (!isNetworkPath(toWxString(file))) {
+        auto loaded = Project::read(file, m_ctx.getCompilerManager().catalog(), m_ctx.getConfigManager());
+        if (loaded) {
+            auto& project = *loaded;
+            project->onChange([this, changed = project.get()] { onProjectChanged(*changed); });
+            return { .id = {}, .file = file, .project = std::move(project) };
+        }
+        error = std::move(loaded).error();
+    }
+    return { .id = {}, .file = file, .project = nullptr, .problem = describeProblem({ .files = { user, file }, .error = std::move(error) }, m_ctx.getConfigManager().locale()) };
+}
+
+void WorkspaceManager::releaseDocument(Document& doc) {
+    adoptStandalone(static_cast<Project*>(doc.getProject())->releaseDocument(doc.getNode()));
+}
+
+auto WorkspaceManager::releaseDocuments(const Project& project) -> std::vector<Document*> {
+    auto docs = m_ctx.getDocumentManager().documentsInTabOrder();
+    std::erase_if(docs, [&project](const Document* doc) { return doc->getProject() != &project; });
+    for (auto* doc : docs) {
+        releaseDocument(*doc);
+    }
+    return docs;
+}
+
+void WorkspaceManager::retryUsedProjects() {
+    const auto count = getProjects().size();
+    if (m_isFollowing || m_project == nullptr || count == m_usedProjects.size() + 1) {
+        return;
+    }
+    updateUsedProjects();
+    if (getProjects().size() != count) {
+        m_project->loadDependencies();
+        refreshProjects();
+    }
+}
+
 auto WorkspaceManager::ephemeral() -> EphemeralProject& {
     if (m_ephemeral == nullptr) {
         // Lazily created — the compiler catalog (owned by CompilerManager) is
@@ -279,21 +429,28 @@ auto WorkspaceManager::adoptStandalone(std::unique_ptr<Document> doc) -> Documen
 }
 
 void WorkspaceManager::claimOpenDocuments() {
-    if (m_project == nullptr || m_ephemeral == nullptr) {
-        return;
-    }
+    const auto projects = getProjects();
     auto& docManager = m_ctx.getDocumentManager();
     bool claimed = false;
-    for (auto* doc : m_ephemeral->getDocuments()) { // snapshot — moving a document removes it
+    for (auto* doc : docManager.documentsInTabOrder()) {
         if (doc->isNew()) {
             continue;
         }
-        auto* node = findMember(*m_project, doc->getFilePath());
-        if (node == nullptr || !node->isFile() || node->document()->hasView()) {
-            continue;
+        for (auto* project : projects) {
+            if (project == doc->getProject()) {
+                break; // comes before the others
+            }
+            const bool isStandalone = doc->getNode() == nullptr; // the paths of the others are spelled like in a project
+            auto* node = isStandalone ? findMember(*project, doc->getFilePath()) : project->findByPath(doc->getFilePath());
+            if (node == nullptr || !node->isFile()) {
+                continue;
+            }
+            if (!node->document()->hasView()) {
+                docManager.moveToProject(*doc, *project, *node);
+                claimed = true;
+            }
+            break;
         }
-        docManager.moveToProject(*doc, *m_project, *node);
-        claimed = true;
     }
     if (!claimed) {
         return;
@@ -326,8 +483,8 @@ auto WorkspaceManager::documents() const -> std::vector<Document*> {
         const auto docs = m_ephemeral->getDocuments();
         all.insert(all.end(), docs.begin(), docs.end());
     }
-    if (m_project != nullptr) {
-        const auto docs = m_project->getDocuments();
+    for (const auto* project : getProjects()) {
+        const auto docs = project->getDocuments();
         all.insert(all.end(), docs.begin(), docs.end());
     }
     return all;
@@ -346,7 +503,7 @@ auto WorkspaceManager::closeProject() -> bool {
 
 auto WorkspaceManager::confirmCloseProject() -> bool {
     auto& docManager = m_ctx.getDocumentManager();
-    if (!docManager.confirmClose(openMembers(docManager, *m_project))) {
+    if (!docManager.confirmClose(openMembers(docManager))) {
         return false;
     }
     // Snapshot the session (open documents, active tab, tree state) while the
@@ -362,11 +519,13 @@ void WorkspaceManager::dropProject() {
     // This keeps a persistent-project document alive (editor-less) under its node;
     // the documents are destroyed with the project below.
     auto& docManager = m_ctx.getDocumentManager();
-    for (auto* document : openMembers(docManager, *m_project)) {
+    for (auto* document : openMembers(docManager)) {
         docManager.discardFile(*document);
     }
-    // The tree uses the project until it is hidden, so destroy the project last.
+    // The compiler manager may still know a document, so destroy the projects last.
     const auto closed = std::move(m_project);
+    const auto used = std::exchange(m_usedProjects, {});
+    m_saveProblemsShown.clear();
     m_ctx.getSideBarManager().hideProjectTree();
     m_ctx.getUIManager().syncProjectCommands();
     syncActiveProject();
@@ -374,28 +533,28 @@ void WorkspaceManager::dropProject() {
 }
 
 void WorkspaceManager::applyDocumentSession(Document& doc) {
-    auto* node = doc.getNode();
-    if (node == nullptr) {
-        return; // standalone / ephemeral document — no per-project session
-    }
-    if (auto* session = static_cast<Project*>(doc.getProject())->session()) {
-        session->applyTo(doc);
+    // A standalone document has no per-project session.
+    if (const auto* node = doc.getNode(); node != nullptr && findNode(node->id) == node) {
+        m_project->session()->applyTo(doc);
     }
 }
 
 void WorkspaceManager::captureDocumentSession(Document& doc) {
-    const auto* node = doc.getNode();
-    if (node == nullptr) {
-        return;
-    }
-    if (auto* session = static_cast<Project*>(doc.getProject())->session()) {
-        session->capture(doc);
+    if (const auto* node = doc.getNode(); node != nullptr && findNode(node->id) == node) {
+        m_project->session()->capture(doc);
     }
 }
 
 void WorkspaceManager::persistProjectFile(Document& doc) {
     if (doc.getNode() != nullptr) { // persistent-project member
-        std::ignore = static_cast<Project*>(doc.getProject())->save();
+        for (auto* project : getProjects()) {
+            if (auto* node = project->findByPath(doc.getFilePath()); node != nullptr && node->isFile()) {
+                if (!node->document()->hasView()) {
+                    node->document()->copyFileOptions(doc);
+                }
+                std::ignore = project->save();
+            }
+        }
         m_ctx.getSideBarManager().projectFileSaved();
         // Also saves the caret and scroll position of the document, and reports
         // when the project could not be saved.
@@ -407,16 +566,20 @@ auto WorkspaceManager::saveProjectSession() -> bool {
     if (m_project == nullptr) {
         return true;
     }
+    saveSession();
+    return saveProjectFiles().empty();
+}
+
+void WorkspaceManager::saveSession() {
     auto* session = m_project->session();
-    if (session == nullptr) {
-        return true;
-    }
     const auto& docManager = m_ctx.getDocumentManager();
+    const auto previousOpen = session->openDocuments();
+    const auto previousExpanded = session->expandedFolders();
 
     // Capture every open project document (in tab order) and the active tab.
     std::vector<Project::Node::Id> openIds;
     for (auto* doc : docManager.documentsInTabOrder()) {
-        if (const auto* node = doc->getNode()) {
+        if (const auto* node = doc->getNode(); node != nullptr && findNode(node->id) == node) {
             session->capture(*doc);
             openIds.push_back(node->id);
         }
@@ -430,27 +593,70 @@ auto WorkspaceManager::saveProjectSession() -> bool {
     // Capture the tree's expanded folders + selected node.
     m_ctx.getSideBarManager().captureProjectSession();
 
+    // What a used project had open comes back when the project can be loaded again.
+    if (std::ranges::any_of(m_usedProjects, [](const UsedProject& used) { return used.project == nullptr; })) {
+        session->setOpenDocuments(withUnknown(openIds, previousOpen));
+        session->setExpandedFolders(withUnknown(session->expandedFolders(), previousExpanded));
+    }
+
     session->save();
-    // Opening a file may have found another encoding or other line ends than
-    // the project stores.
-    return saveProjectFile();
 }
 
-auto WorkspaceManager::saveProjectFile() -> bool {
-    auto saved = m_project->save();
+auto WorkspaceManager::isUnknown(const Project::Node::Id id) const -> bool {
+    // A project that is used is expanded under the id of its dependency.
+    return id && findNode(id) == nullptr && std::ranges::none_of(m_usedProjects, [id](const UsedProject& used) {
+        return used.project != nullptr && used.id.value() == id.value();
+    });
+}
+
+auto WorkspaceManager::withUnknown(std::vector<Project::Node::Id> ids, const std::vector<Project::Node::Id>& previous) const -> std::vector<Project::Node::Id> {
+    auto place = ids.begin();
+    for (const auto id : previous) {
+        if (isUnknown(id)) {
+            place = ids.insert(place, id);
+        } else {
+            const auto found = std::ranges::find(ids, id);
+            if (found == ids.end()) {
+                continue; // closed meanwhile
+            }
+            place = found;
+        }
+        ++place;
+    }
+    return ids;
+}
+
+auto WorkspaceManager::saveProjectFiles() -> std::vector<const Project*> {
+    // Opening a file may have found another encoding or other line ends than
+    // the project stores.
+    std::vector<const Project*> outdated;
+    for (auto* project : getProjects()) {
+        if (!saveProjectFile(*project)) {
+            outdated.push_back(project);
+        }
+    }
+    return outdated;
+}
+
+auto WorkspaceManager::saveProjectFile(Project& project) -> bool {
+    auto saved = project.save();
     if (saved) {
-        m_projectSaveProblemShown = false;
+        m_saveProblemsShown.erase(project.getId());
         return true;
     }
-    if (std::exchange(m_projectSaveProblemShown, true)) {
+    if (saved.error() == Project::Error::Missing) {
+        return false; // the tree shows it
+    }
+    if (!m_saveProblemsShown.insert(project.getId()).second) {
         return true;
     }
 
     auto* frame = m_ctx.getUIManager().getMainFrame();
     if (saved.error() == Project::Error::ChangedOnDisk) {
+        const bool isOpenOne = &project == m_project.get();
         wxMessageDialog dlg(
             frame,
-            m_ctx.tr("project.changedOnDisk.message"),
+            m_ctx.tr("project.changedOnDisk.message") + (isOpenOne ? wxString {} : "\n\n" + toWxString(project.getProjectFile())),
             m_ctx.tr("project.changedOnDisk.title"),
             wxYES_NO | wxNO_DEFAULT | wxICON_EXCLAMATION
         );
@@ -458,11 +664,15 @@ auto WorkspaceManager::saveProjectFile() -> bool {
         if (dlg.ShowModal() != wxID_YES) {
             return false;
         }
-        saved = m_project->save(Project::SaveMode::Overwrite);
+        saved = project.save(Project::SaveMode::Overwrite);
+        if (saved && !isOpenOne) {
+            m_project->loadDependencies();
+            m_ctx.getDocumentManager().refreshIntellisenseConfig();
+        }
     }
     if (!saved) {
         wxMessageBox(
-            m_ctx.tr("project.error.saveFailed") + "\n\n" + toWxString(m_project->getProjectFile()),
+            m_ctx.tr("project.error.saveFailed") + "\n\n" + toWxString(project.getProjectFile()),
             m_ctx.tr("project.error.title"),
             wxICON_ERROR | wxOK,
             frame
@@ -480,11 +690,34 @@ void WorkspaceManager::onProjectSaveDue() {
         scheduleProjectSave();
         return;
     }
-    if (!saveProjectSession()) {
+    saveSession();
+    const auto outdated = saveProjectFiles();
+    const auto isOutdated = [&](const Project* project) { return std::ranges::find(outdated, project) != outdated.end(); };
+    if (isOutdated(m_project.get())) {
         auto loaded = readProject(m_project->getProjectFile());
         if (loaded != nullptr && confirmCloseProject()) {
-            installProject(std::move(loaded));
+            installProject(std::move(loaded)); // loads the others again too
+            return;
         }
+    }
+    bool isReplaced = false;
+    for (auto& used : m_usedProjects) {
+        if (used.project == nullptr || !isOutdated(used.project.get())) {
+            continue;
+        }
+        const auto docs = releaseDocuments(*used.project); // the project gets them back below
+        used.project = loadUsedProject(used.file, m_project->getProjectFile()).project;
+        for (auto* doc : docs) {
+            const auto* node = used.project != nullptr ? used.project->findByPath(doc->getFilePath()) : nullptr;
+            if (node != nullptr && node->isFile() && !doc->isModified()) {
+                m_ctx.getDocumentManager().applyFileOptions(*doc, *node->document());
+            }
+        }
+        isReplaced = true;
+    }
+    if (isReplaced) {
+        m_project->loadDependencies();
+        refreshProjects();
     }
 }
 
@@ -503,64 +736,132 @@ void WorkspaceManager::pauseProjectSave(const bool pause) {
     }
 }
 
-void WorkspaceManager::onProjectChanged() {
+void WorkspaceManager::onProjectChanged(const Project& project) {
+    m_saveProblemsShown.erase(project.getId()); // this change is news to the user
+    if (m_isFollowing) {
+        m_hasFollowed = true;
+        return;
+    }
+    if (&project != m_project.get()) {
+        m_project->loadDependencies(); // its copy is from the disk
+    }
+    refreshProjects();
+}
+
+void WorkspaceManager::refreshProjects() {
+    updateUsedProjects();
     m_ctx.getSideBarManager().refreshProjectTree();
     m_ctx.getUIManager().updateTitle();                     // shows the project's name
-    m_ctx.getUIManager().syncBuildCommands();               // a library can't be run
+    syncActiveProject();                                    // a library can't be run
     m_ctx.getDocumentManager().refreshIntellisenseConfig(); // defines and include folders
-    m_projectSaveProblemShown = false;                      // this change is news to the user
     scheduleProjectSave();
 }
 
+auto WorkspaceManager::withProjectsFollowing(const std::function<bool()>& change) -> bool {
+    // While only some of them have followed, one that the open project uses would seem to be gone.
+    m_isFollowing = true;
+    const bool changed = change();
+    m_isFollowing = false;
+    if (std::exchange(m_hasFollowed, false)) {
+        m_project->loadDependencies();
+        refreshProjects();
+    } else {
+        claimOpenDocuments(); // one may have the path of a missing file now
+    }
+    return changed;
+}
+
 auto WorkspaceManager::renamePath(const std::filesystem::path& path, const wxString& newName) -> bool {
-    auto* node = m_project != nullptr ? findMember(*m_project, path) : nullptr;
+    Project::Node* node = nullptr;
+    for (auto* project : getProjects()) {
+        if (auto* member = findMember(*project, path); member != nullptr && member->parent != nullptr) {
+            node = member;
+            break;
+        }
+    }
+    const auto oldPath = node != nullptr ? node->path : path;
     const auto newPath = path.parent_path() / toFsPath(newName);
-    return m_ctx.getDocumentManager().relocate(path, newPath, [&] {
-        if (node != nullptr && node != m_project->getRoot()) {
-            return m_project->renameNode(node, newName).has_value();
-        }
-        std::error_code ec;
-        std::filesystem::rename(path, newPath, ec);
-        if (!ec && m_project != nullptr) {
-            m_project->followRename(path, newPath);
-        }
-        return !ec;
+    return withProjectsFollowing([&] {
+        return m_ctx.getDocumentManager().relocate(path, newPath, [&] {
+            if (node != nullptr) {
+                if (!getProjectOf(*node).renameNode(node, newName)) {
+                    return false;
+                }
+            } else {
+                std::error_code ec;
+                std::filesystem::rename(path, newPath, ec);
+                if (ec) {
+                    return false;
+                }
+            }
+            for (auto* project : getProjects()) {
+                project->followRename(oldPath, oldPath.parent_path() / toFsPath(newName));
+            }
+            return true;
+        });
     });
 }
 
+auto WorkspaceManager::moveNode(Project::Node& node, Project::Node& folder) -> std::expected<void, Project::Error> {
+    const auto oldPath = node.path;
+    const auto newPath = folder.path / oldPath.filename();
+    std::expected<void, Project::Error> result;
+    withProjectsFollowing([&] {
+        return m_ctx.getDocumentManager().relocate(oldPath, newPath, [&] {
+            result = getProjectOf(node).moveNode(&node, &folder);
+            if (result) {
+                for (auto* project : getProjects()) {
+                    project->followRename(oldPath, newPath);
+                }
+            }
+            return result.has_value();
+        });
+    });
+    return result;
+}
+
 auto WorkspaceManager::deletePath(const std::filesystem::path& path, const std::function<bool()>& erase) -> bool {
-    auto* node = m_project != nullptr ? findMember(*m_project, path) : nullptr;
-    pauseProjectSave(true); // saving may load the project again, which destroys the node
-    const bool erased = m_ctx.getDocumentManager().deletePath(path, erase);
-    if (erased && node != nullptr && node != m_project->getRoot()) {
-        m_project->removeNode(node);
+    std::vector<std::pair<Project*, Project::Node*>> members;
+    for (auto* project : getProjects()) {
+        members.emplace_back(project, findMember(*project, path)); // before the file is gone
     }
+    pauseProjectSave(true); // saving may load a project again, which destroys the nodes
+    const bool erased = withProjectsFollowing([&] {
+        if (!m_ctx.getDocumentManager().deletePath(path, erase)) {
+            return false;
+        }
+        for (const auto& [project, node] : members) {
+            const auto& file = project->getProjectFile();
+            if (project != m_project.get() && (samePath(file, path) || underPath(file, path))) {
+                continue; // it is gone itself, and saving would create its file again
+            }
+            if (node != nullptr && node->parent != nullptr) {
+                project->removeNode(node);
+            }
+            project->followDeletion(path);
+        }
+        return true;
+    });
     pauseProjectSave(false);
     return erased;
 }
 
 void WorkspaceManager::restoreProjectSession() {
-    if (m_project == nullptr) {
-        return;
-    }
-    auto* session = m_project->session();
-    if (session == nullptr) {
-        return;
-    }
+    const auto* session = m_project->session();
     auto& docManager = m_ctx.getDocumentManager();
     const auto thaw = m_ctx.getUIManager().freeze();
     pauseProjectSave(true); // not while only some of the documents are open
 
     // Reopen the documents that were open last session, in tab order.
     for (const auto id : session->openDocuments()) {
-        if (auto* node = m_project->findNode(id); node != nullptr && node->document() != nullptr) {
-            docManager.openEditorFor(*node->document());
+        if (const auto* node = findNode(id); node != nullptr && node->isFile()) {
+            docManager.openEditorFor(getDocumentOf(*node));
         }
     }
     // Restore the focused tab.
-    if (const auto activeId = session->activeDocument()) {
-        if (auto* node = m_project->findNode(activeId); node != nullptr && node->document() != nullptr && node->document()->hasView()) {
-            docManager.setActive(node->document());
+    if (const auto* node = findNode(session->activeDocument()); node != nullptr && node->isFile()) {
+        if (auto& doc = getDocumentOf(*node); doc.hasView()) {
+            docManager.setActive(&doc);
         }
     }
     pauseProjectSave(false);
@@ -569,12 +870,15 @@ void WorkspaceManager::restoreProjectSession() {
 auto WorkspaceManager::contains(const ProjectBase* project) const -> bool {
     // Never dereference `project`, which may already have been destroyed by the
     // time a stale pointer reaches us.
-    return project != nullptr && (project == m_ephemeral.get() || project == m_project.get());
+    return project != nullptr
+        && (project == m_ephemeral.get() || project == m_project.get() || std::ranges::any_of(m_usedProjects, [project](const UsedProject& used) {
+               return used.project.get() == project;
+           }));
 }
 
 auto WorkspaceManager::getActiveProject() const -> ProjectBase* {
     auto* doc = m_ctx.getDocumentManager().getActive();
-    return doc != nullptr ? doc->getProject() : m_project.get();
+    return doc != nullptr && doc->getNode() == nullptr ? doc->getProject() : m_project.get();
 }
 
 void WorkspaceManager::onActiveDocumentChanged(Document* doc) {

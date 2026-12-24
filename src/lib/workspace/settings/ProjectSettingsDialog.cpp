@@ -11,6 +11,7 @@
 #include "app/Context.hpp"
 #include "compiler/CompilerManager.hpp"
 #include "workspace/Project.hpp"
+#include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
 
 ProjectSettingsDialog::ProjectSettingsDialog(wxWindow* parent, Context& ctx, Project& project)
@@ -22,7 +23,7 @@ ProjectSettingsDialog::ProjectSettingsDialog(wxWindow* parent, Context& ctx, Pro
 , m_ctx(ctx)
 , m_project(project)
 , m_settings(project.getBuildSettings())
-, m_options(project.getOptions()) {}
+, m_options(static_cast<const Project&>(ctx.getWorkspaceManager().getBuildProject(project)).getOptions()) {}
 
 ProjectSettingsDialog::~ProjectSettingsDialog() = default;
 
@@ -76,7 +77,9 @@ auto ProjectSettingsDialog::applyChanges() -> bool {
     m_buildPage->apply();
     m_dependenciesPage->apply();
     m_project.setBuildSettings(m_settings);
-    m_project.setOptions(m_options);
+    if (&m_project == m_ctx.getWorkspaceManager().getProject()) { // else they come from the open one
+        m_project.setOptions(m_options);
+    }
     m_ctx.getCompilerManager().refreshConfigurationCombo();
     return true;
 }

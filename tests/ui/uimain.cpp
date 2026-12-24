@@ -176,7 +176,7 @@ auto main(int argc, char** argv) -> int {
     if (argc > 2 && std::string_view(argv[1]) == "--record-run") {
         return recordRun(argv[2], { argv + 3, argv + argc });
     }
-    if (argc > 1 && argv[1][0] == '-' && !std::string_view(argv[1]).starts_with("--gtest")) {
+    if (argc > 1 && !std::string_view(argv[1]).starts_with("--gtest")) {
         return compile({ argv + 1, argv + argc });
     }
     ::testing::InitGoogleTest(&argc, argv);

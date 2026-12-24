@@ -12,10 +12,12 @@
 namespace fbide {
 class Context;
 class DragLabel;
+struct UsedProject;
 
 /**
  * Sidebar tree view of the open persistent project — a thin **view** over
- * the `Project` view-model.
+ * the `Project` view-model. Below it come the projects that it uses, one after
+ * the other. All of them work the same way.
  *
  * It renders the node tree, raises a context menu built from what
  * `Project::supports` and the entries shared with the file browser
@@ -37,17 +39,17 @@ public:
     NO_COPY_AND_MOVE(ProjectTreeView)
     using Node = Project::Node;
 
-    /// Build the tree for `project`, parented to the sidebar notebook.
-    ProjectTreeView(wxWindow* parent, Context& ctx, Project& project);
+    /// Build the tree for the open project, parented to the sidebar notebook.
+    ProjectTreeView(wxWindow* parent, Context& ctx);
     ~ProjectTreeView() override;
 
-    /// Make the tree show the project as it is now. Items that stay keep their
+    /// Make the tree show the projects as they are now. Items that stay keep their
     /// state: expanded folders, the selection and the scroll position. Called
-    /// after each change of the project.
+    /// after each change of a project.
     void sync();
 
-    /// Capture the current expanded folders + selected node into the project's
-    /// session.
+    /// Capture the current expanded folders + selected node into the session of
+    /// the open project.
     void captureSession();
 
     /// A file of the project was saved. It may have been missing until now, or
@@ -65,33 +67,43 @@ protected:
 private:
     using Action = Project::Action;
 
+    /// A node by id. The project is a part of it, as two of them have the same node
+    /// ids when the folder of one is a copy of the other. Finds nothing any more when
+    /// the node or its project is gone.
+    using Key = std::pair<Project::Id, Node::Id>;
+
     /// A new file or folder that the user is naming.
     struct Draft final {
         Action kind;       ///< The `Add…` action that started it.
-        Node::Id parent;   ///< Folder to create it in.
+        Key parent;        ///< Folder to create it in.
         wxTreeItemId item; ///< The item being edited.
     };
 
     /// A file or folder that the user is dragging.
     struct Drag final {
-        Node::Id source;          ///< The dragged node.
-        Node::Id target;          ///< Folder that receives it on a drop; invalid when none.
+        Key source;               ///< The dragged node.
+        Key target;               ///< Folder that receives it on a drop; invalid when none.
         wxPoint mouse;            ///< Last position of the mouse.
         wxTreeItemId hovered;     ///< Item that the mouse is on,
         int hoverTicks = 0;       ///< and for how many timer ticks.
         Unowned<DragLabel> label; ///< Follows the mouse.
     };
 
-    /// Restore expanded folders + the selected node from the project's session.
+    /// Restore expanded folders + the selected node from the session of the open project.
     void restoreSession();
 
     // Items ----------------------------------------------------------------
+    /// The item of `node` as the one at `index` below `parent`. `next` is the item that is
+    /// there now, or invalid, and moves on. Brings all below it up to date too.
+    void placeItem(const wxTreeItemId& parent, std::size_t index, wxTreeItemId& next, const Node& node);
     /// Bring the items below `item`, which shows `folder`, up to date.
     void syncChildren(const wxTreeItemId& item, const Node& folder);
     /// Show the current label, icon and font of `node` on `item`.
     void updateItem(const wxTreeItemId& item, const Node& node);
     /// The colour for the name of `node`; not a valid one for the usual colour.
     [[nodiscard]] auto colourFor(const Node& node) const -> wxColour;
+    /// The colour for what is not on disk.
+    [[nodiscard]] auto missingColour() const -> wxColour;
     /// Look at the disk again for what is missing, and for what is compiled.
     void readFileStates();
     /// Do that, and show what is different now.
@@ -102,24 +114,34 @@ private:
     void removeItem(const wxTreeItemId& item);
     /// Forget which nodes `item` and the items below it stand for.
     void unmapItem(const wxTreeItemId& item);
-    /// Append the expanded folders below `folder` to `ids`, in tree order.
-    void collectExpanded(const Node& folder, std::vector<Node::Id>& ids) const;
+    /// Append `folder` and the folders below it that are expanded to `folders`, in tree order.
+    void collectExpanded(const Node& folder, std::vector<const Node*>& folders) const;
     /// Select the item of `node`, opening the folders around it.
     void reveal(const Node& node);
 
+    [[nodiscard]] auto keyOf(const Node& node) const -> Key;
+    /// The node with this key, or null.
+    [[nodiscard]] auto findNode(const Key& key) const -> Node*;
+    /// The project that `node` is in.
+    [[nodiscard]] auto projectOf(const Node& node) const -> Project&;
     [[nodiscard]] auto iconFor(const Node& node) const -> int;
-    /// The node of `item`; null for a draft and an invalid item.
+    /// The node of `item`; null for a draft, a project that can't be loaded, and an
+    /// invalid item.
     [[nodiscard]] auto nodeFor(const wxTreeItemId& item) const -> Node*;
     /// The item of `node`; invalid when it has none.
     [[nodiscard]] auto itemFor(const Node& node) const -> wxTreeItemId;
-    /// The path that menu entries work with: for the root the project file.
+    /// The path that menu entries work with: for a project its file.
     [[nodiscard]] auto pathOf(const Node& node) const -> wxString;
+    /// The label for a project that can't be loaded: its path from the open project.
+    [[nodiscard]] auto labelFor(const UsedProject& used) const -> wxString;
     [[nodiscard]] auto labelFor(Action action) const -> wxString;
     [[nodiscard]] auto mainFrame() const -> wxWindow*;
 
     // Context menu + actions ----------------------------------------------
     /// Double-click / Enter on a file node opens (or focuses) its editor.
     void onItemActivated(wxTreeEvent& event);
+    /// Tell the user why the project of `item` can't be loaded.
+    void showLoadProblem(const wxTreeItemId& item) const;
     /// Open the file of `node`, or tell the user that it is missing.
     void openFile(const Node& node);
     void onItemMenu(wxTreeEvent& event);
@@ -133,12 +155,12 @@ private:
     /// A folder was opened or closed, or the selection changed.
     void onStateChanged(wxTreeEvent& event);
     void runAction(Action action, Node* node);
-    void addExisting();
+    void addExisting(Project& project);
     void removeNode(Node* node);
     /// What deleting `node` from disk means, to show before the user chooses.
     [[nodiscard]] auto deletionNote(const Node* node) const -> wxString;
     /// Open the (modal) project settings dialog. Root-node action.
-    void openSettings();
+    void openSettings(Project& project);
     /// Ask whether to add the already-existing item named `name`. `msgKey` is
     /// the localisation key for the "... already exists, add it?" message.
     [[nodiscard]] auto confirmAddExisting(const char* msgKey, const wxString& name) const -> bool;
@@ -152,13 +174,13 @@ private:
     void onEndLabelEdit(wxTreeEvent& event);
     /// Let the user name a new file or folder in `parent`. Without a `name`, one
     /// that isn't taken is suggested.
-    void beginDraft(Action kind, Node::Id parent, wxString name = {});
+    void beginDraft(Action kind, const Key& parent, wxString name = {});
     /// Create what the draft stands for as `name`, or nothing without a name.
     void finishDraft(std::optional<wxString> name);
     /// Remove the draft, if there is one.
     void discardDraft();
-    /// Give the node `id` the name that was typed for it.
-    void applyRename(Node::Id id, wxString name);
+    /// Give the node with this `key` the name that was typed for it.
+    void applyRename(const Key& key, wxString name);
 
     // Drag & drop ----------------------------------------------------------
     void onBeginDrag(wxTreeEvent& event);
@@ -175,23 +197,22 @@ private:
     /// Remove everything that the drag shows. Returns the drag, if there was one.
     auto endDrag() -> std::optional<Drag>;
     /// The folder that would receive `source` when dropped at `mouse`; null when
-    /// it can't be dropped there, or is in that folder already.
+    /// it can't be dropped there, or is in that folder already. It never leaves its project.
     [[nodiscard]] auto dropFolder(const Node& source, const wxPoint& mouse) const -> Node*;
     /// Move `source` into the folder `target`, on disk and in the project.
     void moveNode(Node* source, Node* target);
 
-    Context& m_ctx;                                                ///< Application context.
-    Project& m_project;                                            ///< The bound project (view-model).
-    FileActions m_actions;                                         ///< Menu entries shared with the file browser.
-    std::unordered_map<wxTreeItemId::Type, Node::Id> m_itemToNode; ///< Tree item → node.
-    std::unordered_map<Node::Id, wxTreeItemId> m_nodeToItem;       ///< Node → tree item.
-    std::unordered_set<Node::Id> m_missing;                        ///< Nodes that were not on disk last time.
-    std::unordered_set<Node::Id> m_modules;                        ///< Files that a build compiles.
-    bool m_updatePending = false;                                  ///< `onFileSaved` was called, the update is to come.
-    Node::Id m_mainFile;                                           ///< The main file, if there is one.
-    std::optional<Draft> m_draft;                                  ///< New item being named, if any.
-    std::optional<Drag> m_drag;                                    ///< What the user is dragging, if anything.
-    wxTimer m_dragTimer;                                           ///< Runs while dragging.
+    Context& m_ctx;                                           ///< Application context.
+    FileActions m_actions;                                    ///< Menu entries shared with the file browser.
+    std::unordered_map<wxTreeItemId::Type, Key> m_itemToNode; ///< Tree item → node.
+    std::map<Key, wxTreeItemId> m_nodeToItem;                 ///< Node → tree item.
+    std::set<Key> m_missing;                                  ///< Nodes that were not on disk last time.
+    std::set<Key> m_modules;                                  ///< Files that a build compiles.
+    std::set<Key> m_mainFiles;                                ///< The main file of each project that has one.
+    bool m_updatePending = false;                             ///< `onFileSaved` was called, the update is to come.
+    std::optional<Draft> m_draft;                             ///< New item being named, if any.
+    std::optional<Drag> m_drag;                               ///< What the user is dragging, if anything.
+    wxTimer m_dragTimer;                                      ///< Runs while dragging.
 
     wxDECLARE_EVENT_TABLE();
 };

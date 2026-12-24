@@ -27,6 +27,10 @@ auto BuildSettings::findTarget(const BuildTarget::Id id) const -> const BuildTar
     return it != targets.end() ? &*it : nullptr;
 }
 
+void BuildSettings::sortDependencies() {
+    std::ranges::sort(dependencies, {}, &BuildDependency::path);
+}
+
 auto BuildSettings::makeTargetId() const -> BuildTarget::Id {
     while (true) {
         const auto id = BuildTarget::Id::generate();

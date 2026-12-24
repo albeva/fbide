@@ -783,6 +783,28 @@ TEST_F(ProjectTest, AdoptDocumentAppliesTheProjectsTypeOverride) {
     EXPECT_TRUE(open->isTypeOverridden());
 }
 
+TEST_F(ProjectTest, ReleasedDocumentIsReplaced) {
+    auto ephemeral = makeEphemeral();
+    auto project = makePersistent();
+    auto* node = project.addFile(nullptr, "notes.bas").value();
+    auto* open = node->document();
+    open->setType(DocumentType::Text);
+    open->setEncoding(TextEncoding::UTF16_LE);
+    open->markSaved();
+    open->setEncoding(TextEncoding::UTF16_BE); // isn't saved
+
+    EXPECT_EQ(ephemeral.adopt(project.releaseDocument(node)), open);
+    EXPECT_EQ(open->getProject(), &ephemeral);
+    EXPECT_EQ(open->getNode(), nullptr);
+    EXPECT_EQ(open->getFilePath(), node->path);
+    ASSERT_NE(node->document(), nullptr);
+    EXPECT_NE(node->document(), open);
+    EXPECT_EQ(node->document()->getProject(), &project);
+    EXPECT_EQ(node->document()->getType(), DocumentType::Text); // the project still stores these
+    EXPECT_EQ(node->document()->getEncoding(), TextEncoding::UTF16_LE);
+    EXPECT_FALSE(node->document()->isModified());
+}
+
 TEST_F(ProjectTest, GetDocumentsEmptyOnFreshProject) {
     const auto project = makePersistent();
     EXPECT_TRUE(project.getDocuments().empty());
@@ -1511,8 +1533,13 @@ TEST_F(ProjectFileTest, FollowsItsRenamedFileAndFolder) {
     EXPECT_EQ((*project)->getProjectFile(), rootDir() / "game.fbp");
     EXPECT_EQ((*project)->getRoot()->path, rootDir());
 
-    (*project)->followRename(rootDir() / "src", rootDir() / "lib"); // neither of them
+    (*project)->followRename(rootDir() / "src", rootDir() / "lib"); // renamed by another project
     EXPECT_EQ((*project)->getProjectFile(), rootDir() / "game.fbp");
+    EXPECT_NE((*project)->findByPath(rootDir() / "lib" / "net" / "socket.bas"), nullptr);
+    EXPECT_EQ((*project)->findByPath(rootDir() / "src"), nullptr);
+    (*project)->followRename(rootDir() / "lib", outer / "lib"); // can't be in the project there
+    EXPECT_NE((*project)->findByPath(rootDir() / "lib"), nullptr);
+    (*project)->followRename(rootDir() / "lib", rootDir() / "src");
 
     (*project)->followRename(rootDir(), moved);
     EXPECT_EQ((*project)->getProjectFile(), moved / "game.fbp");

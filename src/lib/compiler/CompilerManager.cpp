@@ -387,8 +387,11 @@ void CompilerManager::compileFile() {
     if (!waitForSystem(project, [this] { compileFile(); })) {
         return;
     }
-    project.refreshDependencies(); // the file may include some of theirs
-    if (!checkFlags(project) || !ensureSaved(project)) {
+    project.refreshDependencies(); // the file may include some of theirs, or be one of theirs
+    // Its own project has the settings for it.
+    const auto& workspace = m_ctx.getWorkspaceManager();
+    const auto ownerOf = [&](const Project::Node& file) { return &static_cast<const Project&>(workspace.getBuildProject(workspace.getProjectOf(file))); };
+    if (!checkFlags(*ownerOf(*getActiveSource())) || !ensureSaved(project)) {
         return;
     }
     const auto* source = getActiveSource(); // may have been saved under another name
@@ -396,8 +399,15 @@ void CompilerManager::compileFile() {
     if (source == nullptr || !ensureCompilable(cfg)) {
         return;
     }
-    const auto job = makeCheck(project, *source, project.getMainFile(project.getModules()), getSystem(cfg));
-    if (isReadable(project, job.command.findUnreadable())) {
+    const auto dependencies = project.getDependencies(); // has the owner
+    const auto* owner = ownerOf(*source);
+    if (const auto* copy = owner->findByPath(source->path)) {
+        source = copy;
+    } else { // could not be saved in the project file
+        owner = &workspace.getProjectOf(*source);
+    }
+    const auto job = makeCheck(*owner, *source, owner->getMainFile(owner->getModules()), getSystem(cfg));
+    if (isReadable(*owner, job.command.findUnreadable())) {
         m_task = std::make_unique<BuildTask>(m_ctx, project, nullptr);
         m_task->compile(job);
     }
@@ -971,8 +981,8 @@ auto CompilerManager::ensureSaved(const Project& project) const -> bool {
     auto& docManager = m_ctx.getDocumentManager();
     auto docs = docManager.documentsInTabOrder();
     std::erase_if(docs, [&](const Document* doc) {
-        // The files of the others belong to no project here.
-        const bool isPart = doc->getProject() == &project || (!doc->isNew() && std::ranges::any_of(project.getDependencies()->projects, [doc](const auto& other) {
+        // A file that was added to another one outside FBIde is a standalone one here.
+        const bool isPart = doc->getNode() != nullptr || (!doc->isNew() && std::ranges::any_of(project.getDependencies()->projects, [doc](const auto& other) {
             return other->findByPath(doc->getFilePath()) != nullptr;
         }));
         return !isPart || !doc->isModified();
@@ -1064,7 +1074,7 @@ auto CompilerManager::configurationProject() const -> ProjectBase* {
     if (project != nullptr && project->isEphemeral() && m_lastActiveDoc->getType() != DocumentType::FreeBASIC) {
         return nullptr;
     }
-    return project;
+    return project != nullptr && !project->isEphemeral() ? m_ctx.getWorkspaceManager().getProject() : project;
 }
 
 void CompilerManager::onActiveDocumentChanged(Document* doc) {

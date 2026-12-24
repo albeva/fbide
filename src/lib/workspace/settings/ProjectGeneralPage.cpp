@@ -6,6 +6,7 @@
 //
 #include "ProjectGeneralPage.hpp"
 #include "app/Context.hpp"
+#include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
 
 ProjectGeneralPage::ProjectGeneralPage(Context& ctx, wxWindow* parent, Project& project, BuildSettings& settings, ProjectOptions& options)
@@ -54,9 +55,11 @@ void ProjectGeneralPage::create() {
         oneCall->SetName("oneCall");
         oneCall->SetToolTip(tr("oneCallNote"));
     });
-    vbox(tr("computer"), { .margin = false }, [&] {
-        labels.push_back(row("parameters", [&] { return textField(m_options.parameters, fill); }));
-    });
+    if (&m_project == getContext().getWorkspaceManager().getProject()) { // is the one that runs
+        vbox(tr("computer"), { .margin = false }, [&] {
+            labels.push_back(row("parameters", [&] { return textField(m_options.parameters, fill); }));
+        });
+    }
     alignLabels(labels);
     updateMainFile();
     SetSizerAndFit(currentSizer());

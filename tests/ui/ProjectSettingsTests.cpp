@@ -870,6 +870,28 @@ TEST_F(ProjectDependenciesPageTests, AddAndRemove) {
     EXPECT_TRUE(settings().dependencies.empty());
 }
 
+TEST_F(ProjectDependenciesPageTests, UsedProjectHasNothingThatTheOpenOneDecides) {
+    make("tool", "Tool", "type=staticLibrary\n[targets]\nq7Lm2Xc=Debug\na4Tn8Rw=Release\n");
+    open("[targets]\nc7Lm2Xc=Release\n[dependencies]\nh3Vn5Qs=../tool/tool.fbp\n");
+    auto options = m_project->getOptions();
+    options.target = m_project->getBuildSettings().targets[0].id;
+    m_project->setOptions(options);
+    auto* openOne = m_project;
+    m_project = m_ctx->getWorkspaceManager().getUsedProjects().at(0).project.get();
+    edit([&] {
+        EXPECT_EQ(wxWindow::FindWindowByName("parameters", m_dialog), nullptr);
+        EXPECT_EQ(wxWindow::FindWindowByName("compiler.configuration", m_dialog), nullptr);
+        EXPECT_EQ(targets(), "Default Debug [Release]"); // what the open one builds
+        text("name")->SetValue("Tools");
+        text("output.publicDefines")->SetValue("TOOLS");
+        press(wxID_OK);
+    });
+    EXPECT_EQ(m_project->getName(), "Tools");
+    EXPECT_FALSE(wasWritten()); // the open one
+    EXPECT_FALSE(fs::exists(m_dir / "tool" / ".fbide"));
+    EXPECT_EQ(openOne->getDependencies()->projects.at(0)->getName(), "Tools"); // for the next build
+}
+
 TEST_F(ProjectDependenciesPageTests, RefusesWhatCannotWork) {
     open("[dependencies]\nh3Vn5Qs=../engine/engine.fbp\n");
     make("user", "User", "[dependencies]\nh3Vn5Qs=../demo/demo.fbp\n");

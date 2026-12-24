@@ -19,6 +19,7 @@
 #include "document/DocumentPath.hpp"
 #include "document/DocumentType.hpp"
 #include "editor/lexilla/FBSciLexer.hpp"
+#include "settings/SettingsText.hpp"
 #include "utils/PathConversions.hpp"
 
 using namespace fbide;
@@ -540,17 +541,59 @@ auto Project::renameNode(Node* node, const wxString& newName) -> std::expected<v
 }
 
 void Project::followRename(const fs::path& from, const fs::path& to) {
-    const auto projectFile = rebasePath(m_projectFile, from, to);
-    if (!projectFile) {
-        return; // the project file is in the root, so that didn't move either
+    const auto pathOf = [this](const BuildDependency& dependency) {
+        return (m_root->path / toFsPath(dependency.path)).lexically_normal();
+    };
+    auto& dependencies = m_buildSettings.dependencies;
+    std::vector<fs::path> used; // where they are now; before the root changes, as most are relative to it
+    for (const auto& dependency : dependencies) {
+        const auto path = pathOf(dependency);
+        auto moved = rebasePath(path, from, to);
+        if (!moved) { // its path may lead through a linked folder
+            moved = rebasePath(getFileOf(dependency), canonicalizePath(from), to);
+        }
+        used.push_back(moved.value_or(path));
     }
-    m_projectFile = *projectFile;
-    if (const auto root = rebasePath(m_root->path, from, to)) {
-        setNodePath(m_root, *root);
-        m_session->setPath(getSessionPath());
+
+    bool isChanged = false;
+    if (const auto projectFile = rebasePath(m_projectFile, from, to)) {
+        m_projectFile = *projectFile;
+        if (const auto root = rebasePath(m_root->path, from, to)) {
+            setNodePath(m_root, *root);
+            if (m_session != nullptr) {
+                m_session->setPath(getSessionPath());
+            }
+        }
+        isChanged = true;
+    } else if (auto* node = findByPath(from); node != nullptr && node->path != to) {
+        if (const auto* other = findByPath(to); other == nullptr || other == node) {
+            if (const auto parent = ensureFolderChain(to.parent_path())) {
+                relocate(node, *parent, (*parent)->path / to.filename());
+                isChanged = true;
+            }
+        }
     }
-    loadDependencies(); // their paths may be relative to the root
-    changed();
+    for (std::size_t index = 0; index < used.size(); index++) {
+        if (pathOf(dependencies[index]) != used[index]) {
+            dependencies[index].path = relativeFile(m_root->path, used[index]);
+            isChanged = true;
+        }
+    }
+    if (isChanged) {
+        m_buildSettings.sortDependencies();
+        loadDependencies();
+        changed();
+    }
+}
+
+void Project::followDeletion(const fs::path& path) {
+    auto settings = m_buildSettings;
+    const auto deleted = canonicalizePath(path);
+    std::erase_if(settings.dependencies, [&](const BuildDependency& dependency) {
+        const auto file = getFileOf(dependency);
+        return samePath(file, deleted) || underPath(file, deleted);
+    });
+    setBuildSettings(std::move(settings));
 }
 
 auto Project::findNode(const Node::Id id) -> Node* {
@@ -581,10 +624,9 @@ auto Project::setFilePath(Node* file, const fs::path& newPath) -> std::expected<
         return std::unexpected(parent.error());
     }
     if (auto* replaced = findByPath(newPath); replaced != nullptr && replaced != file) {
-        if (replaced->isFolder()) {
+        if (replaced->isFolder() || replaced->document()->hasView()) {
             return std::unexpected(Error::Clash);
         }
-        assertNoOpenEditor(replaced);
         detachNode(replaced);
     }
     relocate(file, *parent, (*parent)->path / newPath.filename());
@@ -605,6 +647,15 @@ void Project::adoptDocument(Node* file, std::unique_ptr<Document> doc) {
     if (previous != nullptr && previous->isTypeOverridden() && !slot->isTypeOverridden()) {
         slot->setType(previous->getType());
     }
+}
+
+auto Project::releaseDocument(Node* file) -> std::unique_ptr<Document> {
+    assert(file != nullptr && file->isFile());
+    auto released = std::exchange(file->getFile()->doc, makeDocument(file->path));
+    auto& doc = *file->document();
+    doc.bindToProject(this, file);
+    doc.copyFileOptions(*released);
+    return released;
 }
 
 void Project::setNodePath(Node* node, const fs::path& newPath) {
@@ -673,11 +724,17 @@ void Project::destroySubtree(Node* node) {
 // --- Build settings --------------------------------------------------------
 
 void Project::setBuildSettings(BuildSettings settings) {
+    settings.sortDependencies();
     if (settings != m_buildSettings) {
         m_buildSettings = std::move(settings);
         loadDependencies();
         changed();
     }
+}
+
+auto Project::getFileOf(const BuildDependency& dependency) const -> fs::path {
+    const auto file = (m_root->path / toFsPath(dependency.path)).lexically_normal();
+    return isNetworkPath(dependency.path) ? file : canonicalizePath(file);
 }
 
 void Project::setMainFile(const Node* file) {
@@ -1108,6 +1165,7 @@ auto Project::read(const fs::path& projectFile, CompilerConfigCatalog& catalog, 
     }
     project->m_projectFile = projectFile;
     project->m_fileText = std::move(*text);
+    project->m_savedText = ProjectFile::format(*project);
     project->m_unsaved = false;
     return project;
 }
@@ -1119,7 +1177,6 @@ auto Project::loadFrom(const fs::path& projectFile, CompilerConfigCatalog& catal
         return loaded;
     }
     auto& project = *loaded;
-    project->m_savedText = ProjectFile::format(*project);
     project->m_session = std::make_unique<ProjectSession>(project->getSessionPath());
     project->m_session->load();
     project->m_options = ProjectOptions::load(project->getStateFolder() / kOptionsFile);
@@ -1138,8 +1195,13 @@ auto Project::save(const SaveMode mode) -> std::expected<void, Error> {
     }
     // The file is written as a whole, which would drop what someone else added,
     // for example by updating from version control. A file that is gone has
-    // nothing to lose.
-    if (std::error_code ec; mode == SaveMode::KeepOther && fs::exists(m_projectFile, ec)) {
+    // nothing to lose, but only the open project, which has a session, brings it back.
+    std::error_code ec;
+    const bool isThere = fs::exists(m_projectFile, ec);
+    if (!isThere && m_session == nullptr) {
+        return std::unexpected(Error::Missing);
+    }
+    if (mode == SaveMode::KeepOther && isThere) {
         const auto onDisk = ProjectFile::readText(m_projectFile);
         if (!onDisk) {
             return std::unexpected(Error::IoError);

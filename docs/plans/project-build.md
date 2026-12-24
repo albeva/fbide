@@ -392,9 +392,12 @@ lines, and those of `windres`, which other builds of `fbc` use. **Not tested** w
 | Compile, Compile and Run, Run | The project, whichever of its files is active, or when no file is open |
 | Rebuild *(new)* | Clean, then build. The projects it uses are only brought up to date |
 | Clean *(new)* | Delete objects, record and output of the chosen target. Not in the projects it uses, and not the copies of their dynamic libraries |
-| Compile File *(new)* | Look for errors in the active `.bas`, with the settings of the project. No link, and nothing is recorded |
+| Compile File *(new)* | Look for errors in the active `.bas`, with the settings of its own project. No link, and nothing is recorded |
 | Stop | Ends all running compilers and scripts |
 | Quick Run | Not available: it runs a copy of one file, which isn't the program |
+
+With a file of a [used project](#in-the-tree) active, all of them but Compile File are those of the open project,
+and so is the dropdown.
 
 Libraries can only be compiled, not run. Rebuild, Clean and Compile File are off for a standalone
 file.
@@ -469,9 +472,9 @@ comes before that in the command line.
 - On Windows the import library of a dynamic one is linked. Elsewhere it is found by folder and name, and on
   Linux and FreeBSD the program looks for it in its own folder (`-rpath=$ORIGIN`). **Not tested** on Linux,
   FreeBSD and macOS.
-- A dependency is loaded from its `.fbp` as a `Project` that nobody else sees, and gets target and compiler
-  configuration in memory. So all functions that use the chosen target work for it. Its `.fbp` and
-  `options.ini` are never written, and its own choice in `options.ini` doesn't count. Its build folder is the
+- A build has a private copy of each dependency: a `Project` loaded from its `.fbp`, which gets target and compiler
+  configuration in memory. So all functions that use the chosen target work for it. The copy never writes
+  a file, and its own choice in `options.ini` doesn't count. Its build folder is the
   one that it has when it is opened itself, so nothing is compiled twice.
 - A library without modules, which has only include files, can't be built. Its folder belongs into the include
   folders of the project then.
@@ -480,6 +483,46 @@ comes before that in the command line.
 - Two projects in the same folder should have different session files. Else they share the build folder, and
   compile more often than needed.
 - Resources in a static library get lost, as the linker takes only what something refers to.
+
+#### In the tree
+
+The project tree has one top item per project: the open one, then each one that it uses, once. They are flat,
+not nested: first its own dependencies in the order of their paths, then what those use. The used ones are closed
+until the user opens them. A project without dependencies looks as if there were nothing of this.
+
+One that can't be loaded is shown in red with its path, in its place, like a missing file. A double click
+says why. It has no menu. FBIde tries again when the user comes back from another program and with each change of a project.
+
+- **Files and folders** of a used project work like those of the open one: open, add, new, rename, remove, delete,
+  drag, exclude, main file, settings. Nothing can be dragged from one project to another. The menu of
+  its top item also has *Open Project*, which opens it in place of the open one.
+- **Its settings dialog** leaves out *This computer* and the compiler configuration, as a build takes neither
+  from it. So nothing is ever written to its `options.ini`.
+- **Its `.fbp`** is saved after each change, like that of the open project. When another program has changed it, the same
+  question comes with its path, and *Load from Disk* loads only this project again. Its open files without unsaved
+  changes take their type, encoding and line endings from there. A `.fbp` of a used project that is gone isn't written again:
+  with the next change FBIde notices, and shows it as missing. After each change the open
+  project loads its private copies again, so the next build and IntelliSense have it at once.
+- **A file belongs to the first project that has it**, in the order of the tree. There is one tab for it, wherever it is
+  opened. When the projects, their order or their files change, the tab moves to the project that is the first one then. Only
+  a file that has two names on disk can have two tabs. Type, encoding and line endings are stored in each project that has
+  the file and is in the tree, when the file is saved or they are chosen.
+- **Compile File** and IntelliSense use the settings of the file's own project, with the target and
+  compiler configuration that the open one gives it.
+- **When the open project doesn't use it any more**, it leaves the tree. Its open files stay open as
+  standalone ones, unsaved changes included. A standalone file that belongs to a new one moves into it.
+- **Renaming, moving or deleting** in FBIde: all projects in the tree follow, also when it is a `.fbp` or a folder around it.
+  The paths in `[dependencies]` are changed, and a project that was deleted is taken out of there. A project can't follow a
+  file out of its root folder, or to a place where it has another one. It keeps the old path, which is missing then, and a tab
+  of the file goes to the project that has it now, or becomes a standalone one.
+- **Closing** the open project closes all. Before anything is closed, it asks for each unsaved file of all of them, as
+  it does for one project. *Cancel* keeps everything open.
+
+A file from Explorer or another instance of FBIde waits while a dialog is open. A project would close the one that the dialog
+works with.
+
+The session is that of the open project. It has the open files of all, see
+[project-file-format.md](./project-file-format.md#session-file--per-user-runtime-state).
 
 ### Commands before and after the build
 
@@ -565,9 +608,10 @@ order that `fbc` uses: folder of the including file, project root, `-i` folders,
 compiler. Defines and folders with `-d` and `-i` in the flags count too.
 
 What the project gets from the libraries it uses counts as well. Their `.fbp` files are read when the project
-is opened, when its settings, target or compiler configuration change, and when a build starts. A change in
-one of them made elsewhere is seen then. One that is missing or damaged is left out without a message.
+is opened, when its settings, target or compiler configuration change, when one of them is changed in the
+tree, and when a build starts. A change made elsewhere is seen then. One that is missing or damaged is left out without a message.
 
+A file of a used project has the include folders and defines of its own project.
 All open documents share one set of defines and folders, the sum of what each one has. So a
 define of the project is also seen in a standalone file that is open next to it.
 
@@ -821,7 +865,10 @@ Points to watch:
 - `AsyncProcess` hands the output of a compiler over when it ends, and that of a command as it comes.
 - `ProjectBase` asks for artefact and configuration per document. A `Project` answers
   the same for all of its documents, and for null when none is open.
-- `WorkspaceManager` holds exactly one project, and several places rely on it.
+- `WorkspaceManager` holds one open project, and next to it a live `Project` for each one that it uses, for the tree
+  and the editor. `getProject` is the open one, `getProjects` all. `Document::getProject` can be any of them.
+- Projects can have the same ids, when a project folder was copied. So a node is known by its id only together with
+  its project.
 
 ## Phases
 
@@ -845,7 +892,7 @@ Unit tests for each class without UI. In addition `BuildPlanFbcTests` builds sma
 a real compiler. It is skipped unless the environment variable `FBIDE_TEST_FBC` has the path of one.
 `ProjectBuildTests`, `ProjectCommandTests` and `ProjectDependencyTests` in `tests/ui` run whole builds with a
 program that plays `fbc`. `ProjectDependencyFbcTests` builds projects that use each other with a real compiler,
-and runs them.
+and runs them. `ProjectUsedTests` works with the used projects in the tree.
 
 ## Recommended additions
 

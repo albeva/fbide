@@ -12,6 +12,7 @@
 #include "config/ConfigManager.hpp"
 #include "utils/PathConversions.hpp"
 #include "workspace/Project.hpp"
+#include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
 
 namespace {
@@ -129,15 +130,18 @@ void ProjectBuildPage::createNameRow() {
 
 void ProjectBuildPage::createCompilerTab() {
     page(m_tabs, tr("compiler.title"), [&] {
-        m_configurationLabel = row("compiler.configuration", [&] {
-            m_configuration = choice(wxArrayString {}, { .proportion = 1, .expand = false });
-            m_configuration->Bind(wxEVT_CHOICE, [this](const wxCommandEvent& event) {
-                const auto& slug = m_configurations[static_cast<std::size_t>(event.GetSelection())];
-                m_options.setConfiguration(selectedId(), slug);
-                mark(m_configurationLabel, !slug.empty());
+        if (&m_project == getContext().getWorkspaceManager().getProject()) { // the others are built with that of the open one
+            m_configurationLabel = row("compiler.configuration", [&] {
+                m_configuration = choice(wxArrayString {}, { .proportion = 1, .expand = false });
+                m_configuration->Bind(wxEVT_CHOICE, [this](const wxCommandEvent& event) {
+                    const auto& slug = m_configurations[static_cast<std::size_t>(event.GetSelection())];
+                    m_options.setConfiguration(selectedId(), slug);
+                    mark(m_configurationLabel, !slug.empty());
+                });
+                return m_configuration;
             });
-            return m_configuration;
-        });
+            alignLabels({ m_configurationLabel });
+        }
         createFlagList();
         m_otherFlagsLabel = row("compiler.others", [&] {
             m_otherFlags = textField({ .proportion = 1, .expand = false });
@@ -149,7 +153,6 @@ void ProjectBuildPage::createCompilerTab() {
             return m_otherFlags;
         });
         alignLabels({ m_otherFlagsLabel });
-        alignLabels({ m_configurationLabel });
         listField("compiler.defines", { .value = &TargetSettings::defines });
     });
 }
@@ -457,6 +460,9 @@ void ProjectBuildPage::showFlags() {
 }
 
 void ProjectBuildPage::showConfigurations() {
+    if (m_configuration == nullptr) {
+        return;
+    }
     const auto& catalog = getContext().getCompilerManager().catalog();
     // One that isn't there any more is replaced by the active one, as in a build.
     const auto resolve = [&](const wxString& slug) {

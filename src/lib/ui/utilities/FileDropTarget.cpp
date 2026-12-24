@@ -23,17 +23,14 @@ FileDropTarget::FileDropTarget(Context& ctx)
 : m_ctx(ctx) {}
 
 auto FileDropTarget::OnDropFiles(wxCoord /*x*/, wxCoord /*y*/, const wxArrayString& filenames) -> bool {
-    bool opened = false;
-    auto& workspace = m_ctx.getWorkspaceManager();
+    wxArrayString supported;
     for (const auto& path : filenames) {
-        if (!isSupported(path)) {
-            continue;
-        }
-        if (workspace.openFile(toFsPath(path)) != nullptr) {
-            opened = true;
+        if (isSupported(path)) {
+            supported.Add(path);
         }
     }
-    return opened;
+    m_ctx.getWorkspaceManager().openFiles(supported);
+    return !supported.empty();
 }
 
 auto FileDropTarget::isSupported(const wxString& filename) const -> bool {

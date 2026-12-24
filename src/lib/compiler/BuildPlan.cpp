@@ -302,8 +302,25 @@ auto fbide::planBuild(
     };
     auto ignored = written;
     ignored.insert({ spellingKey(link.output), spellingKey(link.importLibrary) });
+    // Let the time of the file system go on, usually by 1 to 15 ms. Then a file that was saved just now
+    // is older than the build.
+    const auto waitForNextTime = [&] {
+        for (int tries = 0; tries < 10; tries++) {
+            if (const auto time = startTime(project.getBuildFolder()); time > plan.started) {
+                plan.started = time;
+                return;
+            }
+            wxMilliSleep(1);
+        }
+    };
     for (const auto& name : libraries) {
-        link.libraries.emplace(name, describeLibraries((plan.directory / toFsPath(name)).lexically_normal(), ignored, plan.started));
+        const auto path = (plan.directory / toFsPath(name)).lexically_normal();
+        auto state = describeLibraries(path, ignored, plan.started);
+        if (state == 0) { // maybe saved just now, for example by the build of another project
+            waitForNextTime();
+            state = describeLibraries(path, ignored, plan.started);
+        }
+        link.libraries.emplace(name, state);
     }
     auto reason = findLinkReason(link, record.output);
     if (!plan.compile.empty()) {
@@ -317,14 +334,8 @@ auto fbide::planBuild(
         plan.link = std::move(link);
     }
 
-    // Let the time of the file system go on, usually by 1 to 15 ms, before something is compiled.
-    // Then a file that was saved just now is older than the build.
-    for (int tries = 0; !plan.compile.empty() && tries < 10; tries++) {
-        if (const auto time = startTime(project.getBuildFolder()); time > plan.started) {
-            plan.started = time;
-            break;
-        }
-        wxMilliSleep(1);
+    if (!plan.compile.empty()) {
+        waitForNextTime();
     }
     return plan;
 }

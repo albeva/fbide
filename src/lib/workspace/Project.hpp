@@ -66,8 +66,8 @@ public:
     /// project not loaded from disk.
     [[nodiscard]] auto getProjectFile() const -> const std::filesystem::path& { return m_projectFile; }
 
-    /// Per-project session sidecar; `nullptr` for a project not loaded from
-    /// disk. Created and loaded by `loadFrom`.
+    /// Per-project session sidecar, which `loadFrom` creates and loads. Null for a
+    /// project not loaded from disk, and for one that the open project uses.
     [[nodiscard]] auto session() const -> ProjectSession* { return m_session.get(); }
 
     /// Where the session is stored, as written in the `.fbp`: a path relative to
@@ -104,6 +104,7 @@ public:
         InvalidName,   ///< Name is empty or contains a path separator.
         OutOfTree,     ///< Target path lives outside the project root.
         ChangedOnDisk, ///< Another program changed the project file.
+        Missing,       ///< The project file of a used project is gone.
     };
 
     /// Context-menu actions. `Project` decides which apply to a node (`supports`);
@@ -231,10 +232,14 @@ public:
     /// differ from the current name in case only.
     auto renameNode(Node* node, const wxString& newName) -> std::expected<void, Error>;
 
-    /// The file or folder `from` was just renamed to `to` on disk. Follow it when
-    /// it is the project file, the project's folder, or a folder above that; a
-    /// member of the project is renamed with `renameNode` instead.
+    /// The file or folder `from` was just renamed or moved to `to` on disk, not by this
+    /// project. Follow it when it is the project file, a folder that the project is in, or
+    /// a member that can stay one, and when a project that this one uses is there.
     void followRename(const std::filesystem::path& from, const std::filesystem::path& to);
+
+    /// The file or folder `path` was just deleted from disk. Remove the projects that were
+    /// there from the ones that this one uses. A member is removed with `removeNode`.
+    void followDeletion(const std::filesystem::path& path);
 
     /// Resolve an ID back to a live node, or null.
     [[nodiscard]] auto findNode(Node::Id id) -> Node*;
@@ -250,7 +255,8 @@ public:
     /// Point a file node at `newPath` after its document was saved there (Save
     /// As). The node moves to the folder that holds the file now. It replaces a
     /// node that had this path before, whose document must not be open.
-    /// `Error::OutOfTree` when `newPath` is not under the project root.
+    /// `Error::OutOfTree` when `newPath` is not under the project root. `Error::Clash`
+    /// when the document of the other node is open, which would destroy it with its tab.
     auto setFilePath(Node* file, const std::filesystem::path& newPath) -> std::expected<void, Error>;
 
     /// Make `doc` the document of `file`, replacing the editor-less one the
@@ -258,6 +264,10 @@ public:
     /// already open: its tab, unsaved edits and undo history carry over. The
     /// project's explicit type override, if any, is applied to `doc`.
     void adoptDocument(Node* file, std::unique_ptr<Document> doc);
+
+    /// Give away the document of `file`, for example because another project has the file
+    /// too. The project gets a new one without an editor, with the options that were saved last.
+    [[nodiscard]] auto releaseDocument(Node* file) -> std::unique_ptr<Document>;
 
     /// Root folder of the project tree (the on-disk anchor directory).
     [[nodiscard]] auto getRoot() -> Node* { return m_root; }
@@ -268,8 +278,13 @@ public:
 
     /// The `[build]` and `[dependencies]` sections of the `.fbp`.
     [[nodiscard]] auto getBuildSettings() const -> const BuildSettings& { return m_buildSettings; }
-    /// Replace the settings; no change when they are the same.
+    /// Replace the settings; no change when they are the same. The dependencies are always
+    /// in the order of their paths, whatever order they are given in.
     void setBuildSettings(BuildSettings settings);
+
+    /// The `.fbp` of a project that this one uses, without links in its path. One on the
+    /// network isn't looked up, as that would block FBIde when it can't be reached.
+    [[nodiscard]] auto getFileOf(const BuildDependency& dependency) const -> std::filesystem::path;
 
     /// The file that the user chose as main file, or null. Forgotten when it is
     /// removed from the project.
@@ -385,7 +400,8 @@ public:
     /// the project calls this. What changes on a document instead — see
     /// `fileOptionsChanged` — is saved through
     /// `WorkspaceManager::persistProjectFile`. After a failure the next call
-    /// tries again; `WorkspaceManager` tells the user.
+    /// tries again; `WorkspaceManager` tells the user. The file of a used project is
+    /// never created again when it is gone (`Error::Missing`).
     auto save(SaveMode mode = SaveMode::KeepOther) -> std::expected<void, Error>;
 
     /// A document of the project changed what the `.fbp` stores for it: encoding,
@@ -394,6 +410,13 @@ public:
         m_unsaved = true;
         m_modules.reset(); // the type decides whether a file is searched for includes
     }
+
+    /// Read a project from a `.fbp`, without anything that is kept per user: it has no
+    /// session, and doesn't know its `options.ini`. For one that the open project uses.
+    /// Subsequent mutations auto-save back to this file.
+    [[nodiscard]] static auto read(
+        const std::filesystem::path& projectFile, CompilerConfigCatalog& catalog, ConfigManager& config
+    ) -> std::expected<std::unique_ptr<Project>, ProjectFile::Error>;
 
     /// Construct a project from a `.fbp`, rebuilding the tree with its stored
     /// node ids, anchored at `projectFile.parent_path()`. Subsequent mutations
@@ -434,11 +457,6 @@ private:
     friend class ProjectFileReader;
     /// Loads projects for a build, and chooses their options without storing them.
     friend struct ProjectDependencies;
-
-    /// The project in `projectFile`, without anything that is kept per user.
-    [[nodiscard]] static auto read(
-        const std::filesystem::path& projectFile, CompilerConfigCatalog& catalog, ConfigManager& config
-    ) -> std::expected<std::unique_ptr<Project>, ProjectFile::Error>;
 
     /// What the chosen target has, without what comes from other projects.
     [[nodiscard]] auto getOwnSettings(const wxString& system) const -> TargetSettings;

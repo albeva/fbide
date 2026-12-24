@@ -69,11 +69,15 @@ public:
     /// Returns false, without a tab, when the file of `doc` can't be read.
     auto openEditorFor(Document& doc) -> bool;
 
-    /// Hand the open standalone document `doc` over to `project` as the document
-    /// of its file `node`. The tab stays as it is, unsaved edits included. A
-    /// file without unsaved edits is read again if the project stores another
-    /// encoding for it.
+    /// Hand the open document `doc`, which is a standalone one or in another project,
+    /// over to `project` as the document of its file `node`. The tab stays as it is,
+    /// unsaved edits included. A file without unsaved edits is read again if the
+    /// project stores another encoding for it.
     void moveToProject(Document& doc, Project& project, Project::Node& node);
+
+    /// Give the open document `doc`, which has no unsaved changes, the type, encoding and
+    /// line endings of `stored`, as if the file was opened with them now.
+    void applyFileOptions(Document& doc, const Document& stored);
 
     /// Tear down `doc`'s editor + tab *without* destroying the document or
     /// running the close dispatch — used when closing a persistent project,

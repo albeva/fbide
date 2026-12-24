@@ -296,10 +296,10 @@ private:
     /// the user can turn off.
     [[nodiscard]] auto ensureSaved(const Project& project) const -> bool;
 
-    /// The project whose state the dropdown reflects: that
-    /// of the active document, or the open one without a document. `nullptr`
-    /// for a standalone file that isn't FreeBASIC. Read live from the active
-    /// document so the dropdown always tracks the current build target.
+    /// The project whose state the dropdown reflects: the open one, or for a
+    /// standalone document the project of these. `nullptr` for a standalone
+    /// file that isn't FreeBASIC. Read live from the active document so the
+    /// dropdown always tracks the current build target.
     [[nodiscard]] auto configurationProject() const -> ProjectBase*;
 
     /// An entry of the dropdown in the toolbar, and of the menu of the status bar.

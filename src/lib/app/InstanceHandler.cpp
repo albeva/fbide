@@ -65,13 +65,6 @@ public:
             return nullptr;
         }
 
-        // Reject connections while a modal dialog is active
-        for (auto node = wxTopLevelWindows.GetFirst(); node != nullptr; node = node->GetNext()) {
-            if (const auto* dialog = wxDynamicCast(node->GetData(), wxDialog); dialog != nullptr && dialog->IsModal()) {
-                return nullptr;
-            }
-        }
-
         return new Connection(m_ctx);
     }
 

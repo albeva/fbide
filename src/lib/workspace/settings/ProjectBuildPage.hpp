@@ -139,7 +139,7 @@ private:
     Unowned<wxNotebook> m_tabs;
 
     Unowned<wxStaticText> m_configurationLabel;
-    Unowned<wxChoice> m_configuration;
+    Unowned<wxChoice> m_configuration;      ///< Null for a project that the open one uses.
     std::vector<wxString> m_configurations; ///< The slugs of its entries; empty for the first one.
     std::array<wxCheckBox*, kKnownFlags.size()> m_flagBoxes {};
     Unowned<wxStaticText> m_otherFlagsLabel;

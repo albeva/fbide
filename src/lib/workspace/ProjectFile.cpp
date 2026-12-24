@@ -274,6 +274,7 @@ private:
                 dependencies.push_back({ .id = *id, .path = path });
             }
         }
+        m_project.m_buildSettings.sortDependencies();
         return {};
     }
 
@@ -444,10 +445,7 @@ void writeBuildSettings(wxFileConfig& cfg, const Project& project) {
         writeSettings(cfg, kTargets + ("/" + target.id.string()) + "/", target.settings);
     }
 
-    // By path, as wxFileConfig returns them in the order of their ids.
-    auto dependencies = settings.dependencies;
-    std::ranges::sort(dependencies, {}, &BuildDependency::path);
-    for (const auto& [id, path] : dependencies) {
+    for (const auto& [id, path] : settings.dependencies) {
         cfg.Write(kDependencies + ("/" + id.string()), path);
     }
 }

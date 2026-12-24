@@ -12,7 +12,6 @@ class Context;
 class Document;
 class FileBrowser;
 class FileSession;
-class Project;
 class SymbolBrowserPanel;
 class ProjectTreeView;
 
@@ -69,10 +68,10 @@ public:
     /// box. Bound to the "Show Subs" command (F2).
     void showSymbolBrowser();
 
-    /// Insert a tree view of `project` as the first sidebar tab, select it,
-    /// and reveal the Browser pane. Called by `WorkspaceManager` when a
+    /// Insert a tree view of the open project, and of those that it uses, as the
+    /// first sidebar tab, select it, and reveal the Browser pane. Called by `WorkspaceManager` when a
     /// persistent project is loaded.
-    void showProjectTree(Project& project);
+    void showProjectTree();
 
     /// Delete the project tree view tab (destroying the view). Called by
     /// `WorkspaceManager` when the persistent project closes. No-op when

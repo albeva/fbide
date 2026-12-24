@@ -38,8 +38,10 @@
 #include "utils/PathConversions.hpp"
 #include "utils/PlatformTrash.hpp"
 #include "workspace/Project.hpp"
+#include "workspace/ProjectDependencies.hpp"
 #include "workspace/ProjectSession.hpp"
 #include "workspace/WorkspaceManager.hpp"
+#include "workspace/settings/ProjectSettingsDialog.hpp"
 
 using namespace fbide;
 namespace fs = std::filesystem;
@@ -136,6 +138,19 @@ private:
     wxString m_log;
 };
 
+/// Calls a function for each modal dialog, which returns the answer. The dialog opens when that is `wxID_NONE`.
+class OnDialog final : public wxModalDialogHook {
+public:
+    explicit OnDialog(std::function<int(wxDialog*)> answer)
+    : m_answer(std::move(answer)) {
+        Register();
+    }
+
+private:
+    auto Enter(wxDialog* dialog) -> int override { return m_answer(dialog); }
+    std::function<int(wxDialog*)> m_answer;
+};
+
 /// Works with the tree of an open project the way a user does.
 class ProjectTreeTests : public IdeTest {
 protected:
@@ -199,11 +214,21 @@ protected:
         }
         return result;
     }
-    [[nodiscard]] auto outline() const -> wxString { return outline(m_tree->GetRootItem()); }
+    [[nodiscard]] auto outline() const -> wxString { return outline(top()); }
+
+    /// The item of the open project, or of one that it uses.
+    [[nodiscard]] auto top(const int index = 0) const -> wxTreeItemId {
+        wxTreeItemIdValue cookie = nullptr;
+        auto item = m_tree->GetFirstChild(m_tree->GetRootItem(), cookie);
+        for (int count = 0; count < index && item.IsOk(); count++) {
+            item = m_tree->GetNextSibling(item);
+        }
+        return item;
+    }
 
     /// The item with this path of labels, for example "src/util.bas"; "" is the root.
     [[nodiscard]] auto item(const wxString& path) const -> wxTreeItemId {
-        auto current = m_tree->GetRootItem();
+        auto current = top();
         for (const auto& label : wxSplit(path, '/')) {
             wxTreeItemIdValue cookie = nullptr;
             auto child = m_tree->GetFirstChild(current, cookie);
@@ -299,7 +324,7 @@ protected:
                 visit(item);
             }
         };
-        visit(m_tree->GetRootItem());
+        visit(top());
 #endif
         return result;
     }
@@ -352,7 +377,7 @@ TEST_F(ProjectTreeTests, NewSourceFileIsNamedInTheTreeAndOpened) {
 
 TEST_F(ProjectTreeTests, NewItemsCanKeepTheSuggestedName) {
     write("untitled.bi", "");
-    choose(m_tree->GetRootItem(), Action::AddHeaderFile);
+    choose(top(), Action::AddHeaderFile);
     press(WXK_RETURN);
     EXPECT_EQ(outline(), "lib src[net[socket.bas] util.bas] main.bas untitled2.bi") << outline();
     choose(item("lib"), Action::AddFolder);
@@ -411,15 +436,15 @@ TEST_F(ProjectTreeTests, ExistingFileIsAddedOnRequest) {
 // --- rename --------------------------------------------------------------------
 
 TEST_F(ProjectTreeTests, ProjectIsRenamedInTheTree) {
-    choose(m_tree->GetRootItem(), Action::Rename);
+    choose(top(), Action::Rename);
     enter("My Game");
     EXPECT_EQ(m_project->getName(), "My Game");
-    EXPECT_EQ(m_tree->GetItemText(m_tree->GetRootItem()), "My Game");
+    EXPECT_EQ(m_tree->GetItemText(top()), "My Game");
     EXPECT_NE(read("demo.fbp").find("name=My Game\n"), std::string::npos);
 
-    choose(m_tree->GetRootItem(), Action::Rename);
+    choose(top(), Action::Rename);
     enter("  ");
-    EXPECT_EQ(m_tree->GetItemText(m_tree->GetRootItem()), "My Game");
+    EXPECT_EQ(m_tree->GetItemText(top()), "My Game");
 }
 
 TEST_F(ProjectTreeTests, OpenFilesFollowTheirRenamedFolder) {
@@ -482,7 +507,7 @@ TEST_F(ProjectTreeTests, KeysActOnTheSelectedItem) {
     EXPECT_TRUE(takes(WXK_DELETE));
     EXPECT_EQ(cancel.count(), 1);
 
-    m_tree->SelectItem(m_tree->GetRootItem()); // the project itself can't be removed
+    m_tree->SelectItem(top()); // the project itself can't be removed
     EXPECT_FALSE(takes(WXK_DELETE));
     EXPECT_EQ(cancel.count(), 1);
 }
@@ -560,7 +585,7 @@ TEST_F(ProjectTreeTests, TreeScrollsWhenTheMouseIsAtItsEdgeWhileDragging) {
     for (int index = 0; index < 60; index++) {
         ASSERT_TRUE(m_project->addFile(nullptr, wxString::Format("file%02d.bas", index)).has_value());
     }
-    const auto root = m_tree->GetRootItem();
+    const auto root = top();
     m_tree->ScrollTo(root);
     ASSERT_TRUE(m_tree->IsVisible(root));
     beginDrag(item("lib"));
@@ -754,7 +779,7 @@ TEST_F(ProjectTreeTests, UsesTheIconsOfTheFileBrowser) {
     EXPECT_EQ(m_tree->GetItemImage(item("src")), FileIcons::folder());
     EXPECT_EQ(m_tree->GetItemImage(item("src"), wxTreeItemIcon_Expanded), FileIcons::folder(true));
     EXPECT_EQ(m_tree->GetItemImage(item("main.bas")), FileIcons::file("x.bas"));
-    EXPECT_EQ(m_tree->GetItemImage(m_tree->GetRootItem()), FileIcons::file("x.fbp"));
+    EXPECT_EQ(m_tree->GetItemImage(top()), FileIcons::file("x.fbp"));
 }
 
 // --- auto save -------------------------------------------------------------------
@@ -2846,14 +2871,11 @@ TEST_F(ProjectDependencyTests, FilesOfMessagesAreShownRelative) {
     openMessage(0);
     EXPECT_EQ(documents().getActive()->getFilePath(), m_dir / "base" / "base.bas");
 
-    // The active file is a standalone one, as a dependency isn't open itself.
+    // The path in a message of the compiler counts from the folder of its own project.
     write("../base/base.bas", "'\n'error");
     documents().reloadFromDisk(*documents().getActive());
-    m_ctx->getConfigManager().config()["compiler"]["compileCommand"] = R"("<$fbc>" -c -o alone.o "<$file>")";
-    compiler().catalog().reload();
-    compiler().compile();
-    ASSERT_TRUE(finish());
-    EXPECT_EQ(messageFiles(), "base.bas");
+    EXPECT_EQ(build(&CompilerManager::compileFile), "Build failed: 1 error");
+    EXPECT_EQ(messageFiles(), "../base/base.bas");
     documents().closeAllFiles();
     openMessage(0);
     ASSERT_NE(documents().getActive(), nullptr);
@@ -3171,6 +3193,726 @@ TEST_F(ProjectDependencyTests, LogNamesTheProjects) {
     EXPECT_EQ(text.Replace("Compilation successful", ""), 1) << text;
 }
 
+// --- the projects that the open one uses, in the tree ----------------------------
+
+/// `demo` uses `engine`, which uses `base`. The files of these two have the same id, like in a copied project.
+class ProjectUsedTests : public ProjectDependencyTests {
+protected:
+    enum Top : int {
+        Demo,
+        Engine,
+        Base,
+    };
+
+    [[nodiscard]] auto workspace() const -> WorkspaceManager& { return m_ctx->getWorkspaceManager(); }
+    [[nodiscard]] auto file(const std::string& name) const -> fs::path { return m_dir / name / (name + ".fbp"); }
+    [[nodiscard]] auto source(const std::string& name) const -> fs::path { return m_dir / name / (name + ".bas"); }
+
+    /// The project with this name that the tree shows, or null.
+    [[nodiscard]] auto used(const wxString& name) const -> Project* {
+        const auto projects = workspace().getProjects();
+        const auto found = std::ranges::find(projects, name, &Project::getName);
+        return found != projects.end() ? *found : nullptr;
+    }
+
+    /// The names of all projects as the tree shows them, with their content when that isn't `name.bas` only.
+    [[nodiscard]] auto tops() const -> wxString {
+        wxString result;
+        for (int index = 0; top(index).IsOk(); index++) {
+            const auto name = m_tree->GetItemText(top(index));
+            const auto content = outline(top(index));
+            result += (index == 0 ? "" : " | ") + name + (content == name + ".bas" ? wxString {} : "[" + content + "]");
+        }
+        result.Replace("\\", "/");
+        return result;
+    }
+    static constexpr auto kDemo = "Demo[lib src[net[socket.bas] util.bas] main.bas]";
+
+    /// The first item below that of a project.
+    [[nodiscard]] auto firstOf(const int index) const -> wxTreeItemId {
+        wxTreeItemIdValue cookie = nullptr;
+        return m_tree->GetFirstChild(top(index), cookie);
+    }
+    void doubleClick(const wxTreeItemId item) const {
+        wxTreeEvent event(wxEVT_TREE_ITEM_ACTIVATED, m_tree, item);
+        m_tree->ProcessWindowEvent(event);
+    }
+    /// The user comes back from another program.
+    void comeBack() const {
+        wxActivateEvent event(wxEVT_ACTIVATE_APP, true);
+        wxTheApp->ProcessEvent(event);
+    }
+    /// Close all and open it again.
+    void reopen() {
+        ASSERT_TRUE(workspace().closeProject());
+        EXPECT_EQ(documents().getCount(), 0U);
+        EXPECT_TRUE(workspace().getProjects().empty());
+        open();
+    }
+    /// Write a file below the folder with all projects.
+    void put(const std::string& path, const std::string& text) const {
+        fs::create_directories((m_dir / path).parent_path());
+        std::ofstream(m_dir / path, std::ios::binary) << text;
+    }
+    /// Use the projects in these files, with paths from the open one.
+    void useFiles(const std::vector<wxString>& paths) const {
+        auto settings = m_project->getBuildSettings();
+        settings.dependencies.clear();
+        for (const auto& path : paths) {
+            settings.dependencies.push_back({ .id = BuildDependency::Id::generate(), .path = path });
+        }
+        m_project->setBuildSettings(settings);
+    }
+    /// Open the used project of this item by itself, in place of the open one.
+    void openByItself(const int index) {
+        choose(top(index), FileActions::OwnerFirst + static_cast<int>(Action::Settings) + 1);
+        pump(50);
+        m_project = workspace().getProject();
+        m_tree = findTree(m_ctx->getUIManager().getMainFrame());
+    }
+
+    /// The files with a tab, relative to the folder with all projects. A standalone one has a `*`, a changed one a `!`.
+    [[nodiscard]] auto tabs() const -> std::string {
+        std::string result;
+        for (const auto* doc : documents().documentsInTabOrder()) {
+            result += (result.empty() ? "" : " ") + std::string(doc->getNode() == nullptr ? "*" : "") + (doc->isModified() ? "!" : "")
+                    + doc->getFilePath().lexically_relative(m_dir).generic_string();
+        }
+        return result;
+    }
+};
+
+TEST_F(ProjectUsedTests, TreeShowsEachOnce) {
+    EXPECT_EQ(tops(), wxString(kDemo) + " | engine | base");
+    EXPECT_TRUE(m_tree->IsExpanded(top(Demo)));
+    EXPECT_FALSE(m_tree->IsExpanded(top(Engine)));
+    EXPECT_EQ(m_tree->GetItemImage(top(Engine)), FileIcons::file("x.fbp"));
+    EXPECT_FALSE(m_tree->GetItemTextColour(firstOf(Engine)).IsOk()); // is compiled
+
+    // Its own ones come first, by path, and the loop doesn't matter here.
+    make("tool", "", "base");
+    make("base", "type=staticLibrary\n", "engine");
+    use({ "tool", "engine" });
+    EXPECT_EQ(tops(), wxString(kDemo) + " | engine | tool | base");
+    m_tree->Expand(top(Engine));
+    reopen();
+    EXPECT_EQ(tops(), wxString(kDemo) + " | engine | tool | base");
+    EXPECT_TRUE(m_tree->IsExpanded(top(Engine)));
+    use({ "tool" });
+    EXPECT_EQ(tops(), wxString(kDemo) + " | tool | base | engine");
+    EXPECT_TRUE(m_tree->IsExpanded(top(3)));
+    EXPECT_FALSE(m_tree->IsExpanded(top(1)));
+    use({});
+    EXPECT_EQ(tops(), kDemo);
+    EXPECT_EQ(workspace().getProjects(), std::vector { m_project });
+}
+
+TEST_F(ProjectUsedTests, OneThatCannotBeLoaded) {
+    fs::rename(m_dir / "base", m_dir / "away");
+    make("engine", "type=staticLibrary\n", "base");
+    use({});
+    auto settings = m_project->getBuildSettings();
+    settings.dependencies = { { .id = BuildDependency::Id::generate(), .path = "../engine/engine.fbp" }, { .id = BuildDependency::Id::generate(), .path = "//server/far/far.fbp" } };
+    m_project->setBuildSettings(settings);
+    EXPECT_EQ(tops(), wxString(kDemo) + " | engine | //server/far/far.fbp[] | ../base/base.fbp[]");
+    EXPECT_EQ(m_tree->GetItemImage(top(3)), FileIcons::missing(false));
+    EXPECT_TRUE(m_tree->GetItemTextColour(top(3)).IsOk());
+    {
+        const DialogAnswer ok(wxID_OK);
+        doubleClick(top(3));
+        EXPECT_EQ(ok.count(), 1);
+        EXPECT_TRUE(ok.text().StartsWith("The project \"" + toWxString(file("engine")) + "\" uses \"" + toWxString(file("base")) + "\"")) << ok.text();
+        doubleClick(top(2));
+        EXPECT_EQ(ok.count(), 2);
+        EXPECT_TRUE(ok.text().Contains("another computer")) << ok.text();
+        choose(top(3), Action::Rename); // there is nothing to work with
+        choose(top(3), Action::Remove);
+        EXPECT_EQ(m_tree->GetEditControl(), nullptr);
+        EXPECT_EQ(ok.count(), 2);
+    }
+    fs::rename(m_dir / "away", m_dir / "base"); // there again
+    comeBack();
+    EXPECT_EQ(tops(), wxString(kDemo) + " | engine | //server/far/far.fbp[] | base");
+}
+
+TEST_F(ProjectUsedTests, FilesAndFoldersAreEdited) {
+    const auto stored = [&](const char* name) { return read((std::string("../") + name + "/" + name + ".fbp").c_str()); };
+    const auto demo = read("demo.fbp");
+    choose(top(Engine), Action::AddSourceFile);
+    enter("more");
+    EXPECT_EQ(tops(), wxString(kDemo) + " | engine[engine.bas more.bas] | base");
+    EXPECT_EQ(tabs(), "engine/more.bas");
+    EXPECT_EQ(documents().getActive()->getProject(), used("engine"));
+    EXPECT_NE(stored("engine").find("=more.bas\n"), std::string::npos);
+    // The build and IntelliSense have it at once.
+    EXPECT_NE(static_cast<const Project&>(workspace().getBuildProject(*used("engine"))).findByPath(m_dir / "engine" / "more.bas"), nullptr);
+
+    choose(top(Engine), Action::AddFolder);
+    enter("sub");
+    EXPECT_EQ(tops(), wxString(kDemo) + " | engine[sub engine.bas more.bas] | base");
+    const auto sub = firstOf(Engine);
+    const auto more = m_tree->GetLastChild(top(Engine));
+    choose(more, Action::Rename);
+    enter("other.bas");
+    EXPECT_EQ(tabs(), "engine/other.bas");
+    drag(m_tree->GetLastChild(top(Engine)), sub);
+    EXPECT_EQ(tops(), wxString(kDemo) + " | engine[sub[other.bas] engine.bas] | base");
+    EXPECT_EQ(tabs(), "engine/sub/other.bas");
+    EXPECT_TRUE(fs::exists(m_dir / "engine" / "sub" / "other.bas"));
+
+    choose(m_tree->GetLastChild(top(Engine)), Action::ExcludeFromBuild);
+    EXPECT_NE(stored("engine").find("build=no"), std::string::npos) << stored("engine");
+    choose(top(Engine), Action::Rename);
+    enter("The Engine");
+    EXPECT_EQ(m_tree->GetItemText(top(Engine)), "The Engine");
+    EXPECT_NE(stored("engine").find("name=The Engine\n"), std::string::npos);
+
+    const DialogAnswer fromProject(wxID_YES);
+    choose(firstOf(Engine), Action::Remove);
+    EXPECT_EQ(outline(top(Engine)), "engine.bas");
+    EXPECT_EQ(tabs(), "");
+    EXPECT_TRUE(fs::exists(m_dir / "engine" / "sub" / "other.bas"));
+    EXPECT_EQ(read("demo.fbp"), demo);
+    EXPECT_FALSE(fs::exists(m_dir / "engine" / ".fbide"));
+}
+
+TEST_F(ProjectUsedTests, NothingIsDraggedToAnotherProject) {
+    m_tree->Expand(top(Engine));
+    m_tree->Expand(top(Base));
+    for (const auto target : { top(Engine), firstOf(Engine), top(Base) }) {
+        drag(item("main.bas"), target);
+        beginDrag(firstOf(Base));
+        sendMouse(wxEVT_MOTION, positionOf(target));
+        EXPECT_EQ(marked(), "");
+        sendMouse(wxEVT_LEFT_UP, positionOf(target));
+    }
+    drag(firstOf(Engine), item("src"));
+    EXPECT_EQ(tops(), wxString(kDemo) + " | engine | base");
+    m_tree->Expand(item("src"));
+    drag(item("src/util.bas"), top(Demo));
+    EXPECT_EQ(outline(), "lib src[net[socket.bas]] main.bas util.bas");
+}
+
+TEST_F(ProjectUsedTests, OpenProjectIsTheOneToBuild) {
+    make("base", "type=staticLibrary\ndefines=INSIDE\n");
+    auto settings = useTargets();
+    settings.defaults.defines = { "OUTSIDE" };
+    settings.dependencies = { { .id = BuildDependency::Id::generate(), .path = "../engine/engine.fbp" } };
+    m_project->setBuildSettings(settings);
+    build();
+    const auto offeredBefore = offered();
+    EXPECT_EQ(offeredBefore, "Default [Debug] Release");
+    doubleClick(firstOf(Base));
+    EXPECT_EQ(tabs(), "base/base.bas");
+    EXPECT_EQ(documents().getActive()->getProject(), used("base"));
+    EXPECT_EQ(offered(), offeredBefore);
+    EXPECT_EQ(commands(), "cbr");
+    EXPECT_EQ(workspace().getActiveProject(), m_project);
+    EXPECT_EQ(build(), "Up to date");
+
+    std::ignore = steps();
+    EXPECT_EQ(build(&CompilerManager::compileFile), "File compiled");
+    EXPECT_EQ(steps(), "compile base.bas,");
+    const auto text = log();
+    EXPECT_TRUE(text.Contains("INSIDE")) << text;
+    EXPECT_FALSE(text.Contains("OUTSIDE")) << text;
+
+    write("../base/inner.bi", "");
+    auto* base = documents().getActive();
+    EXPECT_NE(documents().openInclude(*base, "inner.bi"), nullptr);
+    documents().setActive(base);
+    EXPECT_EQ(build(&CompilerManager::compileAndRun), "");
+    EXPECT_NE(lastRun(), "");
+    build(&CompilerManager::clean);
+    EXPECT_FALSE(fs::exists(program()));
+    EXPECT_TRUE(fs::exists(m_dir / "base" / "libbase.a"));
+}
+
+TEST_F(ProjectUsedTests, IntellisenseUsesTheSettingsOfItsProject) {
+    use({});
+    make("base", "type=staticLibrary\nincludes=inc\ndefines=INSIDE\n");
+    fs::create_directories(m_dir / "base" / "inc");
+    write("../base/inc/deep.bi", "Sub fromInclude()\nEnd Sub\n");
+    write("../base/base.bas", "#include \"deep.bi\"\n#ifdef INSIDE\nSub inside()\nEnd Sub\n#endif\n"
+                              "#ifdef OUTSIDE\nSub outside()\nEnd Sub\n#endif\n#ifdef MORE\nSub more()\nEnd Sub\n#endif\n");
+    auto settings = m_project->getBuildSettings();
+    settings.defaults.defines = { "OUTSIDE" };
+    m_project->setBuildSettings(settings);
+    use({ "engine" });
+    const auto* doc = workspace().openFile(source("base"));
+    ASSERT_NE(doc, nullptr);
+    const auto becomes = [&](const std::string_view expected) {
+        return pumpUntil([&] {
+            std::string known;
+            const auto table = doc->getSymbolTable();
+            for (const auto* name : { "fromInclude", "inside", "outside", "more" }) {
+                const bool found = table != nullptr && table->findDefinition(name, doc->getImportedTables()).has_value();
+                known += found ? std::string(name) + " " : "";
+            }
+            return known == expected;
+        });
+    };
+    EXPECT_TRUE(becomes("fromInclude inside "));
+    auto changed = used("base")->getBuildSettings();
+    changed.defaults.defines = { "MORE" };
+    used("base")->setBuildSettings(changed); // its settings dialog
+    EXPECT_TRUE(becomes("fromInclude more "));
+}
+
+TEST_F(ProjectUsedTests, MenuActsOnItsProject) {
+    class Answer final : public wxModalDialogHook {
+    public:
+        Answer() { Register(); }
+        wxString name;
+
+    private:
+        auto Enter(wxDialog* dialog) -> int override {
+            if (const auto* field = dynamic_cast<wxTextCtrl*>(wxWindow::FindWindowByName("name", dialog))) {
+                name = field->GetValue();
+            }
+            return wxID_NO; // delete, not only remove
+        }
+    } answer;
+    choose(top(Base), Action::Settings);
+    EXPECT_EQ(answer.name, "base");
+    choose(firstOf(Base), Action::Remove);
+    EXPECT_FALSE(fs::exists(source("base")));
+    EXPECT_TRUE(fs::exists(source("engine"))); // has the same id
+    EXPECT_EQ(tops(), wxString(kDemo) + " | engine | base[]");
+}
+
+TEST_F(ProjectUsedTests, TabsFollowTheirProjects) {
+    useTargets();
+    workspace().openFile(m_root / "main.bas");
+    auto* doc = workspace().openFile(source("engine"));
+    EXPECT_EQ(tabs(), "demo/main.bas *engine/engine.bas");
+    EXPECT_FALSE(offered().Contains("Release")) << offered();
+    doc->getEditor()->SetText("'typed");
+    use({ "engine" });
+    EXPECT_EQ(tabs(), "demo/main.bas !engine/engine.bas");
+    EXPECT_EQ(documents().getActive(), doc);
+    EXPECT_EQ(doc->getProject(), used("engine"));
+    EXPECT_EQ(offered(), "Default [Debug] Release");
+    EXPECT_EQ(commands(), "cbr");
+
+    // Nothing is lost when the open project doesn't use it any more.
+    const DialogAnswer none(wxID_CANCEL);
+    use({});
+    EXPECT_EQ(tabs(), "demo/main.bas *!engine/engine.bas");
+    EXPECT_EQ(doc->getEditor()->GetText(), "'typed");
+    EXPECT_FALSE(offered().Contains("Release")) << offered();
+    ASSERT_TRUE(documents().saveFile(*doc));
+    EXPECT_EQ(read("../engine/engine.bas"), "'typed");
+    EXPECT_EQ(none.count(), 0);
+}
+
+TEST_F(ProjectUsedTests, FileOfTwoProjectsBelongsToTheFirst) {
+    // The folder of `inner` is in that of the open project.
+    fs::create_directories(m_root / "src" / "inner");
+    write("src/inner/part.bas", "'part");
+    write("src/inner/inner.fbp", "format=1\nname=inner\n[files]\nk4Rb9nW=part.bas\n[options/k4Rb9nW]\nencoding=UTF-16-LE\n");
+    auto settings = m_project->getBuildSettings();
+    settings.dependencies = { { .id = BuildDependency::Id::generate(), .path = "src/inner/inner.fbp" } };
+    m_project->setBuildSettings(settings);
+    doubleClick(firstOf(1));
+    auto* doc = documents().getActive();
+    ASSERT_NE(doc, nullptr);
+    EXPECT_EQ(doc->getProject(), used("inner"));
+    doc->getEditor()->SetText("'typed");
+    pump(700); // the encoding of the file is another one now
+    const auto stored = read("src/inner/inner.fbp");
+
+    ASSERT_TRUE(m_project->addExisting(m_root / "src" / "inner" / "part.bas").has_value());
+    EXPECT_EQ(doc->getProject(), m_project);
+    EXPECT_EQ(tabs(), "!demo/src/inner/part.bas");
+    doubleClick(firstOf(1)); // the other place shows the same tab
+    EXPECT_EQ(tabs(), "!demo/src/inner/part.bas");
+    workspace().saveProjectSession();
+    EXPECT_EQ(read("src/inner/inner.fbp"), stored);
+    ASSERT_TRUE(documents().saveFile(*doc));
+
+    ASSERT_TRUE(workspace().renamePath(m_root / "src" / "inner" / "part.bas", "piece.bas"));
+    EXPECT_EQ(outline(top(1)), "piece.bas");
+    EXPECT_NE(read("src/inner/inner.fbp").find("=piece.bas"), std::string::npos);
+    EXPECT_EQ(tabs(), "demo/src/inner/piece.bas");
+    m_tree->Expand(item("src"));
+    drag(item("src/inner"), item("lib")); // the project moves too
+    EXPECT_EQ(tops(), "Demo[lib[inner[piece.bas]] src[net[socket.bas] util.bas] main.bas] | inner[piece.bas]");
+    EXPECT_EQ(m_project->getBuildSettings().dependencies[0].path, "lib/inner/inner.fbp");
+    EXPECT_NE(read("demo.fbp").find("=lib/inner/inner.fbp"), std::string::npos);
+    ASSERT_TRUE(workspace().deletePath(m_root / "lib" / "inner" / "piece.bas", [&] { return fs::remove(m_root / "lib" / "inner" / "piece.bas"); }));
+    EXPECT_EQ(tops(), "Demo[lib[inner] src[net[socket.bas] util.bas] main.bas] | inner[]");
+    EXPECT_EQ(tabs(), "");
+}
+
+TEST_F(ProjectUsedTests, SessionHasTheFilesOfAll) {
+    ASSERT_TRUE(used("base")->addFolder(nullptr, "deep").has_value());
+    ASSERT_TRUE(used("base")->addFile(used("base")->findByPath(m_dir / "base" / "deep"), "own.bas").has_value());
+    write("../base/deep/own.bas", "'1\n'2\n'3\n'4\n");
+    workspace().openFile(m_dir / "base" / "deep" / "own.bas")->getEditor()->GotoPos(6);
+    workspace().openFile(source("engine"));
+    workspace().openFile(source("base")); // has the same id, so only the one before it comes back
+    workspace().openFile(m_root / "main.bas");
+    documents().setActive(documents().findByPath(m_dir / "base" / "deep" / "own.bas"));
+    m_tree->Expand(top(Base));
+    m_tree->Expand(firstOf(Base));
+    m_tree->SelectItem(m_tree->GetLastChild(firstOf(Base)));
+    reopen();
+    EXPECT_EQ(tabs(), "base/deep/own.bas engine/engine.bas demo/main.bas");
+    ASSERT_NE(documents().getActive(), nullptr);
+    EXPECT_EQ(documents().getActive()->getFilePath(), m_dir / "base" / "deep" / "own.bas");
+    EXPECT_EQ(documents().getActive()->getEditor()->GetCurrentPos(), 6);
+    EXPECT_FALSE(m_tree->IsExpanded(top(Engine)));
+    EXPECT_TRUE(m_tree->IsExpanded(top(Base)));
+    EXPECT_TRUE(m_tree->IsExpanded(firstOf(Base)));
+    EXPECT_EQ(selected(), "own.bas");
+    EXPECT_TRUE(fs::exists(m_root / ".fbide" / "session.ini"));
+    EXPECT_FALSE(fs::exists(m_dir / "base" / ".fbide"));
+    EXPECT_FALSE(fs::exists(m_dir / "engine" / ".fbide"));
+}
+
+TEST_F(ProjectUsedTests, ChangedOutside) {
+    auto* doc = workspace().openFile(source("engine"));
+    doc->getEditor()->SetText("'typed");
+    const auto change = [&](const char* name) {
+        std::ofstream(file("engine"), std::ios::app) << "; by another program\n[files]\nm5Rb9nW=" << name << "\n";
+        ASSERT_TRUE(used("engine")->addFile(nullptr, wxString("my") + name).has_value());
+    };
+    {
+        const DialogAnswer load(wxID_NO);
+        change("one.bas");
+        ASSERT_TRUE(pumpUntil([&] { return load.count() == 1; }));
+        EXPECT_TRUE(load.text().Contains(toWxString(file("engine")))) << load.text();
+        EXPECT_EQ(outline(top(Engine)), "engine.bas one.bas");
+        EXPECT_EQ(tabs(), "!engine/engine.bas");
+        EXPECT_EQ(doc->getProject(), used("engine"));
+        EXPECT_EQ(workspace().getProject(), m_project);
+        pump(700);
+        EXPECT_EQ(load.count(), 1);
+    }
+    const DialogAnswer overwrite(wxID_YES);
+    change("two.bas");
+    ASSERT_TRUE(pumpUntil([&] { return overwrite.count() == 1; }));
+    EXPECT_EQ(outline(top(Engine)), "engine.bas mytwo.bas one.bas");
+    EXPECT_NE(read("../engine/engine.fbp").find("=mytwo.bas\n"), std::string::npos);
+    EXPECT_NE(static_cast<const Project&>(workspace().getBuildProject(*used("engine"))).findByPath(m_dir / "engine" / "mytwo.bas"), nullptr);
+    doc->markSaved();
+}
+
+TEST_F(ProjectUsedTests, RenamedOnDisk) {
+    auto* doc = workspace().openFile(source("base"));
+    const auto pathIn = [&](const wxString& name) { return used(name)->getBuildSettings().dependencies.at(0).path; };
+    ASSERT_TRUE(workspace().renamePath(file("engine"), "motor.fbp"));
+    EXPECT_EQ(pathIn("Demo"), "../engine/motor.fbp");
+    ASSERT_TRUE(workspace().renamePath(m_dir / "base", "ground"));
+    EXPECT_EQ(pathIn("engine"), "../ground/base.fbp");
+    EXPECT_NE(read("../engine/motor.fbp").find("=../ground/base.fbp\n"), std::string::npos);
+    EXPECT_EQ(doc->getProject(), used("base"));
+    EXPECT_EQ(tabs(), "ground/base.bas");
+    EXPECT_EQ(tops(), wxString(kDemo) + " | engine | base");
+    EXPECT_EQ(m_project->getDependencies()->problems.size(), 0U);
+    EXPECT_FALSE(fs::exists(m_dir / "base") || fs::exists(file("engine")));
+
+    // The path from here to the others stays the same.
+    ASSERT_TRUE(workspace().renamePath(m_root, "demo 2"));
+    m_root = m_dir / "demo 2";
+    EXPECT_EQ(pathIn("Demo"), "../engine/motor.fbp");
+    EXPECT_EQ(tops(), wxString(kDemo) + " | engine | base");
+    EXPECT_TRUE(build().StartsWith("Build done"));
+}
+
+TEST_F(ProjectUsedTests, DeletedOnDisk) {
+    workspace().openFile(source("engine"))->getEditor()->SetText("'typed");
+    workspace().openFile(source("base"));
+    const auto remove = [&](const fs::path& path) {
+        return workspace().deletePath(path, [&] { return fs::remove_all(path) > 0; });
+    };
+    ASSERT_TRUE(remove(file("base"))); // only the project file
+    EXPECT_EQ(tops(), wxString(kDemo) + " | engine");
+    EXPECT_EQ(tabs(), "!engine/engine.bas *base/base.bas");
+    EXPECT_TRUE(used("engine")->getBuildSettings().dependencies.empty());
+    ASSERT_TRUE(remove(m_dir / "engine"));
+    EXPECT_EQ(tops(), kDemo);
+    EXPECT_EQ(tabs(), "*base/base.bas");
+    EXPECT_TRUE(m_project->getBuildSettings().dependencies.empty());
+    EXPECT_EQ(read("demo.fbp").find("engine.fbp"), std::string::npos);
+    pump(700);
+    EXPECT_FALSE(fs::exists(m_dir / "engine") || fs::exists(file("base"))); // not written again
+    EXPECT_EQ(workspace().getProject(), m_project);
+}
+
+TEST_F(ProjectUsedTests, ClosingAsksOnceForAll) {
+    for (const auto& path : { source("engine"), m_root / "main.bas", source("base") }) {
+        workspace().openFile(path)->getEditor()->SetText("'typed");
+    }
+    {
+        const DialogAnswer cancelLast(wxID_YES, wxID_CANCEL);
+        EXPECT_FALSE(workspace().closeProject());
+    }
+    EXPECT_EQ(tabs(), "!engine/engine.bas !demo/main.bas !base/base.bas");
+    EXPECT_EQ(read("../engine/engine.bas"), "'engine"); // not saved either
+    const DialogAnswer save(wxID_YES);
+    EXPECT_TRUE(workspace().closeProject());
+    EXPECT_EQ(save.count(), 3); // one for each file
+    EXPECT_EQ(tabs(), "");
+    for (const auto* name : { "../engine/engine.bas", "main.bas", "../base/base.bas" }) {
+        EXPECT_EQ(read(name), "'typed") << name;
+    }
+}
+
+TEST_F(ProjectUsedTests, IsOpenedByItself) {
+    const auto opened = file("engine");
+    workspace().openFile(source("engine"));
+    const DialogAnswer close(wxID_YES);
+    choose(top(Engine), FileActions::OwnerFirst + static_cast<int>(Action::Settings) + 1);
+    pump(50);
+    ASSERT_NE(workspace().getProject(), nullptr);
+    EXPECT_EQ(workspace().getProject()->getProjectFile(), opened);
+    EXPECT_EQ(close.count(), 1);
+    m_tree = findTree(m_ctx->getUIManager().getMainFrame());
+    EXPECT_EQ(tops(), "engine | base");
+}
+
+TEST_F(ProjectUsedTests, FileFollowsTheOrderOfTheProjects) {
+    put("two/x.fbp", "format=1\nname=x\n[files]\nk4Rb9nx=s.bas\nm4Rb9nx=t.bas\n");
+    put("two/y.fbp", "format=1\nname=y\n[files]\nk4Rb9ny=s.bas\n[dependencies]\nh3Vn5Qx=x.fbp\n");
+    put("two/s.bas", "'s");
+    put("two/t.bas", "'t");
+    useFiles({ "../two/y.fbp" });
+    auto* doc = workspace().openFile(m_dir / "two" / "s.bas");
+    doc->getEditor()->SetText("'typed");
+    EXPECT_EQ(doc->getProject(), used("y"));
+    useFiles({ "../two/x.fbp", "../two/y.fbp" }); // the same projects in another order
+    EXPECT_EQ(doc->getProject(), used("x"));
+    doubleClick(firstOf(1));
+    doubleClick(firstOf(2));
+    EXPECT_EQ(tabs(), "!two/s.bas");
+
+    // Another tab is saved over it.
+    auto* other = workspace().openFile(m_dir / "two" / "t.bas");
+    useFiles({ "../two/y.fbp" });
+    EXPECT_EQ(doc->getProject(), used("y"));
+    {
+        auto* project = used("y");
+        ASSERT_TRUE(project->addExisting(m_dir / "two" / "t.bas").has_value());
+        const auto result = project->setFilePath(other->getNode(), doc->getFilePath()); // would destroy an open document
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error(), Project::Error::Clash);
+    }
+    const ChooseFile over(m_dir / "two" / "s.bas");
+    ASSERT_TRUE(documents().saveFileAs(*other));
+    EXPECT_EQ(tabs(), "two/s.bas");
+    EXPECT_EQ(other->getProject(), used("y"));
+    EXPECT_EQ(read("../two/s.bas"), "'t");
+}
+
+TEST_F(ProjectUsedTests, SavedOverATabWhoseFileIsGone) {
+    auto* doc = workspace().openFile(m_root / "main.bas");
+    workspace().openFile(m_root / "src" / "util.bas");
+    fs::remove(m_root / "src" / "util.bas");
+    const ChooseFile over(m_root / "src" / "util.bas");
+    ASSERT_TRUE(documents().saveFileAs(*doc));
+    EXPECT_EQ(tabs(), "demo/src/util.bas");
+    EXPECT_EQ(doc->getProject(), m_project);
+    EXPECT_EQ(read("src/util.bas"), "print 1\n");
+}
+
+TEST_F(ProjectUsedTests, OpenedFromOutsideDuringADialog) {
+    bool isShown = false;
+    const OnDialog settings([&](wxDialog* dialog) -> int {
+        if (dynamic_cast<ProjectSettingsDialog*>(dialog) == nullptr) {
+            return wxID_YES; // close the open project
+        }
+        dialog->CallAfter([&, dialog] {
+            workspace().openFiles({ toWxString(file("base")) });
+            isShown = workspace().getProject() == m_project;
+            wxCommandEvent ok(wxEVT_BUTTON, wxID_OK);
+            ok.SetEventObject(dialog);
+            dialog->ProcessWindowEvent(ok);
+        });
+        return wxID_NONE;
+    });
+    choose(top(Engine), Action::Settings);
+    EXPECT_TRUE(isShown);
+    ASSERT_TRUE(pumpUntil([&] { return workspace().getProject() != m_project; }));
+    EXPECT_EQ(workspace().getProject()->getProjectFile(), file("base"));
+}
+
+TEST_F(ProjectUsedTests, IsOpenedByItselfAfterSaving) {
+    const auto text = wxString::FromUTF8("'\xD0\xBF\xD1\x80");
+    auto* doc = workspace().openFile(source("engine"));
+    doc->getEditor()->SetText("'typed");
+    const auto whole = read("../engine/engine.fbp");
+    {
+        // The project file is damaged while the question about the tab is on screen.
+        int asked = 0;
+        const OnDialog damage([&](wxDialog* /*dialog*/) {
+            if (++asked == 2) {
+                put("engine/engine.fbp", "format=1\n<<<<<<< ours\n");
+            }
+            return wxID_YES;
+        });
+        openByItself(Engine);
+        EXPECT_EQ(asked, 3); // and that it can't be opened
+        EXPECT_EQ(tops(), wxString(kDemo) + " | engine | base");
+        EXPECT_EQ(tabs(), "engine/engine.bas");
+    }
+    put("engine/engine.fbp", whole);
+    doc->getEditor()->SetText(text);
+    doc->setEncoding(TextEncoding::parse("Windows-1251").value());
+    const DialogAnswer yes(wxID_YES);
+    openByItself(Engine);
+    EXPECT_EQ(tops(), "engine | base");
+    EXPECT_NE(read("../engine/engine.fbp").find("encoding=Windows-1251"), std::string::npos) << read("../engine/engine.fbp");
+    EXPECT_EQ(workspace().openFile(source("engine"))->getEditor()->GetText(), text);
+    const auto asked = yes.count();
+    ASSERT_TRUE(m_project->addFolder(nullptr, "more").has_value());
+    pump(700);
+    EXPECT_EQ(yes.count(), asked); // nobody else has changed the file
+}
+
+TEST_F(ProjectUsedTests, LoadFromDiskTakesTheOptionsOfAFile) {
+    put("engine/plain.bas", "'plain");
+    const auto text = [](const std::string& options) {
+        return "format=1\nname=engine\n[files]\nk4Rb9nE=engine.bas\nk4Rb9nP=plain.bas\n[build]\ntype=staticLibrary\n" + options;
+    };
+    use({});
+    put("engine/engine.bas", std::string("'\0\xFC\0\r\0\n\0", 8));
+    put("engine/engine.fbp", text("[options/k4Rb9nE]\nencoding=UTF-16-LE\ntype=text\n"));
+    use({ "engine" });
+    auto* plain = workspace().openFile(m_dir / "engine" / "plain.bas");
+    plain->setType(DocumentType::Text);
+    plain->getEditor()->SetText("'typed");
+    auto* doc = workspace().openFile(source("engine"));
+    EXPECT_EQ(doc->getType(), DocumentType::Text);
+    pump(700);
+
+    const DialogAnswer load(wxID_NO);
+    put("engine/engine.bas", "'\xC3\xBC\n");
+    const auto changed = text("[options/k4Rb9nE]\neolMode=LF\n");
+    put("engine/engine.fbp", changed);
+    ASSERT_TRUE(used("engine")->addFolder(nullptr, "more").has_value());
+    ASSERT_TRUE(pumpUntil([&] { return load.count() == 1; }));
+    EXPECT_EQ(doc->getType(), DocumentType::FreeBASIC);
+    EXPECT_FALSE(doc->isTypeOverridden());
+    EXPECT_EQ(doc->getEncoding(), TextEncoding::UTF8);
+    EXPECT_EQ(doc->getEolMode(), EolMode::LF);
+    EXPECT_EQ(doc->getEditor()->GetText(), wxString::FromUTF8("'\xC3\xBC\n"));
+    EXPECT_EQ(tabs(), "!engine/plain.bas engine/engine.bas");
+    EXPECT_EQ(plain->getType(), DocumentType::Text); // has unsaved changes
+    plain->markSaved();
+    EXPECT_EQ(load.count(), 1);
+}
+
+TEST_F(ProjectUsedTests, DraggedWhereOnlyOneCanFollow) {
+    put("all.fbp", "format=1\nname=all\n[folders]\naZ3kP9d=demo\naZ3kP9o=other\n[files/aZ3kP9d]\nd4Rb9nx=main.bas\n");
+    fs::create_directories(m_dir / "other");
+    useFiles({ "../all.fbp" });
+    auto* doc = workspace().openFile(m_root / "main.bas");
+    doc->getEditor()->SetText("'typed");
+    EXPECT_EQ(doc->getProject(), m_project);
+    auto* all = used("all");
+    ASSERT_TRUE(workspace().moveNode(*all->findByPath(m_root / "main.bas"), *all->findByPath(m_dir / "other")).has_value());
+    EXPECT_EQ(tops(), wxString(kDemo) + " | all[demo other[main.bas]]");
+    EXPECT_EQ(m_tree->GetItemImage(item("main.bas")), FileIcons::missing(false));
+    EXPECT_EQ(tabs(), "!other/main.bas");
+    EXPECT_EQ(doc->getProject(), all);
+    ASSERT_TRUE(documents().saveFile(*doc));
+    EXPECT_EQ(read("../other/main.bas"), "'typed");
+    EXPECT_FALSE(fs::exists(m_root / "main.bas"));
+}
+
+TEST_F(ProjectUsedTests, UnsavedEncodingIsNotStored) {
+    put("demo/inner/part.bas", "'part");
+    put("demo/inner/inner.fbp", "format=1\nname=inner\n[files]\nk4Rb9nW=part.bas\n");
+    useFiles({ "inner/inner.fbp" });
+    auto* doc = workspace().openFile(m_root / "inner" / "part.bas");
+    pump(700);
+    const auto stored = read("inner/inner.fbp");
+    doc->setEncoding(TextEncoding::UTF16_LE);
+    ASSERT_TRUE(m_project->addExisting(m_root / "inner" / "part.bas").has_value()); // the first one has it now
+    EXPECT_EQ(doc->getProject(), m_project);
+    pump(700);
+    EXPECT_EQ(read("inner/inner.fbp"), stored);
+    EXPECT_EQ(read("demo.fbp").find("UTF-16"), std::string::npos);
+
+    // Once it is saved both have it.
+    ASSERT_TRUE(documents().saveFile(*doc));
+    doc->setType(DocumentType::Text);
+    for (const auto* name : { "demo.fbp", "inner/inner.fbp" }) {
+        EXPECT_NE(read(name).find("encoding=UTF-16-LE"), std::string::npos) << name;
+        EXPECT_NE(read(name).find("type=text"), std::string::npos) << name;
+    }
+}
+
+TEST_F(ProjectUsedTests, SessionKeepsWhatIsMissing) {
+    put("base/base.fbp", "format=1\nname=base\n[folders]\naZ3kP9b=deep\n[files]\nk4Rb9nB=base.bas\n[files/aZ3kP9b]\nk4Rb9nD=own.bas\n[build]\ntype=staticLibrary\n");
+    put("base/deep/own.bas", "'own");
+    use({ "engine" });
+    reopen();
+    workspace().openFile(source("engine"));
+    workspace().openFile(m_dir / "base" / "deep" / "own.bas");
+    workspace().openFile(m_root / "main.bas");
+    workspace().openFile(source("base"));
+    m_tree->Expand(top(Base));
+    m_tree->Expand(firstOf(Base));
+    m_tree->SelectItem(m_tree->GetLastChild(firstOf(Base)));
+    ASSERT_TRUE(workspace().closeProject());
+    fs::rename(m_dir / "base", m_dir / "away");
+    open();
+    EXPECT_EQ(tops(), wxString(kDemo) + " | engine | ../base/base.fbp[]");
+    EXPECT_EQ(tabs(), "engine/engine.bas demo/main.bas");
+    m_tree->Expand(top(Engine));
+    documents().closeFile(*documents().findByPath(source("engine")));
+    pump(700); // is saved meanwhile
+    m_tree->Collapse(top(Engine));
+    ASSERT_TRUE(workspace().closeProject());
+    fs::rename(m_dir / "away", m_dir / "base");
+    open();
+    EXPECT_EQ(tabs(), "base/deep/own.bas demo/main.bas base/base.bas");
+    EXPECT_EQ(documents().getActive()->getFilePath(), m_root / "main.bas"); // the one that was active last
+    EXPECT_TRUE(m_tree->IsExpanded(top(Base)));
+    EXPECT_TRUE(m_tree->IsExpanded(firstOf(Base)));
+    EXPECT_FALSE(m_tree->IsExpanded(top(Engine)));
+
+    // What nobody has any more isn't kept.
+    documents().closeFile(*documents().findByPath(source("base")));
+    use({});
+    pump(700);
+    EXPECT_EQ(m_project->session()->openDocuments().size(), 1U);
+    EXPECT_EQ(m_project->session()->expandedFolders().size(), 0U);
+}
+
+TEST_F(ProjectUsedTests, ThroughALinkedFolder) {
+    const auto link = m_dir / "link";
+#ifdef __WXMSW__
+    wxExecute("cmd /c mklink /J \"" + toWxString(link) + "\" \"" + toWxString(m_dir / "engine") + "\"", wxEXEC_SYNC | wxEXEC_HIDE_CONSOLE);
+#else
+    fs::create_directory_symlink(m_dir / "engine", link);
+#endif
+    useFiles({ "../link/engine.fbp" });
+    EXPECT_EQ(tops(), wxString(kDemo) + " | engine | base");
+    ASSERT_TRUE(workspace().renamePath(file("engine"), "motor.fbp"));
+    EXPECT_EQ(tops(), wxString(kDemo) + " | engine | base");
+    const auto motor = m_dir / "engine" / "motor.fbp";
+    ASSERT_TRUE(workspace().deletePath(motor, [&] { return fs::remove(motor); }));
+    EXPECT_EQ(tops(), kDemo);
+    EXPECT_TRUE(m_project->getBuildSettings().dependencies.empty());
+    fs::remove(link);
+}
+
+TEST_F(ProjectUsedTests, IsNotWrittenAgainWhenGone) {
+    auto* doc = workspace().openFile(source("engine"));
+    fs::remove(file("engine"));
+    ASSERT_TRUE(used("engine")->addFolder(nullptr, "more").has_value());
+    ASSERT_TRUE(pumpUntil([&] { return used("engine") == nullptr; }));
+    EXPECT_EQ(tops(), wxString(kDemo) + " | ../engine/engine.fbp[]");
+    EXPECT_FALSE(fs::exists(file("engine")));
+    EXPECT_EQ(tabs(), "*engine/engine.bas");
+    ASSERT_TRUE(documents().saveFile(*doc));
+    EXPECT_FALSE(fs::exists(file("engine")));
+}
+
 // --- with the real compiler ----------------------------------------------------
 
 /// Builds real programs with the compiler in FBIDE_TEST_FBC. The folders have spaces and an umlaut.
@@ -3275,6 +4017,61 @@ TEST_F(ProjectDependencyFbcTests, StaticLibraries) {
     EXPECT_EQ(run(), "debug 250 25");
     put("demo/src/net/socket.bas", "' changed\n");
     EXPECT_EQ(build(), "Build done: 1 file compiled");
+    EXPECT_EQ(build(), "Up to date");
+}
+
+TEST_F(ProjectDependencyFbcTests, LibraryIsEditedInTheTree) {
+    ASSERT_EQ(build(), "Build done: 5 files compiled") << messages();
+    wxTreeItemIdValue cookie = nullptr;
+    const auto file = m_tree->GetFirstChild(top(2), cookie);
+    ASSERT_EQ(m_tree->GetItemText(top(2)), "base");
+    m_tree->Expand(top(2));
+    wxTreeEvent event(wxEVT_TREE_ITEM_ACTIVATED, m_tree, file);
+    m_tree->ProcessWindowEvent(event);
+    auto* doc = documents().getActive();
+    ASSERT_NE(doc, nullptr);
+    EXPECT_EQ(doc->getFilePath(), at("libs/base \u00FC/base.bas"));
+    EXPECT_EQ(doc->getProject()->getName(), "base");
+    EXPECT_NE(documents().openInclude(*doc, "base.bi"), nullptr); // with its own include folders
+    documents().setActive(doc);
+
+    // An error in it, with Compile and with Compile File.
+    doc->getEditor()->SetText("#include \"base.bi\"\nfunction base_value() as long\nreturn oops + BASE_LEVEL\nend function\n");
+    ASSERT_TRUE(documents().saveFile(*doc));
+    for (const auto command : { &CompilerManager::compile, &CompilerManager::compileFile }) {
+        EXPECT_TRUE(build(command).StartsWith("Build failed: 1 error")) << messages();
+        documents().closeFile(*documents().findByPath(at("libs/base \u00FC/base.bas")));
+        auto& console = m_ctx->getUIManager().getOutputConsole();
+        EXPECT_TRUE(messages().StartsWith("3|base.bas|")) << messages();
+        wxListEvent click(wxEVT_LIST_ITEM_ACTIVATED, console.GetId());
+        click.m_itemIndex = 0;
+        click.SetEventObject(&console);
+        console.ProcessWindowEvent(click);
+        doc = documents().getActive();
+        ASSERT_NE(doc, nullptr);
+        EXPECT_EQ(doc->getFilePath(), at("libs/base \u00FC/base.bas"));
+        EXPECT_EQ(doc->getProject()->getName(), "base");
+        EXPECT_EQ(doc->getEditor()->GetCurrentLine(), 2);
+    }
+
+    doc->getEditor()->SetText("#include \"base.bi\"\nfunction base_value() as long\nreturn 30 + BASE_LEVEL\nend function\n");
+    ASSERT_TRUE(documents().saveFile(*doc));
+    EXPECT_EQ(build(&CompilerManager::compileFile), "File compiled") << messages();
+    EXPECT_EQ(build(), "Build done: 1 file compiled") << messages(); // of the open project
+    EXPECT_EQ(run(), "debug 3100 31");
+    EXPECT_EQ(build(), "Up to date");
+
+    // All tabs come back.
+    m_ctx->getWorkspaceManager().openFile(m_root / "main.bas");
+    m_ctx->getWorkspaceManager().openFile(at("demo/my engine/engine.bas"));
+    ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
+    open();
+    std::string names;
+    for (const auto* open : documents().documentsInTabOrder()) {
+        names += open->getFilePath().filename().string() + (open->getNode() != nullptr ? " " : "? ");
+    }
+    EXPECT_NE(names.find("main.bas "), std::string::npos) << names;
+    EXPECT_NE(names.find("engine.bas "), std::string::npos) << names;
     EXPECT_EQ(build(), "Up to date");
 }
 

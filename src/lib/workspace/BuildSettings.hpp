@@ -102,12 +102,16 @@ struct BuildSettings final {
     TargetSettings defaults {};          ///< *Default*, which all targets inherit.
     std::vector<BuildTarget> targets {}; ///< In the order in which the user sees them.
 
-    std::vector<BuildDependency> dependencies {};
+    std::vector<BuildDependency> dependencies {}; ///< In the order of their paths, see `sortDependencies`.
 
     auto operator==(const BuildSettings&) const -> bool = default;
 
     /// The target with this `id`; null for *Default*, and when there is none.
     [[nodiscard]] auto findTarget(BuildTarget::Id id) const -> const BuildTarget*;
+
+    /// Whoever changes the dependencies of a project calls this. The file has them in the
+    /// order of their ids, which mean nothing, so the order has to come from the paths.
+    void sortDependencies();
 
     /// An id for a new target.
     [[nodiscard]] auto makeTargetId() const -> BuildTarget::Id;

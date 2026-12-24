@@ -174,6 +174,10 @@ public:
     /// `Document` having to know about them.
     void setType(DocumentType type);
 
+    /// Take the type, encoding and line endings from `other`, which stands for the same
+    /// file. Unsaved changes of its encoding or line endings don't count.
+    void copyFileOptions(const Document& other);
+
     /// True when the type was set explicitly via `setType` rather than
     /// derived from the file path.
     [[nodiscard]] auto isTypeOverridden() const -> bool { return m_typeOverridden; }
@@ -316,6 +320,9 @@ public:
     void bindToProject(ProjectBase* project, Project::Node* node = nullptr);
 
 private:
+    /// Set the type, bring the editor up to date and tell the sink.
+    void changeType(DocumentType type);
+
     /// What a project stores for this document changed. Tell the project.
     void projectOptionsChanged() const;
 

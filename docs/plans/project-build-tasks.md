@@ -18,7 +18,7 @@ its state and adds what the next one needs to know under [Notes](#notes).
 | [3C](#3c-targets) | Targets instead of platforms and profiles | done |
 | [4](#4-commands-and-resources) | Commands and resources | done |
 | [5A](#5a-build-dependencies) | Build dependencies | done |
-| [5B](#5b-dependencies-in-the-tree) | Dependencies in the tree | open |
+| [5B](#5b-dependencies-in-the-tree) | Dependencies in the tree | done |
 
 The packages before 3C name layers, platforms and profiles. 3C has replaced these by targets, and the
 notes describe the code as it is now.
@@ -481,17 +481,32 @@ All in `src/lib/compiler/`.
   the project.
 - `OutputConsole` keeps the path of each row, as the text is only for reading.
 - Not tested: linking with `.so` and `.dylib`, and starting such a program.
+- The projects in `getDependencies` are copies as they are on disk. They are `const`, and are replaced by each
+  `loadDependencies`: hold the `shared_ptr` while you use one, and keep no pointer to its nodes.
 
-For 5B:
+### From 5B: dependencies in the tree
 
-- The projects in `getDependencies` are copies as they are on disk, with target and compiler configuration of
-  the open project. They are `const`, and are replaced by each `loadDependencies`: hold the `shared_ptr` while
-  you use one, and keep no pointer to its nodes. For editing, a dependency has to be a project of its own.
-- A file of a dependency that is open counts as a standalone document now. So Compile builds the file alone, and
-  IntelliSense has no settings for it. `DocumentManager::compilerInputs` and `CompilerManager::ensureSaved`
-  are the places that ask to which project a document belongs. `ensureSaved` finds files of a dependency by
-  their path.
-- When a dependency is changed in FBIde, the open project has to call `loadDependencies`, and then
-  `CompilerManager::refreshConfigurationCombo`, or IntelliSense sees it only with the next build.
-- `ProjectDependencies::problems` has what the tree can show as missing: the last of `files` can't be read
-  when there is an `error`.
+| What | Where |
+|---|---|
+| The used projects that can be edited | `WorkspaceManager::getUsedProjects`, `updateUsedProjects` |
+| All projects; the one of a node; the first node with an id; the document for a file | `getProjects`, `getProjectOf`, `findNode`, `getDocumentOf` |
+| The settings to compile a file with | `getBuildProject`: the private copy for a used project, else the project itself |
+| One of them has changed | `onProjectChanged`, `refreshProjects` |
+| Renaming, moving and deleting on disk | `renamePath`, `moveNode`, `deletePath`; `Project::followRename`, `followDeletion` |
+| Top items, and items by project and id | `ProjectTreeView::sync`, `placeItem`, `Key` |
+| Tests | `ProjectUsedTests`, `ProjectDependencyFbcTests.LibraryIsEditedInTheTree` (`tests/ui`), `FollowWhatIsRenamedAndDeleted` (unit) |
+
+- Which project is meant: build commands, dropdown, title and session take the open one (`getProject`). Settings for
+  a file, Save As and saving a changed option take the one of the document. Closing, saving before a build and
+  `contains` take all.
+- `getActiveProject` is never a used project. It is the open one for a file of any project.
+- A live used project is loaded with `Project::read`, so `session()` is null, and its options stay empty.
+- While projects follow a change on disk, `withProjectsFollowing` holds back the updates. Else one whose
+  path has changed already would seem to be gone to one that hasn't followed yet.
+- A document moves between projects with `Project::releaseDocument` and `adoptDocument`, and keeps its tab. That writes
+  nothing to the old project. `claimOpenDocuments` alone decides where a document belongs. It runs after each change of a project.
+- `BuildSettings::sortDependencies` keeps the dependencies in the order of their paths, so opening a project again changes nothing.
+- `WorkspaceManager::openFiles` waits for the end of all modal dialogs with a `wxModalDialogHook`. It also sees the dialogs of the system.
+- A `.fbp` of a used project that another program changes is noticed with the next change here, like that of the
+  open one. Until then the tree has the old one, and a build the new one.
+- When a file is taken out of a used project, its `[files/<id>]` stays in the session. It does no harm.

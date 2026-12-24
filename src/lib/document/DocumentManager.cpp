@@ -107,7 +107,7 @@ auto DocumentManager::compilerInputs(const Document& doc) const -> CompilerInput
     // search dirs (its compile command) and the stock inc/ folder (its fbc
     // binary) — the same compiler a build of this document uses.
     const auto& compiler = m_ctx.getCompilerManager();
-    const auto* owner = doc.getProject();
+    const auto* owner = doc.getProject() != nullptr ? &m_ctx.getWorkspaceManager().getBuildProject(*doc.getProject()) : nullptr;
     const auto& cfg = owner != nullptr ? owner->getCompilerConfig(&doc) : compiler.catalog().resolveByPinnedSlug(std::nullopt);
 
     CompilerInputs result;
@@ -277,7 +277,10 @@ void DocumentManager::moveToProject(Document& doc, Project& project, Project::No
     // are keyed by path: drop the old one before the document switches over.
     m_watcher->removeDocument(doc);
     const auto stored = node.document()->getEncoding();
-    project.adoptDocument(&node, m_ctx.getWorkspaceManager().ephemeral().release(&doc));
+    project.adoptDocument(
+        &node, doc.getNode() != nullptr ? static_cast<Project*>(doc.getProject())->releaseDocument(doc.getNode())
+                                        : m_ctx.getWorkspaceManager().ephemeral().release(&doc)
+    );
     m_watcher->addDocument(doc);
 
     // Either default means that nobody chose an encoding for this file.
@@ -288,6 +291,22 @@ void DocumentManager::moveToProject(Document& doc, Project& project, Project::No
     const auto loaded = DocumentIO::load(doc.getFilePath(), stored, doc.getEolMode());
     if (loaded.has_value() && loaded->encoding != doc.getEncoding()) {
         doc.setEncoding(loaded->encoding);
+        applyReload(doc);
+    }
+}
+
+void DocumentManager::applyFileOptions(Document& doc, const Document& stored) {
+    const auto encoding = doc.getEncoding();
+    const auto eolMode = doc.getEolMode();
+    doc.copyFileOptions(stored);
+    const auto loaded = DocumentIO::load(doc.getFilePath(), stored.getEncoding(), stored.getEolMode());
+    if (!loaded.has_value()) {
+        return;
+    }
+    doc.setEncoding(loaded->encoding);
+    doc.setEolMode(loaded->eolMode);
+    doc.markSaved();
+    if (loaded->encoding != encoding || loaded->eolMode != eolMode) {
         applyReload(doc);
     }
 }
@@ -455,12 +474,17 @@ auto DocumentManager::saveFileAs(Document& doc) -> bool {
     }
 
     // Guard against overwriting a file that is already loaded in another
-    // tab — the on-disk content would diverge from the open buffer.
-    auto* clash = findByPath(newPath);
-    if (clash != nullptr && !clash->hasView()) {
-        clash = nullptr; // a project file without a tab — no buffer to diverge
-    }
-    if (clash != nullptr && clash != &doc) {
+    // tab — the on-disk content would diverge from the open buffer. A project file
+    // without a tab has no buffer.
+    const auto docs = documentsInTabOrder();
+    const auto clash = std::ranges::find_if(docs, [&](const Document* other) {
+        if (other == &doc || other->isNew()) {
+            return false;
+        }
+        std::error_code ec; // the file may be gone, which only the path tells then
+        return samePath(other->getFilePath(), newPath) || std::filesystem::equivalent(other->getFilePath(), newPath, ec);
+    });
+    if (clash != docs.end()) {
         const auto answer = wxMessageBox(
             m_ctx.tr("messages.saveOverwriteOpenMessage"),
             m_ctx.tr("messages.saveOverwriteOpenTitle"),
@@ -482,9 +506,9 @@ auto DocumentManager::saveFileAs(Document& doc) -> bool {
     // Close any clashing tab BEFORE retargeting `doc`: a persistent project
     // replaces the clashing document's node with ours, which needs its editor
     // gone, and a standalone one is destroyed with its tab.
-    if (clash != nullptr && clash != &doc) {
-        clash->markSaved();
-        closeFile(*clash);
+    if (clash != docs.end()) {
+        (*clash)->markSaved();
+        closeFile(**clash);
     }
     // A project may store another encoding for this file; it has ours now.
     if (auto* member = findByPath(newPath); member != nullptr && member != &doc) {
@@ -808,11 +832,11 @@ void DocumentManager::refreshIntellisenseConfig() {
         if (doc->getType() != DocumentType::FreeBASIC) {
             continue;
         }
-        const auto* project = doc->getProject();
-        if (!project->isEphemeral() && std::exchange(seen, project) == project) {
+        const auto& project = m_ctx.getWorkspaceManager().getBuildProject(*doc->getProject());
+        if (!project.isEphemeral() && std::exchange(seen, &project) == &project) {
             continue; // the same for all files of the project
         }
-        compiler.askSystem(project->getCompilerConfig(doc), [this] { refreshIntellisenseConfig(); });
+        compiler.askSystem(project.getCompilerConfig(doc), [this] { refreshIntellisenseConfig(); });
         auto inputs = compilerInputs(*doc);
         std::ranges::for_each(inputs.includeDirs, add);
         defines.merge(inputs.defines);
@@ -1245,11 +1269,14 @@ auto DocumentManager::relocate(
     }
     const bool renamed = m_watcher->withoutWatching(rename);
     for (auto* doc : affected) {
-        // The project already updated the paths of its own documents.
-        if (renamed && doc->getNode() == nullptr) {
-            if (const auto moved = rebasePath(doc->getFilePath(), oldPath, newPath)) {
-                doc->setFilePath(*moved);
+        // The projects have updated the paths of their own documents. One that can't
+        // have the file at its new place keeps the old path, but the document moves.
+        const auto moved = rebasePath(doc->getFilePath(), oldPath, newPath);
+        if (renamed && moved && (doc->getNode() == nullptr || !samePath(doc->getFilePath(), *moved))) {
+            if (doc->getNode() != nullptr) {
+                m_ctx.getWorkspaceManager().releaseDocument(*doc);
             }
+            doc->setFilePath(*moved);
         }
         m_watcher->addDocument(*doc);
         if (renamed) {

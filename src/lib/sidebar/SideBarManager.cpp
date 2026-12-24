@@ -15,7 +15,6 @@
 #include "command/CommandManager.hpp"
 #include "document/Document.hpp"
 #include "document/FileSession.hpp"
-#include "workspace/Project.hpp"
 using namespace fbide;
 
 SideBarManager::SideBarManager(Context& ctx)
@@ -67,7 +66,7 @@ void SideBarManager::showSymbolBrowser() {
     m_symbolPanel->focusSearch();
 }
 
-void SideBarManager::showProjectTree(Project& project) {
+void SideBarManager::showProjectTree() {
     if (m_notebook == nullptr) {
         return;
     }
@@ -80,7 +79,7 @@ void SideBarManager::showProjectTree(Project& project) {
     }
     // First tab: the project tree is the primary navigator while a project
     // is open.
-    m_projectTree = make_unowned<ProjectTreeView>(m_notebook, m_ctx, project);
+    m_projectTree = make_unowned<ProjectTreeView>(m_notebook, m_ctx);
     m_notebook->InsertPage(0, m_projectTree, m_ctx.tr("sidebar.tabs.project"), true);
     // Reveal the sidebar pane (same path the View → Browser toggle uses).
     if (auto* entry = m_ctx.getCommandManager().find(+CommandId::Browser)) {

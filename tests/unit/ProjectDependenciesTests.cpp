@@ -180,10 +180,10 @@ TEST_F(ProjectDependenciesTests, MissingAndDamagedOnes) {
     make("deep", kStatic, { "lost" });
     open();
     EXPECT_EQ(order(), "deep ok");
-    EXPECT_EQ(problems(), "unreadable app gone; unreadable app broken; unreadable app ok deep lost"); // each once
+    EXPECT_EQ(problems(), "unreadable app broken; unreadable app gone; unreadable app ok deep lost"); // each once
     const auto& all = m_project->getDependencies()->problems;
-    EXPECT_EQ(all[0].error->kind, Kind::Unreadable);
-    EXPECT_EQ(all[1].error->kind, Kind::MergeConflict);
+    EXPECT_EQ(all[0].error->kind, Kind::MergeConflict);
+    EXPECT_EQ(all[1].error->kind, Kind::Unreadable);
     EXPECT_EQ(names(m_project->getUsedLibraries(m_system).linked), "ok/libok.a deep/libdeep.a");
 }
 
@@ -300,7 +300,63 @@ TEST_F(ProjectDependenciesTests, LoadedAgainWhenNeeded) {
     fs::create_directories(m_dir / "elsewhere");
     fs::rename(m_dir / "app", m_dir / "elsewhere" / "app");
     m_project->followRename(m_dir / "app", m_dir / "elsewhere" / "app");
-    EXPECT_EQ(problems(), "unreadable app lib");
+    EXPECT_EQ(order(), "lib");
+    EXPECT_EQ(m_project->getBuildSettings().dependencies[0].path, "../../lib/lib.fbp");
+}
+
+TEST_F(ProjectDependenciesTests, FollowWhatIsRenamedAndDeleted) {
+    make("base", kStatic);
+    make("lib", kStatic);
+    make("app", {}, { "lib", "sub/../../base/base.fbp" });
+    open();
+    const auto path = [&](const std::size_t index) { return m_project->getBuildSettings().dependencies.at(index).path; };
+    fs::rename(m_dir / "lib", m_dir / "lib 2");
+    m_project->followRename(m_dir / "lib", m_dir / "lib 2");
+    EXPECT_EQ(path(0), "../lib 2/lib.fbp");
+    EXPECT_EQ(path(1), "sub/../../base/base.fbp"); // stays as the user has it
+    EXPECT_EQ(order(), "lib base");
+    fs::rename(m_dir / "lib 2" / "lib.fbp", m_dir / "lib 2" / "new.fbp");
+    m_project->followRename(m_dir / "lib 2" / "lib.fbp", m_dir / "lib 2" / "new.fbp");
+    EXPECT_EQ(path(0), "../lib 2/new.fbp");
+    EXPECT_EQ(problems(), "");
+
+    fs::remove_all(m_dir / "base");
+    m_project->followDeletion(m_dir / "base");
+    EXPECT_EQ(m_project->getBuildSettings().dependencies.size(), 1U);
+    m_project->followDeletion(m_dir / "lib"); // another folder
+    EXPECT_EQ(order(), "lib");
+    auto loaded = Project::read(file("app"), *m_catalog, *m_config);
+    ASSERT_TRUE(loaded.has_value());
+    EXPECT_EQ((*loaded)->getBuildSettings(), m_project->getBuildSettings());
+}
+
+TEST_F(ProjectDependenciesTests, AreInTheOrderOfTheirPaths) {
+    // The first has the greater id.
+    make("app", {}, { "b", "c" });
+    make("a", kStatic);
+    make("b", kStatic);
+    make("c", kStatic);
+    open();
+    auto changed = m_project->getBuildSettings();
+    // By its id it would be the last one.
+    changed.dependencies.push_back({ .id = BuildDependency::Id::parse("zzzzzzz").value(), .path = "../a/a.fbp" });
+    m_project->setBuildSettings(changed);
+    EXPECT_EQ(order(), "a b c");
+    const auto isOnDisk = [&] {
+        const auto loaded = Project::read(file("app"), *m_catalog, *m_config);
+        return loaded.has_value() && (*loaded)->getBuildSettings() == m_project->getBuildSettings();
+    };
+    EXPECT_TRUE(isOnDisk());
+
+    int changes = 0;
+    m_project->onChange([&] { changes++; });
+    m_project->setBuildSettings(changed); // only the order is another one
+    EXPECT_EQ(changes, 0);
+    fs::rename(m_dir / "a", m_dir / "d");
+    m_project->followRename(m_dir / "a", m_dir / "d");
+    EXPECT_EQ(changes, 1);
+    EXPECT_EQ(order(), "b c a");
+    EXPECT_TRUE(isOnDisk());
 }
 
 TEST_F(ProjectDependenciesTests, KeptWhileTheirFilesStayTheSame) {
@@ -333,7 +389,7 @@ TEST_F(ProjectDependenciesTests, PublicFoldersAndDefines) {
     make("hidden", std::string(kStatic) + "publicIncludes=never\npublicDefines=NEVER\n");
     make("app", "includes=inc\ndefines=mode=own\n", { "base", "tool", "engine" });
     open();
-    EXPECT_EQ(order(), "base hidden tool engine");
+    EXPECT_EQ(order(), "base engine hidden tool");
     EXPECT_EQ(settings().includes, (Texts { "inc", "../engine", "../base/win64/Default", "../base/base inc" }));
     EXPECT_EQ(settings().defines, (Texts { "mode=own", "LEVEL=2", "ENGINE", "BASE" }));
     EXPECT_EQ(settings().libraries.size(), 0U);

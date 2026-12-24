@@ -17,7 +17,9 @@ class ProjectDependenciesPage;
 class ProjectGeneralPage;
 
 /// Modal dialog for per-project settings — a notebook of setting pages. Edits
-/// are applied on OK, and persisted to the project's `.fbp` and `options.ini`.
+/// are applied on OK, and persisted to the project's `.fbp` and `options.ini`. For a
+/// project that the open one uses it leaves out what the open one decides, and so
+/// everything that is in `options.ini`.
 class ProjectSettingsDialog final : public wxDialog {
 public:
     NO_COPY_AND_MOVE(ProjectSettingsDialog)

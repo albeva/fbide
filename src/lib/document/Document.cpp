@@ -117,6 +117,10 @@ void Document::bindToProject(ProjectBase* project, Project::Node* node) {
     if (node != nullptr) {
         // Persistent: the path now lives on the project's file node.
         m_source = node;
+    } else if (getNode() != nullptr) {
+        // It was in a project until now, and so has no path of its own yet.
+        auto path = getFilePath();
+        m_source = std::move(path);
     }
     // Shared ephemeral (node == nullptr): the document keeps its own path
     // in `m_source`.
@@ -138,6 +142,18 @@ void Document::projectOptionsChanged() const {
 void Document::setType(const DocumentType type) {
     m_typeOverridden = true;
     projectOptionsChanged();
+    changeType(type);
+}
+
+void Document::copyFileOptions(const Document& other) {
+    m_encoding = m_savedEncoding = other.m_savedEncoding;
+    m_eolMode = m_savedEolMode = other.m_savedEolMode;
+    m_typeOverridden = other.m_typeOverridden;
+    projectOptionsChanged();
+    changeType(other.m_type);
+}
+
+void Document::changeType(const DocumentType type) {
     if (type == m_type) {
         return;
     }
