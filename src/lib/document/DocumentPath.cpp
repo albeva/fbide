@@ -62,4 +62,16 @@ auto rebasePath(const std::filesystem::path& path, const std::filesystem::path& 
     return toFsPath(toWxString(to) + toWxString(path).Mid(spellingKey(from).length()));
 }
 
+auto isNetworkPath(const wxString& path) -> bool {
+    const auto isSlash = [&](const std::size_t index) { return path[index] == '/' || path[index] == '\\'; };
+    return path.length() > 1 && isSlash(0) && isSlash(1);
+}
+
+auto makePathArgument(const std::filesystem::path& path, const std::filesystem::path& root) -> wxString {
+    const auto relative = path.lexically_relative(root);
+    const auto& result = relative.empty() ? path : relative; // empty: on another drive
+    // A backslash at the end would take away the quote after it, when a program quotes the path again.
+    return toWxString(result.has_filename() ? result : result.parent_path());
+}
+
 } // namespace fbide

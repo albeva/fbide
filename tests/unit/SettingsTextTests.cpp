@@ -43,6 +43,17 @@ TEST(SettingsTextTests, PickedFoldersAreRelativeToTheProject) {
 #endif
 }
 
+TEST(SettingsTextTests, PickedFilesAreRelativeToTheProject) {
+#ifdef __WXMSW__
+    EXPECT_EQ(relativeFile(L"C:\\dev\\snake", L"c:\\Dev\\my engine\\\u00FC.fbp"), L"../my engine/\u00FC.fbp");
+    EXPECT_EQ(relativeFile(L"C:\\dev\\snake", L"C:\\dev\\snake\\engine.fbp"), "engine.fbp");
+    EXPECT_EQ(relativeFile(L"C:\\dev\\snake", L"D:\\libs\\engine.fbp"), "D:/libs/engine.fbp");
+#else
+    EXPECT_EQ(relativeFile("/dev/snake", "/dev/my engine/engine.fbp"), "../my engine/engine.fbp");
+    EXPECT_EQ(relativeFile("/dev/snake", "/dev/snake/engine.fbp"), "engine.fbp");
+#endif
+}
+
 TEST(SettingsTextTests, NameOfATargetMustBeAFileName) {
     EXPECT_TRUE(isValidFileName("Win32 GUI (copy)"));
     for (const auto* name : { "", "<$target>", "a/b", "a ", "a." }) {

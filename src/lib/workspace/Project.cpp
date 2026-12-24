@@ -5,11 +5,13 @@
 // https://github.com/albeva/fbide
 //
 #include "Project.hpp"
+#include "ProjectDependencies.hpp"
 #include "ProjectSession.hpp"
 #include "analyses/lexer/MemoryDocument.hpp"
 #include "analyses/lexer/StyleLexer.hpp"
 #include "analyses/lexer/StyledSource.hpp"
 #include "analyses/symbols/SymbolTable.hpp"
+#include "compiler/CompileCommand.hpp"
 #include "compiler/CompilerConfigCatalog.hpp"
 #include "config/ConfigManager.hpp"
 #include "document/Document.hpp"
@@ -240,7 +242,11 @@ void Project::setOptions(ProjectOptions options) {
     if (options == m_options) {
         return;
     }
+    const bool isOtherBuild = options.target != m_options.target || options.configurations != m_options.configurations;
     m_options = std::move(options);
+    if (isOtherBuild) {
+        loadDependencies();
+    }
     if (m_projectFile.empty()) {
         return;
     }
@@ -543,6 +549,7 @@ void Project::followRename(const fs::path& from, const fs::path& to) {
         setNodePath(m_root, *root);
         m_session->setPath(getSessionPath());
     }
+    loadDependencies(); // their paths may be relative to the root
     changed();
 }
 
@@ -557,6 +564,11 @@ auto Project::findNode(const Node::Id id) const -> const Node* {
 }
 
 auto Project::findByPath(const fs::path& path) -> Node* {
+    const auto it = m_pathMap.find(spellingKey(path));
+    return it != m_pathMap.end() ? it->second : nullptr;
+}
+
+auto Project::findByPath(const fs::path& path) const -> const Node* {
     const auto it = m_pathMap.find(spellingKey(path));
     return it != m_pathMap.end() ? it->second : nullptr;
 }
@@ -663,6 +675,7 @@ void Project::destroySubtree(Node* node) {
 void Project::setBuildSettings(BuildSettings settings) {
     if (settings != m_buildSettings) {
         m_buildSettings = std::move(settings);
+        loadDependencies();
         changed();
     }
 }
@@ -753,9 +766,13 @@ auto Project::findModules(const std::vector<const Node*>& files, const Node* mai
     // for *Default*. The name of the system is only known to the compiler, so folders
     // with `<$system>` are left as they are and not found.
     std::vector<std::vector<fs::path>> searches;
+    const auto used = getUsedIncludes("<$system>", true); // for the chosen target only
     const auto addSearch = [&](const BuildTarget::Id target) {
         std::vector<fs::path> folders { {}, m_root->path };
-        for (const auto& folder : resolveSettings(m_buildSettings, target, "<$system>", defaultOutputName()).includes) {
+        auto includes = resolveSettings(m_buildSettings, target, "<$system>", defaultOutputName()).includes;
+        std::erase_if(includes, isNetworkPath);
+        std::ranges::copy(used, std::back_inserter(includes));
+        for (const auto& folder : includes) {
             folders.push_back(m_root->path / toFsPath(folder));
         }
         if (std::ranges::find(searches, folders) == searches.end()) {
@@ -852,12 +869,103 @@ auto Project::defaultOutputName() const -> wxString {
     return toWxString(m_projectFile.stem());
 }
 
-auto Project::getTargetSettings(const FbcSystem& system) const -> TargetSettings {
-    return resolveSettings(m_buildSettings, m_options.target, system.name, defaultOutputName());
+auto Project::getOwnSettings(const wxString& system) const -> TargetSettings {
+    return resolveSettings(m_buildSettings, m_options.target, system, defaultOutputName());
+}
+
+auto Project::getTargetSettings(const FbcSystem& system, const bool isLookup) const -> TargetSettings {
+    auto settings = getOwnSettings(system.name);
+    if (isLookup) {
+        std::erase_if(settings.includes, isNetworkPath);
+        auto flags = CompileCommand::tokenizeTemplate(settings.flags);
+        for (std::size_t index = flags.size(); index-- > 1;) {
+            if (flags[index - 1] == "-i" && isNetworkPath(flags[index])) {
+                flags[index] = "."; // the project root, which is searched anyway
+            }
+        }
+        settings.flags = CompileCommand::joinTokens(flags);
+    }
+    std::ranges::move(getUsedIncludes(system.name, isLookup), std::back_inserter(settings.includes));
+    for (const auto* library : findLibraries(true)) {
+        std::ranges::move(
+            inheritedDefines(library->getOwnSettings(system.name).publicDefines, settings.defines), std::back_inserter(settings.defines)
+        );
+    }
+    return settings;
+}
+
+void Project::loadDependencies() {
+    m_dependencies = std::make_shared<const ProjectDependencies>(ProjectDependencies::load(*this, m_buildSettings.dependencies));
+    m_used = m_dependencies->used;
+    m_modules.reset(); // their include folders decide which files are included
+}
+
+void Project::refreshDependencies() {
+    if (m_dependencies == nullptr || !m_dependencies->isCurrent()) {
+        loadDependencies();
+    }
+}
+
+void Project::addLibraries(const bool throughDynamic, std::vector<const Project*>& found) const {
+    using OutputType = BuildSettings::OutputType;
+    for (const auto* project : m_used | std::views::reverse) {
+        const auto type = project->m_buildSettings.type;
+        if (type == OutputType::Executable || std::ranges::find(found, project) != found.end()) {
+            continue;
+        }
+        if (type == OutputType::StaticLibrary || throughDynamic) {
+            project->addLibraries(throughDynamic, found);
+        }
+        found.push_back(project);
+    }
+}
+
+auto Project::findLibraries(const bool throughDynamic) const -> std::vector<const Project*> {
+    std::vector<const Project*> found;
+    addLibraries(throughDynamic, found); // the other way round
+    std::ranges::reverse(found);
+    return found;
+}
+
+auto Project::getUsedIncludes(const wxString& system, const bool isLookup) const -> std::vector<wxString> {
+    std::vector<wxString> folders;
+    for (const auto* library : findLibraries(true)) {
+        for (const auto& folder : library->getOwnSettings(system).publicIncludes) {
+            if (isLookup && isNetworkPath(folder)) { // before it is resolved, as a connected drive can be a network path then
+                continue;
+            }
+            const auto path = (library->m_root->path / toFsPath(folder)).lexically_normal();
+            folders.push_back(makePathArgument(path, m_root->path));
+        }
+    }
+    return folders;
+}
+
+auto Project::getUsedLibraries(const FbcSystem& system) const -> UsedLibraries {
+    using OutputType = BuildSettings::OutputType;
+    UsedLibraries result;
+    if (m_buildSettings.type == OutputType::StaticLibrary) {
+        return result;
+    }
+    for (const auto* library : findLibraries(false)) { // a dynamic one has the static ones that it uses
+        const auto importLibrary = library->getImportLibraryPath(system);
+        result.linked.push_back(importLibrary.empty() ? library->getOutputPath(system) : importLibrary);
+        if (library->m_buildSettings.type == OutputType::StaticLibrary) {
+            for (const auto& folder : library->getOwnSettings(system.name).libraryPaths) {
+                result.folders.push_back((library->m_root->path / toFsPath(folder)).lexically_normal());
+            }
+        }
+    }
+    for (const auto* library : findLibraries(true)) {
+        if (library->m_buildSettings.type == OutputType::DynamicLibrary) {
+            result.dynamic.push_back(library->getOutputPath(system));
+        }
+    }
+    return result;
 }
 
 auto Project::getOutputPath(const FbcSystem& system) const -> fs::path {
-    const auto settings = getTargetSettings(system);
+    const auto settings = getOwnSettings(system.name);
     const auto file = toFsPath(outputFileName(settings.name, m_buildSettings.type, system.family));
     return (m_root->path / toFsPath(settings.output) / file).lexically_normal();
 }
@@ -876,24 +984,33 @@ auto Project::getBuildFolder() const -> fs::path {
 }
 
 auto Project::getRunDirectory(const FbcSystem& system) const -> fs::path {
-    const auto settings = getTargetSettings(system);
+    const auto settings = getOwnSettings(system.name);
     return (m_root->path / toFsPath(settings.runDir.empty() ? settings.output : settings.runDir)).lexically_normal();
+}
+
+auto Project::getResolvedSettings() const -> BuildSettings {
+    // Other targets don't matter, and neither does a name that no tag uses. The system
+    // follows from the configuration, so its tag can stay.
+    auto settings = m_buildSettings;
+    settings.targets.clear();
+    settings.defaults = getOwnSettings("<$system>");
+    return settings;
 }
 
 auto Project::getBuildInputs() const -> BuildInputs {
     const auto& config = getCompilerConfig(nullptr);
     const auto* target = getTarget();
-    // Other targets don't matter, and neither does a name that no tag uses. The system
-    // follows from the configuration, so its tag can stay.
-    auto settings = m_buildSettings;
-    settings.targets.clear();
-    settings.defaults = resolveSettings(m_buildSettings, m_options.target, "<$system>", defaultOutputName());
+    std::vector<BuildSettings> used;
+    if (m_dependencies != nullptr) {
+        std::ranges::transform(m_dependencies->projects, std::back_inserter(used), [](const auto& project) { return project->getResolvedSettings(); });
+    }
     return {
-        .settings = std::move(settings),
+        .settings = getResolvedSettings(),
         .target = target != nullptr ? target->id : BuildTarget::Id {},
         .mainFile = m_mainFile != nullptr ? m_mainFile->id : Node::Id {},
         .compiler = config.path,
         .compileCommand = config.compileCommand,
+        .used = std::move(used),
     };
 }
 
@@ -982,7 +1099,7 @@ auto Project::saveTo(const fs::path& projectFile) const -> std::expected<void, E
     return {};
 }
 
-auto Project::loadFrom(const fs::path& projectFile, CompilerConfigCatalog& catalog, ConfigManager& config)
+auto Project::read(const fs::path& projectFile, CompilerConfigCatalog& catalog, ConfigManager& config)
     -> std::expected<std::unique_ptr<Project>, ProjectFile::Error> {
     auto project = std::make_unique<Project>(catalog, config, toWxString(projectFile.stem()), projectFile.parent_path());
     auto text = ProjectFile::read(projectFile, *project);
@@ -991,12 +1108,23 @@ auto Project::loadFrom(const fs::path& projectFile, CompilerConfigCatalog& catal
     }
     project->m_projectFile = projectFile;
     project->m_fileText = std::move(*text);
-    project->m_savedText = ProjectFile::format(*project);
     project->m_unsaved = false;
+    return project;
+}
+
+auto Project::loadFrom(const fs::path& projectFile, CompilerConfigCatalog& catalog, ConfigManager& config)
+    -> std::expected<std::unique_ptr<Project>, ProjectFile::Error> {
+    auto loaded = read(projectFile, catalog, config);
+    if (!loaded) {
+        return loaded;
+    }
+    auto& project = *loaded;
+    project->m_savedText = ProjectFile::format(*project);
     project->m_session = std::make_unique<ProjectSession>(project->getSessionPath());
     project->m_session->load();
     project->m_options = ProjectOptions::load(project->getStateFolder() / kOptionsFile);
-    return project;
+    project->loadDependencies();
+    return loaded;
 }
 
 auto Project::save(const SaveMode mode) -> std::expected<void, Error> {

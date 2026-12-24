@@ -41,7 +41,10 @@ Tested with fbc 1.10.1 on Windows, 64-bit unless noted. Linux, macOS and DOS are
 | `.c` and `.asm` files are made next to the `-o` file. The folder must exist. | Parallel compiles don't collide when each object has a name of its own. |
 | With `-c`, `__FB_OUT_OBJ__` is set instead of `__FB_OUT_EXE__` / `__FB_OUT_DLL__` / `__FB_OUT_LIB__`. | Code that checks these builds differently. See [Build in one call](#build-in-one-call). |
 | `-g` is needed at link time too, or the debug information is stripped. `-mt` is remembered in the object. | Pass the same flags to compile and link. `fbc` accepts them all. |
-| Libraries named by `#inclib` or `-l` are stored in a static library and linked for whoever uses it. | Users of a library project don't repeat its libraries. |
+| Libraries named by `#inclib` or `-l` are stored in a static library and linked for whoever uses it, in one call and in steps, with 32 and 64 bit. So are absolute `-p` folders, but not relative ones: then the link fails with "cannot find -lfoo". | Users of a library project don't repeat its libraries. FBIde passes the library folders on. |
+| A static library can be given by its path, before or after the sources. The order of several doesn't matter, as `fbc` puts them into a group for `ld`. `-lib` ignores one: the new library has only the objects. | A static library gets none of the ones it uses. Whoever links gets them all. |
+| The import library `lib<name>.dll.a` can be given by its path as well, also with spaces and umlauts. | No `-p` and `-l`, so a library may have a space in its name. |
+| A `.so` or `.dylib` given by its path is "error 81: Invalid command-line option", also with `-target linux`. | `-p` with its folder and `-l` with its name. |
 | 32-bit and 64-bit objects or libraries don't link together. | One compiler configuration for a project and everything it depends on. |
 | Linking objects with the same flags runs `ld` with the same options as one call, except that a `#libpath` is searched after the `-p` folders and the project root, not before. Compared for `-s gui`, `-t`, `-Wl`, `-mt`, `-gen gcc` and `gas64`, `-O`, `-exx`, `-g`, `-profile`, `-export`, `-map`, `-l`, `-p`, `#inclib`. Programs, dynamic libraries (exports, import library) and static libraries behave the same, with 64 and 32 bit. | Linking gets all flags again. |
 | Libraries of `#inclib` are read from the objects. `-noobjinfo` turns that off, and linking fails. | Don't use it with several modules. |
@@ -264,7 +267,9 @@ The program is linked when
   wrote it; the same for the import library of a dynamic library on Windows;
 - a library file in a library folder (`-p`) or in the project root, where `fbc` searches as
   well, was added, removed, or has another time or size. The same for a file that the flags
-  name. There is no hash for these, as linking again is quick.
+  name. There is no hash for these, as linking again is quick. In a folder, what the projects of this build
+  write doesn't count: two libraries that search the folder where both go would link again for ever. Those that
+  are linked are watched by their path. So a project has to list each one whose library it uses.
 
 **Doubt means compile.**
 
@@ -281,7 +286,7 @@ The program is linked when
 - All modules in the record were compiled with the same content of an included file. So what
   has to be compiled leaves the record when the build is planned, not when it is compiled.
 - Two FBIdes must not build in the same folder at the same time. There is a lock for that, held until
-  the last compiler has ended, also in one call.
+  the last compiler has ended, also in one call. A build locks the folders of all its projects first.
 
 **Not noticed**, so it needs *Rebuild*:
 
@@ -341,7 +346,7 @@ It was more than 50 ms about 10 to 25 times per build.
 
 ### Build in one call
 
-A project with one module is built with a single `fbc` call. It is quicker, and
+A project with one module that uses no other project is built with a single `fbc` call. It is quicker, and
 `__FB_OUT_EXE__` and its siblings have the values that the author expects.
 
 *Build in one call* in the project settings does the same for several modules, for
@@ -350,6 +355,10 @@ first file with errors.
 
 The record then has the output only, for *Clean*. What it says about modules stays.
 
+When projects use each other, those with one module are built in steps too. Else each build would make the
+libraries again, and with them everything that uses them. So a `#cmdline` with options for the linker has no
+effect there. The setting *Build in one call* still counts, at that price.
+
 ### Feedback
 
 - **Status bar:** `Compiling 3 of 12: src/util.bas`, with the file that takes longest so far, then
@@ -357,7 +366,10 @@ The record then has the output only, for *Clean*. What it says about modules sta
   for a standalone file.
 - **Output list:** errors and warnings with an icon, grouped by module, shown as soon
   as that module is done. A failed link names the source file, not the object file.
-  With debug information the linker also knows the line.
+  With debug information the linker also knows the line. The file is shown relative to the root of the open
+  project, such as `src/net.bas` or `../engine/draw.bas`, and absolute on another drive. For a standalone file
+  it is relative to its folder, or absolute when it isn't in there. The list keeps the whole path for the
+  double click, and its column grows with the texts.
 - **Compiler log:** every command with its reason, output and time.
 - **Jump to the first error**, not to a warning, once per build. Not when the user has typed,
   moved the caret or gone to another file since the build started.
@@ -365,6 +377,9 @@ The record then has the output only, for *Clean*. What it says about modules sta
   what it writes while it runs, its exit code and time. When it fails, status bar and output list
   say which one did, with the exit code.
 - **Nothing to do** is reported as `Up to date`.
+- **Several projects:** the progress starts with the name of the project, such as `engine: Compiling 1 of 3:
+  draw.bas`. The log has a line with the path of the `.fbp` before the steps of each. The summary counts all
+  of them, without the files of those built in one call.
 
 `FbcOutput` reads the messages. A file or folder name may contain parentheses, such as
 `d (x86)`, and the line number may be missing. `ResourceScript` reads those of GoRC, which have several
@@ -375,8 +390,8 @@ lines, and those of `windres`, which other builds of `fbc` use. **Not tested** w
 | Command | In a project |
 |---|---|
 | Compile, Compile and Run, Run | The project, whichever of its files is active, or when no file is open |
-| Rebuild *(new)* | Clean, then build |
-| Clean *(new)* | Delete objects, record and output of the chosen target |
+| Rebuild *(new)* | Clean, then build. The projects it uses are only brought up to date |
+| Clean *(new)* | Delete objects, record and output of the chosen target. Not in the projects it uses, and not the copies of their dynamic libraries |
 | Compile File *(new)* | Look for errors in the active `.bas`, with the settings of the project. No link, and nothing is recorded |
 | Stop | Ends all running compilers and scripts |
 | Quick Run | Not available: it runs a copy of one file, which isn't the program |
@@ -408,22 +423,63 @@ of them. A setting turns the question off.
 
 ### Projects that use other projects
 
-One `.fbp` makes one output. A project lists the projects it needs:
+One `.fbp` makes one output. A project lists the projects it needs, in `[dependencies]`. They may be anywhere,
+also outside the project root.
 
-- **Add Dependency** picks a `.fbp`. It may be anywhere, also outside the project root.
-- Dependencies are built first, recursively. Independent ones are built in parallel. A
-  loop is an error that names the projects in it.
+- They are built first, and before them the ones that they use. One project after the other: the modules of
+  each are compiled in parallel already, so building projects side by side would save little. A project that is
+  reached in several ways is built once.
 - All use the compiler configuration of the project being built, and the target with the same
   name, ignoring case, or *Default* when there is none.
+- A `.fbp` that is missing or damaged, or a loop, stops the build with a message that names the projects.
+- Everything that can keep one of them from being built comes before the first one is: refused flags, unsaved
+  files, the main file, the question about commands, the locks. *No* builds nothing. Only what depends on the
+  files is checked when its turn comes, as a command can make some.
+- Two projects that would write the same file aren't built, and a message names both and the file. That can be
+  an output, an import library, or a dynamic library that is copied next to an output.
+- A dependency whose path starts with two slashes or backslashes, such as `//server/share/a.fbp`, can't be used,
+  neither when the project is opened nor in a build. Looking for it blocks FBIde for many seconds when that
+  computer is off. Else Windows logs in there, on a server that the author of a cloned project has chosen. The
+  message says to connect a drive letter. A relative path works also when the project itself is in such a folder.
+  For the same reason FBIde skips such include folders where it searches by itself: for the modules, and for
+  IntelliSense. `fbc` gets them in a build.
+- The loaded ones are kept for the next build as long as no `.fbp` among them has another time or size, so not
+  all their sources are searched for includes again.
+- When one fails, those after it aren't built. **Stop** ends the whole build. So does closing the project, or
+  changing its settings meanwhile.
+- When a library was changed, only what changed there is compiled, and who uses it is linked again. When a file
+  in its public include folders was changed, whatever includes it is compiled.
 
 | Output of the dependency | What the user of it gets |
 |---|---|
-| Static library | Linked |
-| Dynamic library | Linked, and the library is copied next to the program |
+| Static library | Linked, together with the libraries that it uses |
+| Dynamic library | Linked, and copied next to the output when it differs, with the dynamic ones that it uses |
 | Executable | Only built first, e.g. a tool that generates code |
 
 A library has two more settings, *Public include folders* and *Public defines*. They
-apply to the projects that use it, so these don't repeat them.
+apply to the projects that use it, also through other libraries, so these don't repeat them. They
+don't apply to the library itself. The folders come after the project's own ones, and those of a library before
+those of the ones that it uses. Of two defines with the same name the nearer one counts, first of all the own.
+Only those under *Defines* count as own ones here: a `-d` in *Other options* loses to a public define, as it
+comes before that in the command line.
+
+- Libraries are linked by their path. A static library isn't linked with the ones that it uses: whoever uses it
+  gets them instead, with its library folders. A dynamic library has its static ones in it, so its users don't
+  get these. Only the folders under *Library folders* are handed on, not a `-p` in *Other options*.
+- On Windows the import library of a dynamic one is linked. Elsewhere it is found by folder and name, and on
+  Linux and FreeBSD the program looks for it in its own folder (`-rpath=$ORIGIN`). **Not tested** on Linux,
+  FreeBSD and macOS.
+- A dependency is loaded from its `.fbp` as a `Project` that nobody else sees, and gets target and compiler
+  configuration in memory. So all functions that use the chosen target work for it. Its `.fbp` and
+  `options.ini` are never written, and its own choice in `options.ini` doesn't count. Its build folder is the
+  one that it has when it is opened itself, so nothing is compiled twice.
+- A library without modules, which has only include files, can't be built. Its folder belongs into the include
+  folders of the project then.
+- Give a library an output folder with `<$target>`. Else Debug and Release write the same file, and going from
+  one to the other links everything again.
+- Two projects in the same folder should have different session files. Else they share the build folder, and
+  compile more often than needed.
+- Resources in a static library get lost, as the linker takes only what something refers to.
 
 ### Commands before and after the build
 
@@ -478,7 +534,7 @@ A cloned project would run its author's commands on the first build. So a comman
 has agreed to exactly this text, and to the values in it, for this project file.
 
 - FBIde asks once for both commands when one of them is new, after the files are saved and before
-  anything is deleted or run. The question has the path of the project and the complete commands as they
+  anything is deleted or run. With several projects it asks for each that has commands, before the first one is built. The question has the path of the project and the complete commands as they
   will run, with the tags replaced. Long ones can be scrolled. Four or more spaces in a row are shown as
   their number, and characters that can't be seen, or are above U+FFFF, as their code.
 - The answer *Don't Build* is the default, builds nothing, and isn't remembered.
@@ -507,6 +563,10 @@ target, and the system it is built for. Relative folders start at the project ro
 at the folder of the source file as for standalone ones. Files are searched for in the
 order that `fbc` uses: folder of the including file, project root, `-i` folders, `inc` of the
 compiler. Defines and folders with `-d` and `-i` in the flags count too.
+
+What the project gets from the libraries it uses counts as well. Their `.fbp` files are read when the project
+is opened, when its settings, target or compiler configuration change, and when a build starts. A change in
+one of them made elsewhere is seen then. One that is missing or damaged is left out without a message.
 
 All open documents share one set of defines and folders, the sum of what each one has. So a
 define of the project is also seen in a standalone file that is open next to it.
@@ -550,7 +610,18 @@ Build
   [^][v]        +---------------------------------------------------+
 ```
 
-Phase 5 adds the page *Dependencies*.
+```
+Dependencies
+  Projects that this one uses:
+  +----------------------+---------------------------------+-----------------+
+  | Project file         | Name                            | Output type     |
+  | ../engine/engine.fbp | My Engine                       | Dynamic library |
+  | ../user/user.fbp     | Level Editor: Leads to a loop   | Executable      |   red
+  | ../net/net.fbp       | The project file could not be ..|                 |   red
+  +----------------------+---------------------------------+-----------------+
+  [+][x]
+  They are built first, with the target of the same name, or Default ...
+```
 
 **General** has what applies to the project as a whole. *This computer* is stored in
 `options.ini`, the rest in the `.fbp`.
@@ -604,6 +675,11 @@ linking with it fails on Windows.
 is quick to edit, sort and paste. Folders have an *Add…* button that picks a folder and
 appends it relative to the project root, or absolute when it is on another drive. A field for a
 single folder has a *...* button.
+
+**Dependencies** has the projects that this one uses, the same for all targets. *Add* picks a `.fbp`. It
+refuses the project itself, one that is in the list, one that leads to a loop, one that can't be read, and
+one on another computer without a drive letter, and says why. One that uses a project with such a problem can be added, and is shown in red with the reason.
+The path is stored relative to the project root with `/`, and absolute only on another drive.
 
 **OK** checks *Default* and all targets. For a refused flag, an output name that can't be a file
 name, or a target name that is empty, used twice or no folder name, it goes to the target and
@@ -724,7 +800,8 @@ later phase, except that the file format reads and writes all keys from the star
 | `BuildReport` | Shows how a build goes: output list, jump to the first error, versions in the log, summary | yes |
 | `BuildRunner` | Runs the plan with several `AsyncProcess`; shows progress | yes |
 | `BuildTask` | One `fbc` call for a standalone file, a project in one call, or Compile File; runs the program | yes |
-| `CompilerManager` | Starts builds: questions, checks, lock, the command *before* | yes |
+| `ProjectDependencies` | Struct with the projects that one needs, in the order in which they are built, and what is wrong with them; the function that loads them | no |
+| `CompilerManager` | Starts builds: questions, checks, locks, one project after the other, the command *before* | yes |
 
 `planBuild` gets the project and the record, looks at the files, and returns a list of steps with
 the commands to run. So the rules above can be tested without a compiler. `BuildRunner` and `BuildTask`
@@ -766,7 +843,9 @@ Each phase leaves FBIde usable. Details, acceptance criteria and state are in
 
 Unit tests for each class without UI. In addition `BuildPlanFbcTests` builds small projects with
 a real compiler. It is skipped unless the environment variable `FBIDE_TEST_FBC` has the path of one.
-`ProjectBuildTests` and `ProjectCommandTests` in `tests/ui` run whole builds with a program that plays `fbc`.
+`ProjectBuildTests`, `ProjectCommandTests` and `ProjectDependencyTests` in `tests/ui` run whole builds with a
+program that plays `fbc`. `ProjectDependencyFbcTests` builds projects that use each other with a real compiler,
+and runs them.
 
 ## Recommended additions
 

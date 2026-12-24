@@ -13,6 +13,7 @@
 #include "compiler/CompilerManager.hpp"
 #include "utils/PathConversions.hpp"
 #include "workspace/Project.hpp"
+#include "workspace/ProjectDependencies.hpp"
 #include "workspace/WorkspaceManager.hpp"
 #include "workspace/settings/ProjectSettingsDialog.hpp"
 
@@ -23,11 +24,12 @@ using Texts = std::vector<wxString>;
 namespace {
 
 /// Lets the settings dialog open. Notes the text of message boxes and agrees to them,
-/// picks `folder` when asked for one, and types the next of `names` when asked for a text.
+/// picks `folder` or `file` when asked for one, and types the next of `names` when asked for a text.
 class Answers final : public wxModalDialogHook {
 public:
     Answers() { Register(); }
     fs::path folder;
+    fs::path file;
     std::vector<wxString> names;
     wxString messages;
     int answer = wxID_YES; ///< To questions.
@@ -39,6 +41,8 @@ private:
         }
         if (auto* picker = dynamic_cast<wxDirDialog*>(dialog)) {
             picker->SetPath(toWxString(folder));
+        } else if (auto* chooser = dynamic_cast<wxFileDialog*>(dialog)) {
+            chooser->SetPath(toWxString(file));
         } else if (auto* entry = dynamic_cast<wxTextEntryDialog*>(dialog)) {
             if (names.empty()) {
                 return wxID_CANCEL;
@@ -782,4 +786,124 @@ TEST_F(ProjectSettingsTests, StaysOpenAtWhatCannotBeUsed) {
     });
     EXPECT_EQ(settings(), before);
     EXPECT_FALSE(wasWritten());
+}
+
+/// The page Dependencies. Next to the project there is a library `engine`, which uses `base`.
+class ProjectDependenciesPageTests : public ProjectSettingsTests {
+protected:
+    void SetUp() override {
+        ProjectSettingsTests::SetUp();
+        make("base", "Base", "type=staticLibrary\n");
+        make("engine", "My Engine", "type=dynamicLibrary\n[dependencies]\nh3Vn5Qs=../base/base.fbp\n");
+        make("tool", "Tool", "");
+    }
+
+    void make(const std::string& name, const std::string& title, const std::string& build) const {
+        fs::create_directories(m_dir / name);
+        std::ofstream(m_dir / name / (name + ".fbp"), std::ios::binary) << "format=1\nname=" << title << "\n[build]\n"
+                                                                        << build;
+    }
+
+    [[nodiscard]] auto rows() const -> wxListView* { return find<wxListView>("dependencies.list"); }
+    /// The rows, such as `../tool/tool.fbp|Tool|Executable`, with a `!` before those that have a problem.
+    [[nodiscard]] auto shown() const -> wxString {
+        wxString text;
+        for (int row = 0; row < rows()->GetItemCount(); row++) {
+            text += (rows()->GetItemTextColour(row).IsOk() && rows()->GetItemTextColour(row) != rows()->GetForegroundColour() ? "!" : "")
+                  + rows()->GetItemText(row, 0) + "|" + rows()->GetItemText(row, 1) + "|" + rows()->GetItemText(row, 2) + "\n";
+        }
+        return text;
+    }
+    void pressButton(const wxString& name) const {
+        auto* button = find<wxButton>("dependencies." + name);
+        ASSERT_TRUE(button->IsEnabled()) << name;
+        wxCommandEvent event(wxEVT_BUTTON, button->GetId());
+        button->ProcessWindowEvent(event);
+    }
+    /// Add the project file `path`, and return the message about it.
+    auto addFile(const fs::path& path) -> wxString {
+        m_answers.file = path;
+        m_answers.messages.clear();
+        pressButton("add");
+        return m_answers.messages;
+    }
+    [[nodiscard]] auto fileOf(const std::string& name) const -> fs::path { return m_dir / name / (name + ".fbp"); }
+};
+
+TEST_F(ProjectDependenciesPageTests, AddAndRemove) {
+    open("");
+    edit([&] {
+        EXPECT_EQ(shown(), "");
+        EXPECT_FALSE(find<wxButton>("dependencies.remove")->IsEnabled());
+        EXPECT_EQ(addFile(fileOf("tool")), "");
+        EXPECT_EQ(addFile(fileOf("engine")), "");
+        EXPECT_EQ(shown(), "../tool/tool.fbp|Tool|Executable\n../engine/engine.fbp|My Engine|Dynamic library\n");
+        EXPECT_EQ(rows()->GetFirstSelected(), 1);
+        press(wxID_CANCEL);
+    });
+    EXPECT_FALSE(wasWritten());
+    EXPECT_TRUE(settings().dependencies.empty());
+
+    edit([&] {
+        std::ignore = addFile(fileOf("tool"));
+        std::ignore = addFile(fileOf("engine"));
+        rows()->Select(0);
+        pressButton("remove");
+        EXPECT_EQ(shown(), "../engine/engine.fbp|My Engine|Dynamic library\n");
+        EXPECT_EQ(rows()->GetFirstSelected(), 0);
+        EXPECT_FALSE(wasWritten());
+        press(wxID_OK);
+    });
+    ASSERT_EQ(settings().dependencies.size(), 1U);
+    EXPECT_EQ(settings().dependencies[0].path, "../engine/engine.fbp");
+    EXPECT_EQ(m_project->getDependencies()->projects.size(), 2U); // used from now on
+    std::ifstream in(m_root / "demo.fbp", std::ios::binary);
+    const std::string text { std::istreambuf_iterator(in), {} };
+    EXPECT_NE(text.find("[dependencies]\n" + settings().dependencies[0].id.string().utf8_string() + "=../engine/engine.fbp\n"), std::string::npos) << text;
+
+    edit([&] {
+        rows()->Select(0);
+        pressButton("remove");
+        EXPECT_FALSE(find<wxButton>("dependencies.remove")->IsEnabled());
+        press(wxID_OK);
+    });
+    EXPECT_TRUE(settings().dependencies.empty());
+}
+
+TEST_F(ProjectDependenciesPageTests, RefusesWhatCannotWork) {
+    open("[dependencies]\nh3Vn5Qs=../engine/engine.fbp\n");
+    make("user", "User", "[dependencies]\nh3Vn5Qs=../demo/demo.fbp\n");
+    make("broken", "Broken", "nonsense\n<<<<<<< ours\n");
+    edit([&] {
+        const auto before = shown();
+        EXPECT_EQ(addFile(m_root / "demo.fbp"), "A project cannot use itself.\n");
+        EXPECT_TRUE(addFile(m_dir / "engine" / ".." / "engine" / "engine.fbp").Contains("already in the list")) << m_answers.messages;
+        const auto loop = addFile(fileOf("user"));
+        EXPECT_TRUE(loop.StartsWith("These projects use each other")) << loop;
+        EXPECT_TRUE(loop.Contains("user.fbp")) << loop;
+        EXPECT_TRUE(addFile(fileOf("broken")).Contains("merge conflicts")) << m_answers.messages;
+        EXPECT_TRUE(addFile("//server.invalid/share/far.fbp").Contains("Connect a drive letter")) << m_answers.messages;
+        EXPECT_EQ(shown(), before);
+        press(wxID_OK);
+    });
+    EXPECT_FALSE(wasWritten());
+}
+
+TEST_F(ProjectDependenciesPageTests, SaysWhichOnesHaveAProblem) {
+    make("user", "User", "type=staticLibrary\n[dependencies]\nh3Vn5Qs=../demo/demo.fbp\n");
+    fs::remove(fileOf("base"));
+    open("[dependencies]\na1Vn5Qs=../engine/engine.fbp\nb1Vn5Qs=../gone/gone.fbp\nc1Vn5Qs=../tool/tool.fbp\nd1Vn5Qs=../user/user.fbp\n");
+    EXPECT_EQ(m_answers.messages, "");
+    edit([&] {
+        EXPECT_EQ(
+            shown(),
+            "!../engine/engine.fbp|My Engine: Uses base.fbp, which cannot be loaded|Dynamic library\n"
+            "!../gone/gone.fbp|The project file could not be read.|\n"
+            "../tool/tool.fbp|Tool|Executable\n"
+            "!../user/user.fbp|User: Leads to a loop|Static library\n"
+        );
+        press(wxID_OK);
+    });
+    EXPECT_FALSE(wasWritten()); // they stay
+    EXPECT_EQ(m_answers.messages, "");
 }

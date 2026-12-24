@@ -55,4 +55,12 @@ namespace fbide {
     const std::filesystem::path& path, const std::filesystem::path& from, const std::filesystem::path& to
 ) -> std::optional<std::filesystem::path>;
 
+/// Whether `path`, as it is written, is on another computer, such as `//server/share`. Only looking there
+/// blocks for many seconds when that is off, and else sends it the login of the user. So don't, when the
+/// path comes from a project, which may be from anybody.
+[[nodiscard]] auto isNetworkPath(const wxString& path) -> bool;
+
+/// `path` as an argument for fbc running in `root`: relative, unless it is on another drive.
+[[nodiscard]] auto makePathArgument(const std::filesystem::path& path, const std::filesystem::path& root) -> wxString;
+
 } // namespace fbide

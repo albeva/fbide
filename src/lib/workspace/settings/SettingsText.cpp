@@ -42,6 +42,12 @@ auto fbide::relativeFolder(const std::filesystem::path& root, const std::filesys
     return path.empty() ? wxString(".") : cleanFolder(path);
 }
 
+auto fbide::relativeFile(const std::filesystem::path& root, const std::filesystem::path& file) -> wxString {
+    wxFileName name(toWxString(file));
+    name.MakeRelativeTo(toWxString(root));
+    return cleanFolder(name.GetFullPath());
+}
+
 auto fbide::isValidFileName(const wxString& name) -> bool {
     // The project may be built on another system, so the rules of Windows count.
     return !name.empty() && name.find_first_of("\\/:*?\"<>|") == wxString::npos && !name.EndsWith(".") && !name.EndsWith(" ")

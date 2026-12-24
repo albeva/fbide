@@ -124,7 +124,7 @@ void CommandRunner::start(const BuildCommands& commands) {
     ui.setCompilerState(UIState::Compiling);
     auto status = m_ctx.tr(isBefore ? "project.build.commands.runningBefore" : "project.build.commands.runningAfter");
     status.Replace("{command}", showHidden(m_command));
-    ui.getMainFrame()->SetStatusText(status);
+    m_report.showProgress(status);
 
     const wxLogNull quiet; // the report says it when this fails
     auto call = makeShellCall(m_command, commands.variables);

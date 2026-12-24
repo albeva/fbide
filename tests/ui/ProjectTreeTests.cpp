@@ -2712,6 +2712,628 @@ TEST_F(ProjectCommandTests, ResourceScripts) {
     EXPECT_EQ(build(), "Build done");
 }
 
+/// Builds projects that use others: the open one uses `engine`, which uses `base`. Both are static libraries
+/// next to it. They share the file order.txt.
+class ProjectDependencyTests : public ProjectCommandTests {
+protected:
+    /// The files of the messages as the list shows them.
+    [[nodiscard]] auto messageFiles() const -> wxString {
+        const auto& console = m_ctx->getUIManager().getOutputConsole();
+        wxString result;
+        for (int row = 0; row < console.GetItemCount(); row++) {
+            result += (row != 0 ? " " : "") + console.GetItemText(row, 1);
+        }
+        return result;
+    }
+    /// Double-click a message.
+    void openMessage(const long row) const {
+        auto& console = m_ctx->getUIManager().getOutputConsole();
+        wxListEvent event(wxEVT_LIST_ITEM_ACTIVATED, console.GetId());
+        event.m_itemIndex = row;
+        event.SetEventObject(&console);
+        console.ProcessWindowEvent(event);
+    }
+
+    void SetUp() override {
+        ProjectCommandTests::SetUp();
+        make("base", "type=staticLibrary\npublicDefines=BASE\n");
+        make("engine", "type=staticLibrary\npublicIncludes=inc\n", "base");
+        use({ "engine" });
+    }
+
+    /// Write a project with one module in a folder next to the open one.
+    void make(const std::string& name, const std::string& build, const std::string& uses = {}) const {
+        const auto folder = m_dir / name;
+        if (fs::create_directories(folder)) {
+            fs::create_hard_link(m_root / "order.txt", folder / "order.txt");
+            std::ofstream(folder / (name + ".bas")) << "'" << name;
+        }
+        std::ofstream(folder / (name + ".fbp"), std::ios::binary)
+            << "format=1\nname=" << name << "\n[files]\nk4Rb9nW=" << name << ".bas\n[build]\n"
+            << build << "[dependencies]\n"
+            << (uses.empty() ? "" : "h3Vn5Qs=../" + uses + "/" + uses + ".fbp\n");
+    }
+
+    void use(const std::vector<wxString>& names) const {
+        auto settings = m_project->getBuildSettings();
+        settings.dependencies.clear();
+        for (const auto& name : names) {
+            settings.dependencies.push_back({ .id = BuildDependency::Id::generate(), .path = "../" + name + "/" + name + ".fbp" });
+        }
+        m_project->setBuildSettings(settings);
+    }
+
+    /// The same as `order` with '/', and without what is in the open project.
+    [[nodiscard]] auto steps() const -> std::string { return portable(order()); }
+
+    static constexpr auto kAll = "compile base.bas,link,compile engine.bas,link,";
+};
+
+TEST_F(ProjectDependencyTests, BuildsOnlyWhatChanged) {
+    const BuildAnswers answers;
+    EXPECT_EQ(build(), "Build done: 5 files compiled");
+    const auto done = steps();
+    EXPECT_TRUE(done.starts_with(std::string(kAll) + "compile ")) << done;
+    EXPECT_EQ(std::ranges::count(done, ','), 8) << done;
+    EXPECT_TRUE(fs::exists(m_dir / "base" / "libbase.a") && fs::exists(m_dir / "engine" / "libengine.a"));
+    EXPECT_FALSE(fs::exists(m_dir / "base" / ".fbide" / "options.ini"));
+
+    EXPECT_EQ(build(), "Up to date");
+    EXPECT_EQ(steps(), "");
+    write("../base/base.bas", "'changed");
+    EXPECT_EQ(build(), "Build done: 1 file compiled");
+    EXPECT_EQ(steps(), "compile base.bas,link,link,"); // nothing of it is in the other library
+    write("../engine/engine.bas", "'changed");
+    EXPECT_EQ(build(), "Build done: 1 file compiled");
+    EXPECT_EQ(steps(), "compile engine.bas,link,link,");
+    write("main.bas", "'changed");
+    EXPECT_EQ(build(), "Build done: 1 file compiled");
+    EXPECT_EQ(steps(), "compile main.bas,link,");
+    EXPECT_EQ(build(), "Up to date");
+
+    write("../base/base.bas", "'changed again");
+    EXPECT_EQ(build(&CompilerManager::rebuild), "Build done: 4 files compiled"); // all of the open one
+    EXPECT_TRUE(steps().starts_with("compile base.bas,link,compile "));
+    build(&CompilerManager::clean);
+    EXPECT_TRUE(fs::exists(m_dir / "base" / "libbase.a"));
+    EXPECT_EQ(build(&CompilerManager::compileAndRun), ""); // the program has run
+    EXPECT_NE(lastRun(), "");
+    EXPECT_EQ(answers.log(), "");
+}
+
+TEST_F(ProjectDependencyTests, HandsOnWhatIsPublic) {
+    ASSERT_NE(build(), "");
+    const auto program = portable(read("demo.exe"));
+    EXPECT_NE(program.find("\n../engine/libengine.a\n../base/libbase.a\n"), std::string::npos) << program;
+    EXPECT_NE(program.find("\n-d\nBASE\n-i\n../engine/inc\n"), std::string::npos) << program;
+
+    // The same for IntelliSense.
+    const auto* doc = m_ctx->getWorkspaceManager().openFile(m_root / "main.bas");
+    fs::create_directories(m_dir / "engine" / "inc");
+    write("../engine/inc/api.bi", "");
+    EXPECT_NE(documents().openInclude(*doc, "api.bi"), nullptr);
+}
+
+TEST_F(ProjectDependencyTests, DependencyFails) {
+    write("../engine/engine.bas", "'\n'error");
+    write("../base/base.bas", "'warning");
+    EXPECT_EQ(build(&CompilerManager::compileAndRun), "Build failed: 1 error, 1 warning");
+    EXPECT_EQ(steps(), "compile base.bas,link,compile engine.bas,");
+    EXPECT_EQ(messages(), "1|base.bas|doubtful\n2|engine.bas|broken\n");
+    EXPECT_EQ(lastRun(), "");
+    ASSERT_NE(documents().getActive(), nullptr); // the first error is shown
+    EXPECT_EQ(documents().getActive()->getFilePath(), m_dir / "engine" / "engine.bas");
+    documents().closeFile(*documents().getActive());
+    openMessage(0);
+    ASSERT_NE(documents().getActive(), nullptr);
+    EXPECT_EQ(documents().getActive()->getFilePath(), m_dir / "base" / "base.bas");
+    documents().closeFile(*documents().getActive());
+
+    write("../engine/engine.bas", "");
+    EXPECT_EQ(build(), "Build done: 4 files compiled");
+}
+
+TEST_F(ProjectDependencyTests, FilesOfMessagesAreShownRelative) {
+    write("src/net/socket.bas", "'warning");
+    write("../base/base.bas", "'warning");
+    EXPECT_TRUE(build().StartsWith("Build done"));
+    EXPECT_EQ(messageFiles(), "../base/base.bas src/net/socket.bas");
+    const auto& console = m_ctx->getUIManager().getOutputConsole();
+    EXPECT_GT(console.GetColumnWidth(1), console.GetTextExtent("src/net/socket.bas").x + console.FromDIP(12)); // not cut off
+    openMessage(1);
+    ASSERT_NE(documents().getActive(), nullptr);
+    EXPECT_EQ(documents().getActive()->getFilePath(), m_root / "src" / "net" / "socket.bas");
+    openMessage(0);
+    EXPECT_EQ(documents().getActive()->getFilePath(), m_dir / "base" / "base.bas");
+
+    // The active file is a standalone one, as a dependency isn't open itself.
+    write("../base/base.bas", "'\n'error");
+    documents().reloadFromDisk(*documents().getActive());
+    m_ctx->getConfigManager().config()["compiler"]["compileCommand"] = R"("<$fbc>" -c -o alone.o "<$file>")";
+    compiler().catalog().reload();
+    compiler().compile();
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(messageFiles(), "base.bas");
+    documents().closeAllFiles();
+    openMessage(0);
+    ASSERT_NE(documents().getActive(), nullptr);
+    EXPECT_EQ(documents().getActive()->getFilePath(), m_dir / "base" / "base.bas");
+}
+
+TEST_F(ProjectDependencyTests, LibrariesInOneFolderAreUpToDate) {
+    for (const std::string type : { "staticLibrary", "dynamicLibrary" }) {
+        make("base", "type=" + type + "\noutput=../out\nlibraryPaths=../out\n");
+        make("engine", "type=" + type + "\noutput=../out\nlibraryPaths=../out\n");
+        use({ "base", "engine" });
+        auto settings = m_project->getBuildSettings();
+        settings.defaults.libraryPaths = { "../out" };
+        m_project->setBuildSettings(settings);
+        EXPECT_TRUE(build().StartsWith("Build done")) << type;
+        EXPECT_EQ(build(), "Up to date") << type << log();
+        // Others in there still count.
+        write("../out/libother.a", type.c_str());
+        EXPECT_EQ(build(), "Build done") << type;
+        EXPECT_EQ(build(), "Up to date") << type;
+        write("../engine/engine.bas", ("'" + type).c_str());
+        EXPECT_EQ(build(), "Build done: 1 file compiled") << type;
+        EXPECT_EQ(build(), "Up to date") << type;
+    }
+}
+
+TEST_F(ProjectDependencyTests, TwoProjectsWriteTheSameFile) {
+    const auto problem = [&] {
+        const BuildAnswers answers;
+        compiler().compile();
+        EXPECT_TRUE(finish());
+        EXPECT_EQ(steps(), "");
+        return answers.log();
+    };
+    const auto isAbout = [&](const wxString& text, const fs::path& file, const wxString& first, const wxString& second) {
+        const auto pathOf = [&](const wxString& name) { return "\n" + toWxString(m_dir / toFsPath(name) / toFsPath(name + ".fbp")); };
+        return text.StartsWith("Two projects make the same file \"" + toWxString(file) + "\"") && text.Contains("\n" + pathOf(first) + pathOf(second));
+    };
+    make("base", "type=staticLibrary\nname=Common\noutput=../lib\n");
+    make("engine", "type=staticLibrary\nname=common\noutput=../lib\n");
+    use({ "base", "engine" });
+#ifdef __WXMSW__
+    auto text = problem();
+    EXPECT_TRUE(isAbout(text, m_dir / "lib" / "libCommon.a", "base", "engine") || isAbout(text, m_dir / "lib" / "libcommon.a", "engine", "base")) << text;
+#else
+    wxString text;
+#endif
+    make("base", "type=dynamicLibrary\nname=core\noutput=bin\n");
+    make("engine", "type=dynamicLibrary\nname=core\noutput=bin\n");
+    use({ "base", "engine" });
+    text = problem();
+    EXPECT_TRUE(isAbout(text, m_root / "core.dll", "base", "engine") || isAbout(text, m_root / "core.dll", "engine", "base")) << text;
+
+    make("engine", "type=dynamicLibrary\nname=demo\noutput=bin\n"); // the program itself is a library with that name
+    use({ "engine" });
+    auto settings = m_project->getBuildSettings();
+    settings.type = BuildSettings::OutputType::DynamicLibrary;
+    m_project->setBuildSettings(settings);
+    text = problem();
+    EXPECT_TRUE(isAbout(text, m_root / "demo.dll", "demo", "engine")) << text;
+
+    // One library that two others use, all in one folder, is no problem.
+    make("base", "type=dynamicLibrary\noutput=../out\n");
+    make("engine", "type=dynamicLibrary\noutput=../out\n", "base");
+    use({ "engine", "base" });
+    EXPECT_TRUE(build().StartsWith("Build done"));
+}
+
+TEST_F(ProjectDependencyTests, CompileFileSavesFilesOfDependencies) {
+    build(); // so the compiler has told its system
+    auto& workspace = m_ctx->getWorkspaceManager();
+    workspace.openFile(m_dir / "base" / "base.bas")->getEditor()->SetText("'typed");
+    workspace.openFile(m_root / "main.bas");
+    {
+        const DialogAnswer no(wxID_NO);
+        compiler().compileFile();
+        EXPECT_EQ(no.count(), 1);
+    }
+    const BuildAnswers yes;
+    EXPECT_EQ(build(&CompilerManager::compileFile), "File compiled");
+    EXPECT_EQ(read("../base/base.bas"), "'typed");
+}
+
+TEST_F(ProjectDependencyTests, DependenciesAreKeptUntilTheirFilesChange) {
+    build();
+    const auto kept = m_project->getDependencies();
+    EXPECT_EQ(build(), "Up to date");
+    EXPECT_EQ(m_project->getDependencies(), kept);
+    make("base", "type=staticLibrary\npublicDefines=BASE MORE\n");
+    EXPECT_EQ(build(), "Build done: 4 files compiled"); // all but base.bas
+    EXPECT_NE(m_project->getDependencies(), kept);
+}
+
+TEST_F(ProjectDependencyTests, FoldersOnOtherComputersAreNotSearched) {
+    // `//?/C:/...` looks like a network path, but works everywhere on Windows, and `//tmp` elsewhere.
+#ifdef __WXMSW__
+    const wxString prefix = "//?/";
+#else
+    const wxString prefix = "/";
+#endif
+    fs::create_directories(m_dir / "far");
+    write("../far/far.bi", "");
+    const auto remote = prefix + wxString::FromUTF8(toUtf8(m_dir / "far"));
+    make("base", ("type=staticLibrary\npublicIncludes=\"" + remote + "\" .\n").utf8_string());
+    auto settings = m_project->getBuildSettings();
+    settings.defaults.includes = { remote };
+    settings.defaults.flags = "-i \"" + remote + "\"";
+    m_project->setBuildSettings(settings);
+    m_project->loadDependencies();
+    auto* doc = m_ctx->getWorkspaceManager().openFile(m_root / "main.bas");
+    EXPECT_EQ(documents().openInclude(*doc, "far.bi"), nullptr);
+    write("../base/near.bi", "");
+    EXPECT_NE(documents().openInclude(*doc, "near.bi"), nullptr);
+    // fbc gets them.
+    documents().setActive(doc);
+    ASSERT_NE(build(), "");
+    auto program = wxString::FromUTF8(portable(read("demo.exe")));
+    EXPECT_EQ(program.Replace(remote, ""), 3) << program;
+}
+
+TEST_F(ProjectDependencyTests, StopDuringADependency) {
+    write("../engine/engine.bas", "'wait");
+    compiler().compileAndRun();
+    ASSERT_TRUE(waitFor("../engine/engine.bas"));
+    ASSERT_TRUE(pumpUntil([&] { return status() == "engine: Compiling 1 of 1: engine.bas"; })) << status();
+    EXPECT_TRUE(m_ctx->getCommandManager().find(+CommandId::KillProcess)->enabled);
+    EXPECT_EQ(commands(), "");
+    compiler().killProcess();
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(outcome(), "Build stopped: 1 file compiled");
+    pump(100);
+    EXPECT_EQ(steps(), "compile base.bas,link,compile engine.bas,");
+    EXPECT_EQ(lastRun(), "");
+    write("../engine/engine.bas", "");
+    EXPECT_EQ(build(), "Build done: 4 files compiled");
+}
+
+TEST_F(ProjectDependencyTests, StopBetweenTwoProjects) {
+    // As the user can do it at any time, try many. The build must end, and the next one be complete.
+    for (int delay = 0; delay < 400; delay += 40) {
+        write("../base/base.bas", ("'" + std::to_string(delay)).c_str());
+        compiler().compile();
+        pump(delay);
+        compiler().killProcess();
+        ASSERT_TRUE(finish());
+        const auto result = build();
+        EXPECT_TRUE(result == "Up to date" || result.StartsWith("Build done")) << result;
+        EXPECT_EQ(build(), "Up to date");
+    }
+}
+
+TEST_F(ProjectDependencyTests, ProjectIsClosedDuringADependency) {
+    write("../base/base.bas", "'wait");
+    compiler().compileAndRun();
+    ASSERT_TRUE(waitFor("../base/base.bas"));
+    ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
+    open();
+    ASSERT_TRUE(finish());
+    letGo("../base/base.bas");
+    pump(100);
+    EXPECT_EQ(steps(), "compile base.bas,");
+    EXPECT_EQ(lastRun(), "");
+    write("../base/base.bas", "");
+    EXPECT_EQ(build(), "Build done: 5 files compiled");
+}
+
+TEST_F(ProjectDependencyTests, FbideEndsDuringADependency) {
+    write("../base/base.bas", "'wait");
+    compiler().compile();
+    ASSERT_TRUE(waitFor("../base/base.bas")); // TearDown closes the window
+}
+
+TEST_F(ProjectDependencyTests, SettingsChangeDuringADependency) {
+    write("../base/base.bas", "'wait");
+    compiler().compile();
+    ASSERT_TRUE(waitFor("../base/base.bas"));
+    use({}); // the build goes on with the ones it has
+    letGo("../base/base.bas");
+    ASSERT_TRUE(finish());
+    EXPECT_EQ(outcome(), "Build stopped");
+    EXPECT_TRUE(messages().Contains("settings of the project were changed")) << messages();
+    EXPECT_EQ(steps(), "compile base.bas,link,");
+    EXPECT_EQ(build(), "Build done: 3 files compiled");
+}
+
+TEST_F(ProjectDependencyTests, CommandsOfAllAreAskedForFirst) {
+    make("base", "type=staticLibrary\nbefore=echo base>>order.txt\n");
+    make("engine", "type=staticLibrary\nafter=echo engine>>order.txt\n", "base");
+    setCommands(kBefore, {});
+    {
+        const CommandAnswer no(wxID_NO);
+        build();
+        EXPECT_EQ(no.count(), 1);
+        EXPECT_TRUE(no.text().Contains(toWxString(m_dir / "base" / "base.fbp"))) << no.text();
+        EXPECT_EQ(commands(), "cbr");
+    }
+    EXPECT_EQ(steps(), "");
+    EXPECT_FALSE(fs::exists(m_dir / "base" / "libbase.a"));
+    const CommandAnswer yes;
+    EXPECT_EQ(build(), "Build done: 5 files compiled");
+    EXPECT_EQ(yes.count(), 3);
+    const auto done = steps();
+    EXPECT_TRUE(done.starts_with("base,compile base.bas,link,compile engine.bas,link,engine,before,compile ")) << done;
+    EXPECT_EQ(build(), "Up to date");
+    EXPECT_EQ(yes.count(), 3);
+
+    make("base", "type=staticLibrary\nbefore=exit 3\n");
+    EXPECT_TRUE(build().StartsWith("The command before the build failed with exit code 3"));
+    EXPECT_EQ(steps(), "base,before,");
+}
+
+TEST_F(ProjectDependencyTests, SaysWhyADependencyCannotBeBuilt) {
+    const auto problem = [&] {
+        const BuildAnswers answers;
+        compiler().compile();
+        EXPECT_TRUE(finish());
+        EXPECT_EQ(steps(), "");
+        return answers.log();
+    };
+    const auto pathOf = [&](const char* name) { return toWxString(m_dir / name / (std::string(name) + ".fbp")); };
+    make("engine", "type=staticLibrary\nflags=-c\n", "base");
+    EXPECT_TRUE(problem().StartsWith("engine:\n\nThe compiler flag \"-c\""));
+    make("engine", "", "base"); // a program
+    std::ofstream(m_dir / "engine" / "engine.fbp", std::ios::app) << "[files]\nk5Rb9nW=other.bas\n";
+    std::ofstream(m_dir / "engine" / "other.bas") << "";
+    EXPECT_TRUE(problem().StartsWith("engine:\n\nIt is not clear which file is the main file"));
+
+    make("base", "type=staticLibrary\n", "engine");
+    make("engine", "type=staticLibrary\n", "base");
+    const auto loop = problem();
+    EXPECT_TRUE(loop.StartsWith("These projects use each other")) << loop;
+    EXPECT_TRUE(loop.Contains(pathOf("engine") + "\n" + pathOf("base") + "\n" + pathOf("engine"))) << loop;
+
+    fs::remove(m_dir / "base" / "base.fbp");
+    const auto missing = problem();
+    EXPECT_TRUE(missing.StartsWith("The project \"" + pathOf("engine") + "\" uses \"" + pathOf("base") + "\"")) << missing;
+
+    // It doesn't matter for anything but a build.
+    const BuildAnswers answers;
+    ASSERT_TRUE(m_ctx->getWorkspaceManager().closeProject());
+    open();
+    m_ctx->getWorkspaceManager().openFile(m_root / "main.bas");
+    pump(300);
+    EXPECT_EQ(answers.log(), "");
+    make("base", "type=staticLibrary\n"); // there again
+    EXPECT_EQ(build(), "Build done: 5 files compiled");
+}
+
+TEST_F(ProjectDependencyTests, OtherFbideBuildsADependency) {
+    const auto lock = lockBuildFolder(m_dir / "base" / ".fbide" / "build" / "default");
+    const BuildAnswers answers;
+    build();
+    EXPECT_TRUE(answers.log().StartsWith("base:\n\nAnother FBIde")) << answers.log();
+    EXPECT_EQ(steps(), "");
+}
+
+TEST_F(ProjectDependencyTests, UnsavedFilesOfAllAreSaved) {
+    std::ofstream(m_dir / "alone.bas") << "";
+    auto& workspace = m_ctx->getWorkspaceManager();
+    auto* alone = workspace.openFile(m_dir / "alone.bas");
+    auto* base = workspace.openFile(m_dir / "base" / "base.bas");
+    alone->getEditor()->SetText("'x");
+    base->getEditor()->SetText("'typed");
+    workspace.openFile(m_root / "main.bas");
+    {
+        const DialogAnswer no(wxID_NO);
+        build();
+        EXPECT_EQ(no.count(), 1);
+        EXPECT_TRUE(base->isModified());
+        EXPECT_EQ(steps(), "");
+    }
+    const BuildAnswers yes;
+    EXPECT_EQ(build(), "Build done: 5 files compiled");
+    EXPECT_EQ(read("../base/base.bas"), "'typed");
+    EXPECT_TRUE(alone->isModified());
+    alone->markSaved(); // else closing FBIde asks
+}
+
+TEST_F(ProjectDependencyTests, DynamicLibraryAndProgram) {
+    make("engine", "type=dynamicLibrary\noutput=bin\n", "base");
+    make("tool", "");
+    use({ "engine", "tool" });
+    auto settings = m_project->getBuildSettings();
+    settings.defaults.output = "out";
+    m_project->setBuildSettings(settings);
+    EXPECT_EQ(build(), "Build done: 6 files compiled");
+    EXPECT_TRUE(fs::exists(m_dir / "tool" / "tool.exe"));
+    EXPECT_TRUE(fs::exists(m_root / "out" / "engine.dll"));
+    const auto program = portable(read("out/demo.exe"));
+    EXPECT_NE(program.find("\n../engine/bin/libengine.dll.a\n"), std::string::npos) << program;
+    EXPECT_EQ(program.find("libbase.a"), std::string::npos) << program;
+    EXPECT_EQ(program.find("tool"), std::string::npos) << program;
+    EXPECT_EQ(build(), "Up to date");
+    fs::remove(m_root / "out" / "engine.dll");
+    EXPECT_EQ(build(), "Up to date");
+    EXPECT_TRUE(fs::exists(m_root / "out" / "engine.dll"));
+}
+
+TEST_F(ProjectDependencyTests, OneCall) {
+    make("base", "type=staticLibrary\noneCall=yes\n");
+    setOneCall();
+    EXPECT_EQ(build(), "Build done"); // the number of files isn't known
+    EXPECT_EQ(steps(), "link,compile engine.bas,link,link,");
+    EXPECT_EQ(build(&CompilerManager::compileAndRun), "");
+    EXPECT_EQ(steps(), "link,link,");
+    EXPECT_NE(lastRun(), "");
+}
+
+TEST_F(ProjectDependencyTests, LogNamesTheProjects) {
+    build();
+    auto text = log();
+    const auto base = text.Find("base.fbp");
+    const auto engine = text.Find("engine.fbp");
+    EXPECT_TRUE(base != wxNOT_FOUND && base < engine && engine < text.Find("demo.fbp")) << text;
+    EXPECT_EQ(text.Replace("Compilation successful", ""), 1) << text;
+}
+
+// --- with the real compiler ----------------------------------------------------
+
+/// Builds real programs with the compiler in FBIDE_TEST_FBC. The folders have spaces and an umlaut.
+class ProjectDependencyFbcTests : public ProjectBuildTests {
+protected:
+    void SetUp() override {
+        if (!wxGetEnv("FBIDE_TEST_FBC", &m_fbc)) {
+            GTEST_SKIP() << "FBIDE_TEST_FBC is not set";
+        }
+        ProjectBuildTests::SetUp();
+        useCompiler(m_fbc);
+        // The program shows what it gets from each project, and so in which target they are built.
+        make("libs/base \u00FC", "base", "type=staticLibrary\noutput=lib <$target>\nincludes=inc\npublicIncludes=inc\npublicDefines=BASE_API\n", "");
+        put("libs/base \u00FC/inc/base.bi", "#define BASE_LEVEL 1\ndeclare function base_value() as long\n");
+        put("libs/base \u00FC/base.bas", "#include \"base.bi\"\nfunction base_value() as long\nreturn 10 + BASE_LEVEL\nend function\n");
+        make("demo/my engine", "engine", "type=staticLibrary\noutput=lib\n", "../../libs/base \u00FC/base.fbp");
+        put("demo/my engine/engine.bas", "#include \"base.bi\"\nfunction engine_value() as long\nreturn base_value() * 100\nend function\n");
+        put("demo/src/util.bas", "function mode() as string\nreturn DEBUG_OR_NOT\nend function\n");
+        put("demo/src/net/socket.bas", "");
+        put("demo/main.bas", kMain);
+        auto settings = useTargets();
+        settings.targets[0].settings.defines = { "DEBUG_OR_NOT=\"debug\"" };
+        settings.targets[1].settings.defines = { "DEBUG_OR_NOT=\"release\"" };
+        settings.defaults.output = "bin/<$target>";
+        settings.dependencies = { { .id = BuildDependency::Id::generate(), .path = "my engine/engine.fbp" } };
+        m_project->setBuildSettings(settings);
+    }
+
+    void TearDown() override {
+        if (m_ctx != nullptr) {
+            ProjectBuildTests::TearDown();
+        }
+    }
+
+    void useCompiler(const wxString& path) const {
+        auto& config = m_ctx->getConfigManager().config();
+        config["compiler"]["path"] = path;
+        config["compiler"]["compileCommand"] = R"("<$fbc>" "<$file>")";
+        compiler().catalog().reload();
+        compiler().refreshConfigurationCombo();
+    }
+
+    [[nodiscard]] auto at(const std::string& path) const -> fs::path { return m_dir / toFsPath(wxString::FromUTF8(path)); }
+    void put(const std::string& path, const std::string& text) const {
+        fs::create_directories(at(path).parent_path());
+        std::ofstream(at(path), std::ios::binary) << text;
+    }
+    /// Write a project with one module and the targets of a new project.
+    void make(const std::string& folder, const std::string& name, const std::string& build, const std::string& uses) const {
+        const auto text = "format=1\nname=" + name + "\n[files]\nk4Rb9nW=" + name + ".bas\n[build]\n" + build
+                        + "[targets]\nq7Lm2Xc=Debug\na4Tn8Rw=Release\n[targets/q7Lm2Xc]\nflags=-g -exx\n[targets/a4Tn8Rw]\nflags=-O 2\n[dependencies]\n"
+                        + (uses.empty() ? "" : "h3Vn5Qs=" + uses + "\n");
+        put(folder + "/" + name + ".fbp", text);
+    }
+
+    /// What the program that was built writes.
+    [[nodiscard]] auto run() const -> wxString {
+        wxExecuteEnv env;
+        env.cwd = toWxString(m_dir);
+        wxArrayString output;
+        wxArrayString errors;
+        const auto code = wxExecute("\"" + toWxString(program()) + "\"", output, errors, wxEXEC_SYNC | wxEXEC_NOEVENTS, &env);
+        return code == 0 ? wxJoin(output, '|') : wxString::Format("exit %ld", code);
+    }
+
+    static constexpr auto kMain = R"(#include "base.bi"
+declare function engine_value() as long
+declare function mode() as string
+#ifndef BASE_API
+#error no define
+#endif
+print mode(); engine_value(); base_value()
+)";
+    wxString m_fbc;
+};
+
+TEST_F(ProjectDependencyFbcTests, StaticLibraries) {
+    EXPECT_EQ(build(), "Build done: 5 files compiled") << messages();
+    EXPECT_EQ(run(), "debug 1100 11");
+    EXPECT_TRUE(fs::exists(at("libs/base \u00FC/lib Debug/libbase.a")));
+    EXPECT_EQ(build(), "Up to date");
+
+    chooseTarget(Release);
+    EXPECT_EQ(build(), "Build done: 5 files compiled") << messages();
+    EXPECT_EQ(run(), "release 1100 11");
+    EXPECT_TRUE(fs::exists(at("libs/base \u00FC/lib Release/libbase.a")));
+    EXPECT_EQ(build(), "Up to date");
+    chooseTarget(Debug);
+    // The library of the engine has the same name for both, so the one from Release was in its place.
+    EXPECT_EQ(build(), "Build done");
+    EXPECT_EQ(run(), "debug 1100 11");
+    EXPECT_EQ(build(), "Up to date");
+
+    put("libs/base \u00FC/base.bas", "#include \"base.bi\"\nfunction base_value() as long\nreturn 20 + BASE_LEVEL\nend function\n");
+    EXPECT_EQ(build(), "Build done: 1 file compiled");
+    EXPECT_EQ(run(), "debug 2100 21");
+    put("libs/base \u00FC/inc/base.bi", "#define BASE_LEVEL 5\ndeclare function base_value() as long\n");
+    EXPECT_EQ(build(), "Build done: 3 files compiled"); // in each project the one that includes it
+    EXPECT_EQ(run(), "debug 2500 25");
+    put("demo/my engine/engine.bas", "#include \"base.bi\"\nfunction engine_value() as long\nreturn base_value() * 10\nend function\n");
+    EXPECT_EQ(build(), "Build done: 1 file compiled");
+    EXPECT_EQ(run(), "debug 250 25");
+    put("demo/src/net/socket.bas", "' changed\n");
+    EXPECT_EQ(build(), "Build done: 1 file compiled");
+    EXPECT_EQ(build(), "Up to date");
+}
+
+TEST_F(ProjectDependencyFbcTests, DynamicLibrary) {
+    make("demo/my engine", "engine", "type=dynamicLibrary\nname=\"my engine \u00F6\"\noutput=lib\n", "../../libs/base \u00FC/base.fbp");
+    const auto engine = [&](const char* factor) {
+        put("demo/my engine/engine.bas", std::string("#include \"base.bi\"\nfunction engine_value() as long export\nreturn base_value() * ") + factor + "\nend function\n");
+    };
+    engine("100");
+    // Its static library is in there, and not handed on.
+    put("demo/main.bas", "declare function engine_value() as long\ndeclare function mode() as string\nprint mode(); engine_value()\n");
+    EXPECT_EQ(build(), "Build done: 5 files compiled") << messages();
+    EXPECT_TRUE(fs::exists(at("demo/bin/Debug/my engine \u00F6.dll")));
+    EXPECT_EQ(run(), "debug 1100");
+    EXPECT_EQ(build(), "Up to date");
+    engine("10");
+    EXPECT_EQ(build(), "Build done: 1 file compiled");
+    EXPECT_EQ(run(), "debug 110");
+    put("libs/base \u00FC/base.bas", "#include \"base.bi\"\nfunction base_value() as long\nreturn 20 + BASE_LEVEL\nend function\n");
+    EXPECT_EQ(build(), "Build done: 1 file compiled");
+    EXPECT_EQ(run(), "debug 210");
+    chooseTarget(Release);
+    EXPECT_EQ(build(), "Build done: 5 files compiled") << messages();
+    EXPECT_EQ(run(), "release 210");
+    EXPECT_EQ(build(), "Up to date");
+}
+
+TEST_F(ProjectDependencyFbcTests, LibrariesThatALibraryNeeds) {
+    // `base` needs one from outside: named in its settings, and in its code. Both must work for who uses it.
+    const auto third = [&](const wxString& compilerPath, const std::string& name) {
+        put("third/" + name + ".bas", "function " + name + "_value() as long\nreturn 7\nend function\n");
+        fs::create_directories(at("libs/base \u00FC/third party"));
+        wxExecuteEnv env;
+        env.cwd = toWxString(at("third"));
+        wxArrayString output;
+        EXPECT_EQ(wxExecute("\"" + compilerPath + "\" -lib " + name + ".bas -x \"" + toWxString(at("libs/base \u00FC/third party/lib" + name + ".a")) + "\"", output, wxEXEC_SYNC | wxEXEC_NOEVENTS, &env), 0);
+    };
+    put("libs/base \u00FC/base.bas", "#include \"base.bi\"\n#inclib \"two\"\ndeclare function one_value() as long\ndeclare function two_value() as long\n"
+                                     "function base_value() as long\nreturn one_value() + two_value()\nend function\n");
+    auto fbc32 = m_fbc;
+    fbc32.Replace("fbc64", "fbc32");
+    for (const auto& path : { m_fbc, fbc32 }) {
+        if (!fs::exists(toFsPath(path))) {
+            continue;
+        }
+        third(path, "one");
+        third(path, "two");
+        useCompiler(path);
+        for (const bool oneCall : { false, true }) {
+            make("libs/base \u00FC", "base", std::string("type=staticLibrary\nlibraries=one\nlibraryPaths=. \"third party\"\nincludes=inc\npublicIncludes=inc\npublicDefines=BASE_API\n") + (oneCall ? "oneCall=yes\n" : ""), "");
+            auto settings = m_project->getBuildSettings();
+            settings.oneCall = oneCall;
+            m_project->setBuildSettings(settings);
+            EXPECT_TRUE(build(&CompilerManager::rebuild).StartsWith("Build done")) << path << oneCall << messages();
+            EXPECT_EQ(run(), "debug 1400 14") << path << oneCall;
+        }
+    }
+}
+
 TEST_F(ProjectTreeTests, UnreadableFileIsNotOpened) {
     // An empty tab would wipe the file when it is saved. A folder can't be read
     // as a file on any platform.

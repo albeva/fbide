@@ -118,7 +118,7 @@ auto DocumentManager::compilerInputs(const Document& doc) const -> CompilerInput
         base = project.getRoot()->path;
         result.includeDirs.push_back(base);
         const auto system = compiler.getSystem(cfg);
-        arguments = makeArguments(project.getTargetSettings(system), system.family);
+        arguments = makeArguments(project.getTargetSettings(system, true), system.family);
     } else if (!doc.isNew()) {
         base = doc.getFilePath().parent_path();
     }

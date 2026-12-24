@@ -10,8 +10,8 @@
 using namespace fbide;
 
 ProjectBase::ProjectBase(CompilerConfigCatalog& catalog)
-: m_id(Id::generate())
-, m_catalog(catalog) {}
+: m_catalog(catalog)
+, m_id(Id::generate()) {}
 
 auto ProjectBase::getCompilerConfig(const Document* doc) const -> const ResolvedCompilerConfig& {
     // Shared: resolve whatever slug the concrete project reports against

@@ -16,6 +16,9 @@ namespace {
 constexpr int kNoIcon = -1;
 constexpr int kErrorIcon = 0;
 constexpr int kWarningIcon = 1;
+/// The column for the file grows with its texts, up to the maximum.
+constexpr int kFileMargin = 16;
+constexpr int kMaxFileWidth = 400;
 } // namespace
 
 // clang-format off
@@ -66,12 +69,7 @@ void OutputConsole::onItemActivated(wxListEvent& event) {
     const auto lineStr = GetItemText(idx);
     unsigned long lineNr = 0;
     if (!lineStr.empty() && lineStr.ToULong(&lineNr)) {
-        wxListItem item;
-        item.SetId(idx);
-        item.SetColumn(1);
-        item.SetMask(wxLIST_MASK_TEXT);
-        GetItem(item);
-        m_ctx.getCompilerManager().goToError(static_cast<int>(lineNr), item.GetText());
+        m_ctx.getCompilerManager().goToError(static_cast<int>(lineNr), toWxString(m_files.at(static_cast<std::size_t>(idx))));
     }
 }
 
@@ -79,7 +77,12 @@ void OutputConsole::onRightClick(wxListEvent& /*event*/) {
     m_ctx.getCompilerManager().showCompilerLog();
 }
 
-void OutputConsole::addItem(const FbcMessage& message) {
+void OutputConsole::clear() {
+    DeleteAllItems();
+    m_files.clear();
+}
+
+void OutputConsole::addItem(const FbcMessage& message, const wxString& file) {
     wxString lineStr;
     if (message.line != -1) {
         lineStr << message.line;
@@ -89,8 +92,13 @@ void OutputConsole::addItem(const FbcMessage& message) {
                    : message.severity == FbcSeverity::Warning ? kWarningIcon
                                                               : kNoIcon;
     const long idx = InsertItem(GetItemCount(), lineStr, icon);
+    m_files.push_back(message.file);
     SetItemData(idx, 0);
-    SetItem(idx, 1, toWxString(message.file));
+    SetItem(idx, 1, file);
+    // The end of the path is what matters, and that is cut off first.
+    if (const int width = std::min(GetTextExtent(file).x + FromDIP(kFileMargin), FromDIP(kMaxFileWidth)); width > GetColumnWidth(1)) {
+        SetColumnWidth(1, width);
+    }
 
     wxString numberStr;
     if (message.number != -1) {

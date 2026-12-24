@@ -10,6 +10,7 @@
 
 namespace fbide {
 class Project;
+class Value;
 
 /**
  * Reads and writes the `.fbp` project file — the only code that knows its
@@ -43,6 +44,7 @@ public:
             MergeConflict, ///< Holds conflict markers left by version control.
             InvalidEntry,  ///< Bad id, name or path, or an id used more than once.
             UnknownFolder, ///< A section belongs to a folder the project doesn't list.
+            NetworkPath,   ///< On another computer, see `isNetworkPath`. Only for a dependency, which is not looked at then.
         };
         Kind kind;
         wxString where {}; ///< Offending section / entry, to show to the user.
@@ -65,5 +67,8 @@ public:
     /// an I/O error, which leaves the file as it was.
     [[nodiscard]] static auto write(const std::filesystem::path& path, const wxString& text) -> bool;
 };
+
+/// The text to show for `error`, in the language of `locale`.
+[[nodiscard]] auto describeLoadError(const ProjectFile::Error& error, const Value& locale) -> wxString;
 
 } // namespace fbide

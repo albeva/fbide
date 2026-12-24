@@ -104,8 +104,8 @@ auto findLibraries(const wxString& compileTemplate, const std::vector<wxString>&
 
 // A number that stands for the state of the file `path`, or of all libraries in the folder
 // `path`. 0 when one of them could change without that showing. Files in `ignored`, given by
-// their `spellingKey`, don't count.
-auto describeLibraries(const fs::path& path, const std::array<wxString, 2>& ignored, const std::int64_t started) -> std::uint64_t {
+// their `spellingKey`, don't count in a folder.
+auto describeLibraries(const fs::path& path, const std::unordered_set<wxString>& ignored, const std::int64_t started) -> std::uint64_t {
     std::vector<std::string> files;
     bool certain = true;
     const auto add = [&](const fs::path& file, const FileState& state) {
@@ -120,7 +120,7 @@ auto describeLibraries(const fs::path& path, const std::array<wxString, 2>& igno
             static constexpr std::array extensions { ".a", ".lib", ".dll", ".so", ".dylib" };
             const auto extension = toWxString(it->path().extension());
             const bool isLibrary = std::ranges::any_of(extensions, [&](const char* other) { return extension.IsSameAs(other, false); });
-            if (isLibrary && std::ranges::find(ignored, spellingKey(it->path())) == ignored.end()) {
+            if (isLibrary && !ignored.contains(spellingKey(it->path()))) {
                 add(it->path(), FileState::of(*it));
             }
         }
@@ -131,11 +131,6 @@ auto describeLibraries(const fs::path& path, const std::array<wxString, 2>& igno
         hash = hashBytes(file, hash);
     }
     return certain ? hash : 0;
-}
-
-auto describeLibraries(const wxString& name, const LinkStep& link, const BuildPlan& plan) -> std::uint64_t {
-    const auto path = (plan.directory / toFsPath(name)).lexically_normal();
-    return describeLibraries(path, { spellingKey(link.output), spellingKey(link.importLibrary) }, plan.started);
 }
 
 // What the record has to tell a link step from another one.
@@ -191,7 +186,7 @@ auto compileArguments(
 
 auto fbide::planBuild(
     const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main,
-    const FbcSystem& system, const ConfigManager& config, BuildRecord& record
+    const FbcSystem& system, const ConfigManager& config, BuildRecord& record, const std::unordered_set<wxString>& written
 ) -> BuildPlan {
     if (const auto it = std::ranges::find(modules, main); it != modules.end()) {
         std::rotate(modules.begin(), it, std::next(it)); // the order of the objects is that of one call
@@ -238,7 +233,10 @@ auto fbide::planBuild(
     const auto options = compileOptions(project, system);
     LinkedObjects linked { .folder = (makePathArgument(objects, plan.directory) + wxFileName::GetPathSeparator()).utf8_string() };
     auto linkArguments = makeOutputArguments(project, system);
-    const auto libraries = findLibraries(compiler.compileCommand, linkArguments);
+    auto libraries = findLibraries(compiler.compileCommand, linkArguments);
+    for (const auto& file : project.getUsedLibraries(system).linked) {
+        libraries.push_back(makePathArgument(file, plan.directory)); // also those that are given by folder and name
+    }
     const auto last = std::exchange(record.modules, {}); // those that are no module any more go
     for (const auto* module : modules) {
         CompileStep step { .module = module->id, .source = module->path, .isResource = Project::isResource(*module) };
@@ -302,8 +300,10 @@ auto fbide::planBuild(
         .objects = std::move(linked),
         .after = project.getTargetSettings(system).after,
     };
+    auto ignored = written;
+    ignored.insert({ spellingKey(link.output), spellingKey(link.importLibrary) });
     for (const auto& name : libraries) {
-        link.libraries.emplace(name, describeLibraries(name, link, plan));
+        link.libraries.emplace(name, describeLibraries((plan.directory / toFsPath(name)).lexically_normal(), ignored, plan.started));
     }
     auto reason = findLinkReason(link, record.output);
     if (!plan.compile.empty()) {

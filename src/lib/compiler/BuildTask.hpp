@@ -41,12 +41,25 @@ struct CompileJob final {
     ) -> CompileJob;
 };
 
-/// `path` as an argument for fbc running in `root`: relative, unless it is on another drive.
-[[nodiscard]] auto makePathArgument(const std::filesystem::path& path, const std::filesystem::path& root) -> wxString;
-
 /// The arguments for making the output of `project` for `system`, but not the files to
-/// make it from: sources, or objects.
+/// make it from: sources, or objects. Has the libraries of the projects that it uses.
 [[nodiscard]] auto makeOutputArguments(const Project& project, const FbcSystem& system) -> std::vector<wxString>;
+
+/// Copy the dynamic libraries of the projects that `project` uses next to its output, except those that
+/// are there with the same content. Returns the one that could not be copied, or an empty path.
+[[nodiscard]] auto copyUsedLibraries(const Project& project, const FbcSystem& system) -> std::filesystem::path;
+
+/// A file that a build makes, besides those in the build folder.
+struct WrittenFile final {
+    const Project* project; ///< The one that makes it, also when another one copies it.
+    std::filesystem::path path;
+};
+
+/// Those of a build of all `projects`: outputs, import libraries, and copies of dynamic libraries.
+[[nodiscard]] auto findWrittenFiles(const std::vector<const Project*>& projects, const FbcSystem& system) -> std::vector<WrittenFile>;
+
+/// Two of `files` that are the same one, but from different projects.
+[[nodiscard]] auto findClash(const std::vector<WrittenFile>& files) -> std::optional<std::pair<WrittenFile, WrittenFile>>;
 
 /// The resource scripts to compile for `system`. Only Windows has a use for them.
 [[nodiscard]] auto findResources(const Project& project, const FbcSystem& system) -> std::vector<const Project::Node*>;
@@ -89,10 +102,12 @@ public:
     /// The output was made: have the user's next Run start it, and run it now if that is wanted.
     void finishBuild();
 
-    /// For a project: keep `lock` until the build has ended, and go on with `report`.
-    void take(std::unique_ptr<wxSingleInstanceChecker> lock, BuildReport report) {
-        m_lock = std::move(lock);
-        m_report = std::move(report);
+    /// For a project: use `report` until the build has ended, and call `onEnd` then. Unless this
+    /// `isLast`, another project is built when it succeeds, so the user isn't told of the end.
+    void take(BuildReport& report, const bool isLast, std::function<void(bool success)> onEnd) {
+        m_report = &report;
+        m_isLast = isLast;
+        m_onEnd = std::move(onEnd);
     }
 
     /// Do `job` asynchronously.
@@ -158,9 +173,6 @@ private:
 
     void showStatus(const wxString& text) const;
 
-    /// Set status bar text from a locale path.
-    void setStatus(const wxString& path) const;
-
     /// How the build of a project ended, `path` in the locale, with what it reported. Nothing for
     /// a standalone file.
     [[nodiscard]] auto describeOutcome(const wxString& path) const -> wxString;
@@ -173,7 +185,10 @@ private:
     ProjectBase::Id m_projectId;       ///< Tells `m_project` from a later one at the same address.
     Document* m_document;              ///< Document being built (validated via DocumentManager); null for a project.
     ResolvedCompilerConfig m_config;   ///< Snapshot captured at construction — stable across compile + run.
-    BuildReport m_report;              ///< Output list and log.
+    BuildReport m_ownReport;           ///< Output list and log.
+    BuildReport* m_report;             ///< That one, or the one from `take`.
+    bool m_isLast = true;              ///< See `take`.
+    std::function<void(bool)> m_onEnd; ///< See `take`.
     CompileJob m_job;                  ///< What is compiled.
     bool m_running = false;            ///< True while a process is in flight.
     bool m_compiling = false;          ///< True while that is the compiler, or the command after the build.
@@ -185,8 +200,6 @@ private:
     Project::BuildInputs m_inputs;     ///< What a project is built with, to notice when that changes meanwhile.
     AsyncProcess* m_process = nullptr; ///< In-flight async process (self-deleting).
     std::unique_ptr<CommandRunner> m_command; ///< The command after the build, while it runs.
-    /// Keeps other FBIdes from building the project.
-    std::unique_ptr<wxSingleInstanceChecker> m_lock;
 };
 
 } // namespace fbide

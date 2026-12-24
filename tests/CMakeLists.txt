@@ -35,6 +35,7 @@ add_executable(tests
     unit/FbcAutoDetectTests.cpp
     unit/FBSciLexerTests.cpp
     unit/LineHistoryTests.cpp
+    unit/ProjectDependenciesTests.cpp
     unit/ProjectTests.cpp
     unit/MarkdownDocumentTests.cpp
     unit/MarkdownImageCacheTests.cpp

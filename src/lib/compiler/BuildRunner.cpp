@@ -20,10 +20,10 @@ constexpr auto kStartTime = std::chrono::milliseconds(20);
 constexpr int kStartPauseMs = 10;
 } // namespace
 
-BuildRunner::BuildRunner(Context& ctx, Job job, std::function<void()> onSuccess)
+BuildRunner::BuildRunner(Context& ctx, Job job, std::function<void(bool)> onEnd)
 : m_ctx(ctx)
 , m_job(std::move(job))
-, m_onSuccess(std::move(onSuccess)) {
+, m_onEnd(std::move(onEnd)) {
     m_startTimer.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { next(); });
 }
 
@@ -124,7 +124,7 @@ void BuildRunner::onCompiled(const CompileStep& step, const ProcessResult& resul
     const auto includes = parseFbcIncludes(result.output, plan.directory, step.source);
     const bool success = result && finishCompile(plan, step, step.isResource ? findResourceFiles(step.source, plan.directory) : includes.files, m_job.record);
     if (success) {
-        m_compiled++;
+        m_job.report.addCompiled();
     } else {
         m_failed = true;
     }
@@ -137,6 +137,9 @@ void BuildRunner::onLinked(const ProcessResult& result, const wxString& time) {
     const auto& link = *plan.link;
     const bool success = result && finishLink(plan, m_job.record);
     m_failed = !success;
+    if (success) {
+        m_job.report.addOutput();
+    }
     log(nameOf(link.output), link.reason, link.command, result.output, success, time);
 
     std::vector<FbcMessage> messages;
@@ -217,31 +220,35 @@ void BuildRunner::log(
 void BuildRunner::finish() {
     const auto& plan = m_job.plan;
     std::ignore = m_job.record.save(m_job.recordFile, plan.directory); // else the next build does it all again
-    m_job.lock.reset();
     m_running = false;
 
     const bool success = !m_failed && !m_halted;
+    if (success && !m_job.isLast) {
+        m_onEnd(true);
+        return;
+    }
     auto status = m_ctx.tr("project.build.upToDate");
     auto result = status;
     if (m_stopped) {
         result = m_ctx.tr("project.build.stopped");
-        status = m_job.report.summary(result, m_compiled);
+        status = m_job.report.summary(result, true);
     } else if (!success) {
         result = m_ctx.tr("dialogs.log.failureMessage");
         status = m_commandFailure.empty() ? m_job.report.summary(m_ctx.tr("project.build.failed")) : m_commandFailure;
-    } else if (plan.link) {
-        auto generated = m_ctx.tr("dialogs.log.generatedExecutable");
-        generated.Replace("{path}", toWxString(plan.link->output));
-        result = m_ctx.tr("dialogs.log.successMessage") + "\n" + generated;
-        status = m_job.report.summary(m_ctx.tr("project.build.done"), m_compiled);
+    } else if (!m_job.report.isUpToDate()) {
+        result = m_ctx.tr("dialogs.log.successMessage");
+        if (plan.link) {
+            auto generated = m_ctx.tr("dialogs.log.generatedExecutable");
+            generated.Replace("{path}", toWxString(plan.link->output));
+            result += "\n" + generated;
+        }
+        status = m_job.report.summary(m_ctx.tr("project.build.done"), true);
     }
     m_ctx.getUIManager().getCompilerLog().add(CompilerLogSection::CompileResult, result);
     m_job.report.addSystemInfo(m_job.config);
     m_ctx.getUIManager().setCompilerState(UIState::None);
-    setStatus(status);
-    if (success) {
-        m_onSuccess();
-    }
+    m_ctx.getUIManager().getMainFrame()->SetStatusText(status);
+    m_onEnd(success);
 }
 
 auto BuildRunner::nameOf(const fs::path& path) const -> wxString {
@@ -258,9 +265,5 @@ void BuildRunner::showProgress() const {
     text.Replace("{number}", std::to_string(m_started - m_active.size() + 1));
     text.Replace("{count}", std::to_string(m_job.plan.compile.size()));
     text.Replace("{file}", nameOf(step != nullptr ? step->source : m_job.plan.link->output));
-    setStatus(text);
-}
-
-void BuildRunner::setStatus(const wxString& text) const {
-    m_ctx.getUIManager().getMainFrame()->SetStatusText(text);
+    m_job.report.showProgress(text);
 }

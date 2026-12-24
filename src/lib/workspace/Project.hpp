@@ -17,6 +17,7 @@ namespace fbide {
 class Document;
 class CompilerConfigCatalog;
 class ConfigManager;
+struct ProjectDependencies;
 class ProjectSession;
 struct ResolvedCompilerConfig;
 
@@ -243,6 +244,8 @@ public:
     /// Resolve an on-disk path to its node, or null if the path is not part
     /// of the project. Case doesn't count where file names ignore it.
     [[nodiscard]] auto findByPath(const std::filesystem::path& path) -> Node*;
+    /// Const overload of `findByPath`.
+    [[nodiscard]] auto findByPath(const std::filesystem::path& path) const -> const Node*;
 
     /// Point a file node at `newPath` after its document was saved there (Save
     /// As). The node moves to the folder that holds the file now. It replaces a
@@ -310,8 +313,12 @@ public:
     [[nodiscard]] auto getTarget() const -> const BuildTarget* { return m_buildSettings.findTarget(m_options.target); }
 
     /// What a build of the chosen target uses for `system`, see `resolveSettings`. The
-    /// output is named like the `.fbp` when it has no name.
-    [[nodiscard]] auto getTargetSettings(const FbcSystem& system) const -> TargetSettings;
+    /// output is named like the `.fbp` when it has no name. After its own include folders and
+    /// defines come the public ones of the libraries that it uses, also through other libraries.
+    ///
+    /// `isLookup` is for searching files without the user building something. It leaves out the include
+    /// folders that have an `isNetworkPath`.
+    [[nodiscard]] auto getTargetSettings(const FbcSystem& system, bool isLookup = false) const -> TargetSettings;
 
     /// The file that such a build makes. Absolute; its folder may not exist yet.
     [[nodiscard]] auto getOutputPath(const FbcSystem& system) const -> std::filesystem::path;
@@ -326,6 +333,24 @@ public:
     /// The folder to run the program in: the chosen one, else that of the program.
     [[nodiscard]] auto getRunDirectory(const FbcSystem& system) const -> std::filesystem::path;
 
+    /// Load the projects that this one uses again. Happens by itself when it is opened, and when
+    /// its settings, target or compiler configuration change. One that can't be loaded gives nothing.
+    void loadDependencies();
+    /// The same, unless none of their files has changed.
+    void refreshDependencies();
+    /// All projects that this one needs, for the chosen target. Null for one that is loaded as such
+    /// itself. Stays as it is, `loadDependencies` makes another one.
+    [[nodiscard]] auto getDependencies() const -> const std::shared_ptr<const ProjectDependencies>& { return m_dependencies; }
+
+    /// What the program or dynamic library of this project needs from others. A static library
+    /// needs nothing, as who uses it links these.
+    struct UsedLibraries final {
+        std::vector<std::filesystem::path> linked {};  ///< Files to link, each before those that it uses.
+        std::vector<std::filesystem::path> folders {}; ///< Where to search for what the static ones name as *Libraries*.
+        std::vector<std::filesystem::path> dynamic {}; ///< The files that have to be next to the output.
+    };
+    [[nodiscard]] auto getUsedLibraries(const FbcSystem& system) const -> UsedLibraries;
+
     /// Everything but the files that decides what a build makes.
     struct BuildInputs final {
         BuildSettings settings {}; ///< With what the chosen target uses as *Default*, and without targets.
@@ -333,6 +358,7 @@ public:
         Node::Id mainFile {}; ///< The one that the user chose, if any.
         std::filesystem::path compiler {};
         wxString compileCommand {};
+        std::vector<BuildSettings> used {}; ///< `settings` of all projects that this one needs.
 
         auto operator==(const BuildInputs&) const -> bool = default;
     };
@@ -406,6 +432,28 @@ public:
 private:
     /// Attaches nodes under their stored ids while loading.
     friend class ProjectFileReader;
+    /// Loads projects for a build, and chooses their options without storing them.
+    friend struct ProjectDependencies;
+
+    /// The project in `projectFile`, without anything that is kept per user.
+    [[nodiscard]] static auto read(
+        const std::filesystem::path& projectFile, CompilerConfigCatalog& catalog, ConfigManager& config
+    ) -> std::expected<std::unique_ptr<Project>, ProjectFile::Error>;
+
+    /// What the chosen target has, without what comes from other projects.
+    [[nodiscard]] auto getOwnSettings(const wxString& system) const -> TargetSettings;
+
+    /// `getBuildInputs().settings`.
+    [[nodiscard]] auto getResolvedSettings() const -> BuildSettings;
+
+    /// The libraries that this project uses, directly or through other ones, each before those that
+    /// it uses. Without `throughDynamic`, those that only a dynamic library uses are left out.
+    [[nodiscard]] auto findLibraries(bool throughDynamic) const -> std::vector<const Project*>;
+    void addLibraries(bool throughDynamic, std::vector<const Project*>& found) const;
+
+    /// The public include folders of the libraries that this project uses, for a compiler that
+    /// runs in the root of this project.
+    [[nodiscard]] auto getUsedIncludes(const wxString& system, bool isLookup) const -> std::vector<wxString>;
 
     /// Create the root node bound to `rootDir`.
     void createRoot(std::filesystem::path rootDir);
@@ -490,6 +538,8 @@ private:
     ProjectOptions m_options;                      ///< What `options.ini` holds.
     BuildSettings m_buildSettings;                 ///< How to build, without the main file.
     const Node* m_mainFile = nullptr;              ///< Main file that the user chose, or null.
+    std::shared_ptr<const ProjectDependencies> m_dependencies; ///< Shared with a build that runs, which goes on with the old ones.
+    std::vector<const Project*> m_used;                        ///< Those of `m_dependencies`, or of the project that needs this one, that are used directly.
     std::filesystem::path m_artefact;              ///< What was built last; empty when nothing was.
     BuildInputs m_artefactInputs;                  ///< What `m_artefact` was built with.
     std::function<void()> m_listener;              ///< Told about changes, see `onChange`.

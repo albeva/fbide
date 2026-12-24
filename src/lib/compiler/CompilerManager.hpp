@@ -26,8 +26,9 @@ class FbcAsyncDetect;
 /**
  * Owns FBIde's relationship with `fbc`: the compile / run / quickrun
  * commands, the compiler probe, and the single in-flight `BuildTask`. For a
- * project that is built in steps there is a `BuildRunner` as well. While the command
- * before the build of a project runs, there is only a `ProjectBuild`.
+ * project that is built in steps there is a `BuildRunner` as well. The build of the open project is a
+ * `ProjectBuild`, from its first step to the last one. It has the projects that this one uses, which are
+ * built before it, one after the other.
  *
  * **Owns:** the current `m_task` and `m_runner`.
  * **Owned by:** `Context`.
@@ -212,35 +213,40 @@ private:
     struct ProjectSources final {
         std::vector<const Project::Node*> modules;
         const Project::Node* main = nullptr; ///< One of them; null for a static library.
+        bool isOneCall = false;              ///< Whether to compile them with a single call of fbc.
     };
 
     /// Compile what is active. `action` is Compile, CompileAndRun or Rebuild.
     void build(ProjectBase::Capability action);
     void buildProject(Project& project, ProjectBase::Capability action);
 
-    /// A build of the open project that has started, until `m_task` has it.
+    /// A build of the open project and the ones that it uses.
     struct ProjectBuild;
 
-    /// Build `project` after the command before the build, if it has one. Returns false when the user
-    /// cancelled, or was told why it can't be built.
-    auto continueBuild(Project& project, ProjectBuild build) -> bool;
+    /// Build the current project of `m_build`, beginning with the command before its build.
+    void buildNext();
 
-    /// The command before the build has ended, see `CommandRunner::Callback`.
-    void onCommandDone(const wxString& failure);
+    /// The rest, after that command.
+    void continueBuild();
 
-    /// Whether the commands of the build of `project` may run. Asks the user when one is new.
-    [[nodiscard]] auto mayRunCommands(const Project& project, const BuildCommands& commands) const -> bool;
+    /// The compilers of the current project of `m_build` have ended. Goes on with the next one.
+    void onProjectBuilt(bool success);
 
-    /// Whether `project` is built with a single call of fbc.
-    [[nodiscard]] static auto isOneCall(const Project& project, const ProjectSources& sources) -> bool;
+    /// Give up `m_build`, with `status` in the status bar. `failBuild` says it in the log too.
+    void endBuild(const wxString& status);
+    void failBuild(const wxString& status);
+
+    /// Whether the commands of the build of `project` may run. Asks the user when one is new. False
+    /// also when `open` isn't the open project any more after that.
+    [[nodiscard]] auto mayRunCommands(const Project& open, const Project& project, const BuildCommands& commands) const -> bool;
 
     /// Delete what builds of `project` have made, and say so. The caller has the
     /// lock. False when a file could not be deleted.
     auto clean(Project& project, const FbcSystem& system) const -> bool;
 
-    /// The lock for a build of `project`, see `lockBuildFolder`. Null after telling
-    /// the user that another FBIde has it.
-    [[nodiscard]] auto lockBuild(const Project& project) const -> std::unique_ptr<wxSingleInstanceChecker>;
+    /// The locks for a build of `projects`, see `lockBuildFolder`. Empty after telling
+    /// the user that another FBIde has one.
+    [[nodiscard]] auto lockBuild(const std::vector<const Project*>& projects) const -> std::vector<std::unique_ptr<wxSingleInstanceChecker>>;
 
     /// How many compilers may run at once.
     [[nodiscard]] auto getProcessCount() const -> std::size_t;
@@ -253,10 +259,14 @@ private:
     /// Leave the state that `waitForSystem` shows. False when it isn't waiting.
     auto endWaiting() -> bool;
 
-    /// Find what to compile, and create the folder for the output. Asks for the main
-    /// file when there is no telling. Returns nullopt when the user cancelled, or was
-    /// told why `project` can't be built.
-    [[nodiscard]] auto findSources(Project& project) const -> std::optional<ProjectSources>;
+    /// Find what to compile, and create the folder for the output, with the dynamic libraries
+    /// that it needs. Returns nullopt when the user was told why `project` can't be built.
+    /// With `mayBeOneCall`, a project with only one module is built in one call.
+    [[nodiscard]] auto findSources(const Project& project, bool mayBeOneCall) const -> std::optional<ProjectSources>;
+
+    /// Whether each of `projects` that makes a program has a main file. Asks for that of the `open`
+    /// one when there is no telling. For the others the answer could not be stored.
+    [[nodiscard]] auto ensureMainFiles(Project& open, const std::vector<const Project*>& projects) const -> bool;
 
     /// Whether the settings of `project` have no flag that breaks a build. Tells
     /// the user about one.
@@ -264,25 +274,26 @@ private:
 
     /// Whether `unreadable`, from `CompileCommand::findUnreadable`, is empty. Tells
     /// the user about the name in it.
-    [[nodiscard]] auto isReadable(const wxString& unreadable) const -> bool;
+    [[nodiscard]] auto isReadable(const Project& project, const wxString& unreadable) const -> bool;
 
     /// Let the user choose the main file of `project` from its `modules`, and
-    /// store the answer. Null when cancelled.
-    [[nodiscard]] auto askMainFile(Project& project, const std::vector<const Project::Node*>& modules) const -> const Project::Node*;
+    /// store the answer. False when cancelled.
+    [[nodiscard]] auto askMainFile(Project& project, const std::vector<const Project::Node*>& modules) const -> bool;
 
     /// Whether `project`, which had this `id`, is still the open one. While a message
     /// box is shown another FBIde can have a file opened here that replaces it.
     [[nodiscard]] auto isOpen(const Project& project, ProjectBase::Id id) const -> bool;
 
-    /// Tell the user why `project` can't be built.
+    /// Tell the user why a project can't be built. Names it when it isn't the open one.
+    void showBuildProblem(const Project& project, const wxString& message) const;
     void showBuildProblem(const wxString& message) const;
 
     /// Ensure the standalone file `doc` is saved. Returns false if that was
     /// cancelled or skipped.
     [[nodiscard]] auto ensureSaved(Document& doc) const -> bool;
 
-    /// The same for all open files of `project`, with one question that the
-    /// user can turn off.
+    /// The same for all open files of `project` and of its dependencies, with one question that
+    /// the user can turn off.
     [[nodiscard]] auto ensureSaved(const Project& project) const -> bool;
 
     /// The project whose state the dropdown reflects: that
@@ -325,10 +336,10 @@ private:
 
     Context& m_ctx;                                   ///< Application context.
     std::unique_ptr<CompilerConfigCatalog> m_catalog; ///< Resolved view of `[compiler]` + `[compiler/*]`.
+    std::unique_ptr<ProjectBuild> m_build;            ///< While the open project is built. The next two use its report.
     std::unique_ptr<BuildTask> m_task;                ///< In-flight task (`nullptr` when idle).
     std::unique_ptr<BuildRunner> m_runner;            ///< Compiles for `m_task` when a project is built in steps.
     std::optional<ProjectBase::Id> m_waitingToBuild;  ///< Project of `waitForSystem`, while it waits.
-    std::unique_ptr<ProjectBuild> m_starting;         ///< While its command before the build runs.
 #ifdef __WXMSW__
     std::unique_ptr<FbcAsyncDetect> m_detect;         ///< In-flight first-run async fbc detection (detached on teardown).
 #endif

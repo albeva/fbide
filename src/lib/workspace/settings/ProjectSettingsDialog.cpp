@@ -6,6 +6,7 @@
 //
 #include "ProjectSettingsDialog.hpp"
 #include "ProjectBuildPage.hpp"
+#include "ProjectDependenciesPage.hpp"
 #include "ProjectGeneralPage.hpp"
 #include "app/Context.hpp"
 #include "compiler/CompilerManager.hpp"
@@ -35,6 +36,11 @@ void ProjectSettingsDialog::create() {
     m_buildPage = make_unowned<ProjectBuildPage>(m_ctx, m_notebook, m_project, m_settings, m_options);
     m_buildPage->create();
     m_notebook->AddPage(m_buildPage, m_ctx.tr("project.settings.build"));
+
+    m_dependenciesPage = make_unowned<ProjectDependenciesPage>(m_ctx, m_notebook, m_project, m_settings);
+    m_dependenciesPage->create();
+    m_notebook->AddPage(m_dependenciesPage, m_ctx.tr("project.settings.dependencies.title"));
+
     m_notebook->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [this](wxBookCtrlEvent& event) {
         event.Skip();
         m_buildPage->updateVisibility(); // the output type may have changed
@@ -63,11 +69,12 @@ void ProjectSettingsDialog::create() {
 }
 
 auto ProjectSettingsDialog::applyChanges() -> bool {
-    if (!m_generalPage->validate() || !m_buildPage->validate()) {
+    if (!m_generalPage->validate() || !m_buildPage->validate() || !m_dependenciesPage->validate()) {
         return false;
     }
     m_generalPage->apply();
     m_buildPage->apply();
+    m_dependenciesPage->apply();
     m_project.setBuildSettings(m_settings);
     m_project.setOptions(m_options);
     m_ctx.getCompilerManager().refreshConfigurationCombo();

@@ -32,15 +32,15 @@ public:
         BuildPlan plan;
         BuildRecord record;
         std::filesystem::path recordFile;
-        std::unique_ptr<wxSingleInstanceChecker> lock; ///< See `lockBuildFolder`.
-        ResolvedCompilerConfig config;                 ///< For the log.
-        BuildCommands commands;                        ///< The one after the build runs when something was linked.
-        BuildReport report;
-        std::size_t processes = 1;                     ///< How many compilers may run at once.
+        ResolvedCompilerConfig config; ///< For the log.
+        BuildCommands commands;        ///< The one after the build runs when something was linked.
+        BuildReport& report;           ///< Is there until `onEnd`.
+        bool isLast = true;            ///< Else another project is built when this one succeeds, so the user isn't told of the end.
+        std::size_t processes = 1;     ///< How many compilers may run at once.
     };
 
-    /// `onSuccess` is called last, when the output is up to date.
-    BuildRunner(Context& ctx, Job job, std::function<void()> onSuccess);
+    /// `onEnd` is called last. It must not destroy the runner. The output is up to date with `success`.
+    BuildRunner(Context& ctx, Job job, std::function<void(bool success)> onEnd);
 
     /// Ends the compilers without showing that, for when FBIde closes.
     ~BuildRunner();
@@ -85,17 +85,15 @@ private:
     ) const;
     /// Show how far the build is.
     void showProgress() const;
-    void setStatus(const wxString& text) const;
     /// `path` as the user knows it: relative to the project.
     [[nodiscard]] auto nameOf(const std::filesystem::path& path) const -> wxString;
 
     Context& m_ctx;
     Job m_job;
-    std::function<void()> m_onSuccess;
+    std::function<void(bool)> m_onEnd;
     wxTimer m_startTimer;         ///< Calls `next`, to start more compilers.
     std::vector<Active> m_active; ///< Oldest first.
     std::size_t m_started = 0;    ///< Number of modules, in the order of the plan.
-    std::size_t m_compiled = 0;   ///< Number of those that succeeded.
     bool m_linked = false;        ///< The link was started.
     std::unique_ptr<CommandRunner> m_command; ///< Runs after the link.
     wxString m_commandFailure;                ///< What to show in the status bar when that failed.

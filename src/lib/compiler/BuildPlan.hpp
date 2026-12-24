@@ -55,11 +55,14 @@ struct BuildPlan final {
 /// when it is built in more than one call of fbc. `modules` and `main` are as for
 /// `CompileJob::forProject`, and the resource scripts are added to them. Removes from `record` what the plan makes again.
 ///
+/// `written` has the `spellingKey` of each file that the build writes, see `findWrittenFiles`. They don't count
+/// as changes in a library folder: two projects that search the same one would link again for ever.
+///
 /// Creates the build folder, and accesses each file once. Reads those that have another
 /// time or size than in the record.
 [[nodiscard]] auto planBuild(
     const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main,
-    const FbcSystem& system, const ConfigManager& config, BuildRecord& record
+    const FbcSystem& system, const ConfigManager& config, BuildRecord& record, const std::unordered_set<wxString>& written = {}
 ) -> BuildPlan;
 
 /// Add the object that `step` has made to `record`. `includes` are the files that the compiler

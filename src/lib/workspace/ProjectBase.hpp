@@ -119,12 +119,13 @@ protected:
     /// `CompilerManager`). Only subclasses construct a project.
     explicit ProjectBase(CompilerConfigCatalog& catalog);
 
-private:
-    /// Project identity (assigned at construction).
-    Id m_id;
     /// Single shared compiler-configuration catalog (lifetime: owned by
     /// `CompilerManager`, which outlives all project *usage*).
     CompilerConfigCatalog& m_catalog;
+
+private:
+    /// Project identity (assigned at construction).
+    Id m_id;
 };
 
 /// Underlying-type cast for `ProjectBase::Capability` — matches the same

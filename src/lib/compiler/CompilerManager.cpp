@@ -33,17 +33,28 @@
 #include "utils/PathConversions.hpp"
 #include "workspace/BuildFlags.hpp"
 #include "workspace/EphemeralProject.hpp"
+#include "workspace/ProjectDependencies.hpp"
 #include "workspace/WorkspaceManager.hpp"
 using namespace fbide;
 
 struct CompilerManager::ProjectBuild final {
-    ProjectBase::Id project;
-    Project::BuildInputs inputs; ///< To notice when they change while the command runs.
+    /// One of the projects that are built.
+    struct Part final {
+        const Project* project;
+        BuildCommands commands; ///< Those that the user has agreed to.
+    };
+
+    ProjectBase::Id project;     ///< The open one.
+    Project::BuildInputs inputs; ///< To notice when they change during the build.
     bool run;                    ///< After the build.
-    std::unique_ptr<wxSingleInstanceChecker> lock;
-    BuildCommands commands; ///< Those that the user has agreed to.
+    std::shared_ptr<const ProjectDependencies> dependencies;
+    std::vector<std::unique_ptr<wxSingleInstanceChecker>> locks; ///< Of all parts, as they use what the others make.
+    std::vector<Part> parts;                                     ///< In the order in which they are built. The last one is the open project.
+    std::unordered_set<wxString> written;                        ///< For `planBuild`.
     BuildReport report;
-    std::unique_ptr<CommandRunner> command {}; ///< Uses `report`.
+    std::size_t current = 0;                   ///< Index in `parts`.
+    bool stopped = false;                      ///< The user ended it, or closed the project.
+    std::unique_ptr<CommandRunner> command {}; ///< The one before the build of a part, while it runs.
 };
 
 CompilerManager::CompilerManager(Context& ctx)
@@ -117,81 +128,133 @@ void CompilerManager::buildProject(Project& project, const ProjectBase::Capabili
     if (!waitForSystem(project, [this, action] { build(action); })) {
         return;
     }
-    if (!checkFlags(project) || !ensureSaved(project)) {
+    project.refreshDependencies();
+    const auto dependencies = project.getDependencies();
+    if (!dependencies->problems.empty()) {
+        showBuildProblem(describeProblem(dependencies->problems.front(), m_ctx.getConfigManager().locale()));
         return;
     }
+    if (!dependencies->projects.empty()) {
+        m_ctx.getDocumentManager().refreshIntellisenseConfig(); // they may have others than before
+    }
+    std::vector<const Project*> projects;
+    std::ranges::transform(dependencies->projects, std::back_inserter(projects), [](const auto& other) { return other.get(); });
+    projects.push_back(&project);
+
+    // Everything that can keep one of them from being built comes before the first one is.
     const auto& cfg = project.getCompilerConfig(nullptr);
-    const bool run = action == ProjectBase::Capability::CompileAndRun;
-    if (!ensureCompilable(cfg) || (run && !ensureRunnable(cfg))) {
-        return;
-    }
     const auto system = getSystem(cfg);
-    auto lock = lockBuild(project);
-    if (lock == nullptr) {
+    const auto files = findWrittenFiles(projects, system);
+    if (const auto clash = findClash(files)) {
+        auto message = m_ctx.tr("project.build.dependencies.sameFile");
+        message.Replace("{file}", toWxString(clash->first.path));
+        showBuildProblem(message + "\n\n" + toWxString(clash->first.project->getProjectFile()) + "\n" + toWxString(clash->second.project->getProjectFile()));
         return;
     }
-    auto commands = BuildCommands::forProject(project, system, m_ctx.getConfigManager());
-    if (!mayRunCommands(project, commands) || (action == ProjectBase::Capability::Rebuild && !clean(project, system))) {
+    if (!std::ranges::all_of(projects, [&](const Project* part) { return checkFlags(*part); }) || !ensureSaved(project)) {
+        return;
+    }
+    const bool run = action == ProjectBase::Capability::CompileAndRun;
+    if (!ensureCompilable(cfg) || (run && !ensureRunnable(cfg)) || !ensureMainFiles(project, projects)) {
+        return;
+    }
+    auto locks = lockBuild(projects);
+    if (locks.empty()) {
+        return;
+    }
+    std::vector<ProjectBuild::Part> parts;
+    for (const auto* part : projects) {
+        auto commands = BuildCommands::forProject(*part, system, m_ctx.getConfigManager());
+        if (!mayRunCommands(project, *part, commands)) {
+            return;
+        }
+        parts.push_back({ .project = part, .commands = std::move(commands) });
+    }
+    if (action == ProjectBase::Capability::Rebuild && !clean(project, system)) {
         return;
     }
 
-    ProjectBuild build {
+    std::unordered_set<wxString> written;
+    for (const auto& file : files) {
+        written.insert(spellingKey(file.path));
+    }
+    project.setArtefact(nullptr, {}); // as in `BuildTask::prepare`
+    m_build = std::make_unique<ProjectBuild>(ProjectBuild {
         .project = project.getId(),
         .inputs = project.getBuildInputs(),
         .run = run,
-        .lock = std::move(lock),
-        .commands = std::move(commands),
-        .report = BuildReport(m_ctx),
-    };
-    if (build.commands.before.empty()) {
-        std::ignore = continueBuild(project, std::move(build));
+        .dependencies = dependencies,
+        .locks = std::move(locks),
+        .parts = std::move(parts),
+        .written = std::move(written),
+        .report = BuildReport(m_ctx, project, nullptr),
+    });
+    buildNext();
+}
+
+void CompilerManager::buildNext() {
+    auto& build = *m_build;
+    const auto& part = build.parts[build.current];
+    if (build.parts.size() > 1) {
+        build.report.start();
+        build.report.setProject(part.project->getName());
+        m_ctx.getUIManager().getCompilerLog().add(part.project->getName(), toWxString(part.project->getProjectFile()));
+    }
+    if (part.commands.before.empty() || build.stopped) {
+        continueBuild();
         return;
     }
-    project.setArtefact(nullptr, {}); // as in `BuildTask::prepare`
-    m_starting = std::make_unique<ProjectBuild>(std::move(build));
-    m_starting->report.start();
-    m_starting->command = std::make_unique<CommandRunner>(
-        m_ctx, m_starting->report, CommandRunner::When::Before, [this](const wxString& failure) { onCommandDone(failure); }
+    build.report.start();
+    build.command = std::make_unique<CommandRunner>(
+        m_ctx, build.report, CommandRunner::When::Before, [this](const wxString& failure) {
+            m_build->command.reset();
+            if (failure.empty()) {
+                continueBuild();
+            } else {
+                failBuild(failure);
+            }
+        }
     );
-    m_starting->command->start(m_starting->commands);
+    build.command->start(part.commands);
 }
 
-void CompilerManager::onCommandDone(const wxString& failure) {
-    auto build = std::move(*m_starting);
-    m_starting.reset();
-    build.command.reset();
+void CompilerManager::failBuild(const wxString& status) {
+    m_ctx.getUIManager().getCompilerLog().add(CompilerLogSection::CompileResult, m_ctx.tr("dialogs.log.failureMessage"));
+    endBuild(status);
+}
 
-    // The user may have closed the project, or chosen another target.
-    auto& ui = m_ctx.getUIManager();
-    auto* project = m_ctx.getWorkspaceManager().getProject();
-    const bool isSame = project != nullptr && project->getId() == build.project && project->getBuildInputs() == build.inputs;
-    auto status = failure;
-    if (status.empty() && !isSame) {
-        status = build.report.summary(m_ctx.tr("project.build.stopped"));
-        build.report.addMessages({ { .severity = FbcSeverity::Error, .text = m_ctx.tr("project.build.commands.settingsChanged") } });
-    }
-    if (!status.empty()) {
-        ui.getCompilerLog().add(CompilerLogSection::CompileResult, m_ctx.tr("dialogs.log.failureMessage"));
-    } else if (continueBuild(*project, std::move(build))) {
+void CompilerManager::endBuild(const wxString& status) {
+    m_build.reset();
+    m_ctx.getUIManager().setCompilerState(UIState::None);
+    m_ctx.getUIManager().getMainFrame()->SetStatusText(status);
+}
+
+void CompilerManager::onProjectBuilt(const bool success) {
+    if (!success || ++m_build->current == m_build->parts.size()) {
+        m_build.reset();
         return;
     }
-    ui.setCompilerState(UIState::None);
-    ui.getMainFrame()->SetStatusText(status);
+    // Later, as the one that calls this is replaced then.
+    m_ctx.getUIManager().CallAfter([this] {
+        if (m_build != nullptr) { // else FBIde closes
+            buildNext();
+        }
+    });
 }
 
-auto CompilerManager::mayRunCommands(const Project& project, const BuildCommands& commands) const -> bool {
+auto CompilerManager::mayRunCommands(const Project& open, const Project& project, const BuildCommands& commands) const -> bool {
     if (commands.empty()) {
         return true;
     }
 #ifdef __WXMSW__
     // cmd can't have such a folder as the current one, and would run in that of Windows.
     if (const auto folder = toWxString(commands.directory); folder.StartsWith("\\\\")) {
-        showBuildProblem(wxString::Format(m_ctx.tr("project.build.commands.networkFolder"), folder));
+        showBuildProblem(project, wxString::Format(m_ctx.tr("project.build.commands.networkFolder"), folder));
         return false;
     }
     const auto isTooLong = [](const wxString& text) { return text.length() > kMaxCommandLength; };
     if (isTooLong(commands.before) || isTooLong(commands.after) || std::ranges::any_of(commands.variables | std::views::values, isTooLong)) {
-        showBuildProblem(wxString::Format(m_ctx.tr("project.build.commands.tooLong"), kMaxCommandLength));
+        showBuildProblem(project, wxString::Format(m_ctx.tr("project.build.commands.tooLong"), kMaxCommandLength));
         return false;
     }
 #endif
@@ -201,63 +264,90 @@ auto CompilerManager::mayRunCommands(const Project& project, const BuildCommands
     if (isAgreed(store, file, texts)) {
         return true;
     }
-    const auto id = project.getId();
-    if (!askToRunCommands(m_ctx, project, commands) || !isOpen(project, id)) {
+    const auto id = open.getId();
+    if (!askToRunCommands(m_ctx, project, commands) || !isOpen(open, id)) {
         return false;
     }
     rememberAgreed(store, file, texts);
     return true;
 }
 
-auto CompilerManager::continueBuild(Project& project, ProjectBuild build) -> bool {
-    const auto sources = findSources(project);
-    if (!sources) {
-        return false;
+void CompilerManager::continueBuild() {
+    auto& build = *m_build;
+    // While others were built, or a command ran, the user may have closed the project or chosen another target.
+    auto* open = m_ctx.getWorkspaceManager().getProject();
+    if (build.stopped || open == nullptr || open->getId() != build.project) {
+        failBuild(build.report.summary(m_ctx.tr("project.build.stopped"), true));
+        return;
     }
+    if (open->getBuildInputs() != build.inputs) {
+        const auto status = build.report.summary(m_ctx.tr("project.build.stopped"));
+        build.report.addMessages({ { .severity = FbcSeverity::Error, .text = m_ctx.tr("project.build.settingsChanged") } });
+        failBuild(status);
+        return;
+    }
+
+    auto& [projectPointer, commands] = build.parts[build.current];
+    const auto& project = *projectPointer;
+    const bool isLast = build.current + 1 == build.parts.size();
     const auto& cfg = project.getCompilerConfig(nullptr);
     const auto system = getSystem(cfg);
+    const bool mayBeOneCall = build.parts.size() == 1; // else nothing would ever be up to date
+    const auto sources = findSources(project, mayBeOneCall);
+    if (!sources) {
+        endBuild({});
+        return;
+    }
 
-    if (isOneCall(project, *sources)) {
+    if (sources->isOneCall) {
         auto job = CompileJob::forProject(project, sources->modules, sources->main, system);
-        if (!isReadable(job.command.findUnreadable())) {
-            return false;
+        if (!isReadable(project, job.command.findUnreadable())) {
+            endBuild({});
+            return;
         }
         job.started = startOneCall(job.buildFolder);
-        job.commands = std::move(build.commands);
-        m_task = std::make_unique<BuildTask>(m_ctx, project, nullptr);
-        m_task->take(std::move(build.lock), std::move(build.report));
-        if (build.run) {
+        job.commands = std::move(commands);
+        m_task = std::make_unique<BuildTask>(m_ctx, *open, nullptr);
+        m_task->take(build.report, isLast, [this](const bool success) { onProjectBuilt(success); });
+        if (build.run && isLast) {
             m_task->compileAndRun(job, false);
         } else {
             m_task->compile(job);
         }
-        return true;
+        return;
     }
 
     const auto recordFile = project.getBuildFolder() / BuildRecord::kFileName;
     auto record = BuildRecord::load(recordFile, project.getRoot()->path);
-    auto plan = planBuild(project, sources->modules, sources->main, system, m_ctx.getConfigManager(), record);
-    if (!isReadable(plan.unreadable)) {
-        return false;
+    auto plan = planBuild(project, sources->modules, sources->main, system, m_ctx.getConfigManager(), record, build.written);
+    if (!isReadable(project, plan.unreadable)) {
+        endBuild({});
+        return;
     }
-    m_task = std::make_unique<BuildTask>(m_ctx, project, nullptr);
-    m_task->prepare(toWxString(project.getOutputPath(system)), toWxString(project.getRunDirectory(system)), build.run);
+    if (isLast) {
+        m_task = std::make_unique<BuildTask>(m_ctx, *open, nullptr);
+        m_task->prepare(toWxString(project.getOutputPath(system)), toWxString(project.getRunDirectory(system)), build.run);
+    }
     m_runner = std::make_unique<BuildRunner>(
         m_ctx,
         BuildRunner::Job {
             .plan = std::move(plan),
             .record = std::move(record),
             .recordFile = recordFile,
-            .lock = std::move(build.lock),
             .config = cfg,
-            .commands = std::move(build.commands),
-            .report = std::move(build.report),
+            .commands = std::move(commands),
+            .report = build.report,
+            .isLast = isLast,
             .processes = getProcessCount(),
         },
-        [this] { m_task->finishBuild(); }
+        [this, isLast](const bool success) {
+            onProjectBuilt(success);
+            if (success && isLast) {
+                m_task->finishBuild();
+            }
+        }
     );
     m_runner->start();
-    return true;
 }
 
 void CompilerManager::clean() {
@@ -269,7 +359,7 @@ void CompilerManager::clean() {
     if (!waitForSystem(project, [this] { clean(); })) { // the name of the output depends on it
         return;
     }
-    if (const auto lock = lockBuild(project)) {
+    if (const auto locks = lockBuild({ &project }); !locks.empty()) {
         clean(project, getSystem(project.getCompilerConfig(nullptr)));
     }
 }
@@ -279,7 +369,7 @@ auto CompilerManager::clean(Project& project, const FbcSystem& system) const -> 
     const auto result = cleanBuild(project, system);
     const auto name = [&](const std::filesystem::path& path) { return wxString::FromUTF8(shortName(path, project.getRoot()->path)); };
     if (!result.failed.empty()) {
-        showBuildProblem(wxString::Format(m_ctx.tr("project.build.notDeleted"), name(result.failed)));
+        showBuildProblem(project, wxString::Format(m_ctx.tr("project.build.notDeleted"), name(result.failed)));
         return false;
     }
     m_ctx.getUIManager().getMainFrame()->SetStatusText(
@@ -294,7 +384,11 @@ void CompilerManager::compileFile() {
         return;
     }
     auto& project = static_cast<Project&>(*active);
-    if (!waitForSystem(project, [this] { compileFile(); }) || !checkFlags(project) || !ensureSaved(project)) {
+    if (!waitForSystem(project, [this] { compileFile(); })) {
+        return;
+    }
+    project.refreshDependencies(); // the file may include some of theirs
+    if (!checkFlags(project) || !ensureSaved(project)) {
         return;
     }
     const auto* source = getActiveSource(); // may have been saved under another name
@@ -303,7 +397,7 @@ void CompilerManager::compileFile() {
         return;
     }
     const auto job = makeCheck(project, *source, project.getMainFile(project.getModules()), getSystem(cfg));
-    if (isReadable(job.command.findUnreadable())) {
+    if (isReadable(project, job.command.findUnreadable())) {
         m_task = std::make_unique<BuildTask>(m_ctx, project, nullptr);
         m_task->compile(job);
     }
@@ -385,8 +479,11 @@ void CompilerManager::killProcess() {
     if (endWaiting()) {
         return;
     }
-    if (m_starting != nullptr) {
-        m_starting->command->stop();
+    if (m_build != nullptr) {
+        m_build->stopped = true; // also when nothing runs just now
+    }
+    if (m_build != nullptr && m_build->command != nullptr) {
+        m_build->command->stop();
     } else if (m_runner != nullptr && m_runner->isRunning()) {
         m_runner->stop();
     } else if (m_task != nullptr && m_task->isRunning()) {
@@ -398,23 +495,17 @@ void CompilerManager::stopBuild(const Project& project) {
     if (m_waitingToBuild == project.getId()) {
         endWaiting();
     }
-    if (m_starting != nullptr) {
-        m_starting->command->stop(); // only the open project can have it
-        return;
-    }
-    if (m_task == nullptr || m_task->getProject() != &project) {
-        return;
-    }
-    if (m_task->isCompiling() || (m_runner != nullptr && m_runner->isRunning())) {
+    const bool isCompiled = m_task != nullptr && m_task->isCompiling() && m_task->getProject() == &project; // one file
+    if (isCompiled || (m_build != nullptr && m_build->project == project.getId())) {
         killProcess();
     }
 }
 
 void CompilerManager::shutDown() {
     killProcess();
-    m_starting.reset();
     m_runner.reset();
     m_task.reset();
+    m_build.reset();
 }
 
 // ---------------------------------------------------------------------------
@@ -687,7 +778,7 @@ void CompilerManager::goToError(const int line, const wxString& fileName) const 
 // ---------------------------------------------------------------------------
 
 auto CompilerManager::getActiveProject(const ProjectBase::Capability action) const -> ProjectBase* {
-    if (m_waitingToBuild || m_starting != nullptr || (m_task && m_task->isRunning()) || (m_runner && m_runner->isRunning())) {
+    if (m_waitingToBuild || m_build != nullptr || (m_task && m_task->isRunning()) || (m_runner && m_runner->isRunning())) {
         return nullptr;
     }
     auto* project = m_ctx.getWorkspaceManager().getActiveProject();
@@ -728,69 +819,92 @@ auto CompilerManager::checkFlags(const Project& project) const -> bool {
     std::ranges::transform(settings.targets, std::back_inserter(flags), [](const BuildTarget& target) { return target.settings.flags; });
     for (const auto& text : flags) {
         if (const auto problem = describeRefusedFlag(text, m_ctx.getConfigManager().locale()); !problem.empty()) {
-            showBuildProblem(problem);
+            showBuildProblem(project, problem);
             return false;
         }
     }
     return true;
 }
 
-auto CompilerManager::isReadable(const wxString& unreadable) const -> bool {
+auto CompilerManager::isReadable(const Project& project, const wxString& unreadable) const -> bool {
     if (!unreadable.empty()) {
-        showBuildProblem(wxString::Format(m_ctx.tr("project.build.unreadable"), unreadable));
+        showBuildProblem(project, wxString::Format(m_ctx.tr("project.build.unreadable"), unreadable));
     }
     return unreadable.empty();
 }
 
-auto CompilerManager::isOneCall(const Project& project, const ProjectSources& sources) -> bool {
-    return project.getBuildSettings().oneCall || sources.modules.size() == 1;
+auto CompilerManager::ensureMainFiles(Project& open, const std::vector<const Project*>& projects) const -> bool {
+    return std::ranges::all_of(projects, [&](const Project* project) {
+        const auto modules = project->getModules();
+        const bool isKnown = project->getBuildSettings().type != BuildSettings::OutputType::Executable || project->getMainFile(modules) != nullptr;
+        if (isKnown || modules.empty()) {
+            return true;
+        }
+        if (project == &open) {
+            return askMainFile(open, modules);
+        }
+        showBuildProblem(*project, m_ctx.tr("project.build.noMainFile"));
+        return false;
+    });
 }
 
-auto CompilerManager::findSources(Project& project) const -> std::optional<ProjectSources> {
+auto CompilerManager::findSources(const Project& project, const bool mayBeOneCall) const -> std::optional<ProjectSources> {
     ProjectSources sources { .modules = project.getModules() };
     const auto& modules = sources.modules;
     if (modules.empty()) {
-        showBuildProblem(m_ctx.tr("project.build.noModules"));
+        showBuildProblem(project, m_ctx.tr("project.build.noModules"));
         return std::nullopt;
     }
+    sources.isOneCall = project.getBuildSettings().oneCall || (mayBeOneCall && modules.size() == 1);
 
     const auto type = project.getBuildSettings().type;
     auto& main = sources.main;
     main = project.getMainFile(modules);
     if (main == nullptr && type == BuildSettings::OutputType::Executable) {
-        main = askMainFile(project, modules);
-        if (main == nullptr) {
-            return std::nullopt;
-        }
-    } else if (main == nullptr && type == BuildSettings::OutputType::DynamicLibrary) {
+        showBuildProblem(project, m_ctx.tr("project.build.noMainFile")); // a command has changed the files
+        return std::nullopt;
+    }
+    if (main == nullptr && type == BuildSettings::OutputType::DynamicLibrary) {
         main = modules.front(); // for fbc it is the first one, and there is no program to start
     }
-    if (main != nullptr && isOneCall(project, sources)) {
+    if (main != nullptr && sources.isOneCall) {
         if (const auto* clash = findNameClash(modules, *main)) {
-            showBuildProblem(wxString::Format(
-                m_ctx.tr("project.build.sameName"),
-                project.getRelativePath(*clash), project.getRelativePath(*main)
-            ));
+            showBuildProblem(project, wxString::Format(m_ctx.tr("project.build.sameName"), project.getRelativePath(*clash), project.getRelativePath(*main)));
             return std::nullopt;
         }
     }
 
     std::error_code ec;
-    const auto folder = project.getOutputPath(getSystem(project.getCompilerConfig(nullptr))).parent_path();
+    const auto system = getSystem(project.getCompilerConfig(nullptr));
+    const auto folder = project.getOutputPath(system).parent_path();
     std::filesystem::create_directories(folder, ec);
     if (ec) {
-        showBuildProblem(wxString::Format(m_ctx.tr("project.build.outputFolder"), toWxString(folder)));
+        showBuildProblem(project, wxString::Format(m_ctx.tr("project.build.outputFolder"), toWxString(folder)));
+        return std::nullopt;
+    }
+    // Before the command after the build, which may run the program.
+    if (const auto failed = copyUsedLibraries(project, system); !failed.empty()) {
+        showBuildProblem(project, wxString::Format(m_ctx.tr("project.build.notCopied"), toWxString(failed), toWxString(folder)));
         return std::nullopt;
     }
     return sources;
 }
 
-auto CompilerManager::lockBuild(const Project& project) const -> std::unique_ptr<wxSingleInstanceChecker> {
-    auto lock = lockBuildFolder(project.getBuildFolder());
-    if (lock == nullptr) {
-        showBuildProblem(m_ctx.tr("project.build.locked"));
+auto CompilerManager::lockBuild(const std::vector<const Project*>& projects) const -> std::vector<std::unique_ptr<wxSingleInstanceChecker>> {
+    std::vector<std::unique_ptr<wxSingleInstanceChecker>> locks;
+    std::unordered_set<wxString> folders;
+    for (const auto* project : projects) {
+        const auto folder = project->getBuildFolder();
+        if (!folders.insert(pathKey(folder)).second) {
+            continue; // projects in one folder can share it
+        }
+        locks.push_back(lockBuildFolder(folder));
+        if (locks.back() == nullptr) {
+            showBuildProblem(*project, m_ctx.tr("project.build.locked"));
+            return {};
+        }
     }
-    return lock;
+    return locks;
 }
 
 auto CompilerManager::getProcessCount() const -> std::size_t {
@@ -802,7 +916,7 @@ auto CompilerManager::defaultProcessCount() -> unsigned {
     return std::max(1U, std::thread::hardware_concurrency()); // 0 when unknown
 }
 
-auto CompilerManager::askMainFile(Project& project, const std::vector<const Project::Node*>& modules) const -> const Project::Node* {
+auto CompilerManager::askMainFile(Project& project, const std::vector<const Project::Node*>& modules) const -> bool {
     wxArrayString names;
     for (const auto* module : modules) {
         names.Add(toWxString(module->path.lexically_relative(project.getRoot()->path)));
@@ -815,11 +929,10 @@ auto CompilerManager::askMainFile(Project& project, const std::vector<const Proj
     );
     const auto id = project.getId();
     if (dlg.ShowModal() != wxID_OK || !isOpen(project, id)) {
-        return nullptr;
+        return false;
     }
-    const auto* main = modules[static_cast<std::size_t>(dlg.GetSelection())];
-    project.setMainFile(main);
-    return main;
+    project.setMainFile(modules[static_cast<std::size_t>(dlg.GetSelection())]);
+    return true;
 }
 
 auto CompilerManager::isOpen(const Project& project, const ProjectBase::Id id) const -> bool {
@@ -829,6 +942,11 @@ auto CompilerManager::isOpen(const Project& project, const ProjectBase::Id id) c
 
 void CompilerManager::showBuildProblem(const wxString& message) const {
     wxMessageBox(message, m_ctx.tr("project.build.title"), wxICON_EXCLAMATION | wxOK, m_ctx.getUIManager().getMainFrame());
+}
+
+void CompilerManager::showBuildProblem(const Project& project, const wxString& message) const {
+    const bool isOpenOne = m_ctx.getWorkspaceManager().getProject() == &project;
+    showBuildProblem(isOpenOne ? message : project.getName() + ":\n\n" + message);
 }
 
 auto CompilerManager::ensureSaved(Document& doc) const -> bool {
@@ -852,7 +970,13 @@ auto CompilerManager::ensureSaved(Document& doc) const -> bool {
 auto CompilerManager::ensureSaved(const Project& project) const -> bool {
     auto& docManager = m_ctx.getDocumentManager();
     auto docs = docManager.documentsInTabOrder();
-    std::erase_if(docs, [&project](const Document* doc) { return doc->getProject() != &project || !doc->isModified(); });
+    std::erase_if(docs, [&](const Document* doc) {
+        // The files of the others belong to no project here.
+        const bool isPart = doc->getProject() == &project || (!doc->isNew() && std::ranges::any_of(project.getDependencies()->projects, [doc](const auto& other) {
+            return other->findByPath(doc->getFilePath()) != nullptr;
+        }));
+        return !isPart || !doc->isModified();
+    });
     if (docs.empty()) {
         return true;
     }

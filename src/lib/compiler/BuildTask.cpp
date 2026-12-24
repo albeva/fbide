@@ -40,11 +40,6 @@ auto CompileJob::forFile(const wxString& source) -> CompileJob {
     };
 }
 
-auto fbide::makePathArgument(const std::filesystem::path& path, const std::filesystem::path& root) -> wxString {
-    const auto relative = path.lexically_relative(root);
-    return toWxString(relative.empty() ? path : relative); // empty: on another drive
-}
-
 auto fbide::makeOutputArguments(const Project& project, const FbcSystem& system) -> std::vector<wxString> {
     std::vector<wxString> arguments;
     switch (project.getBuildSettings().type) {
@@ -60,7 +55,79 @@ auto fbide::makeOutputArguments(const Project& project, const FbcSystem& system)
     arguments.emplace_back("-x");
     arguments.push_back(makePathArgument(project.getOutputPath(system), project.getRoot()->path));
     std::ranges::move(makeArguments(project.getTargetSettings(system), system.family), std::back_inserter(arguments));
+
+    const auto& root = project.getRoot()->path;
+    const auto used = project.getUsedLibraries(system);
+    for (const auto& file : used.linked) {
+        if (const auto extension = file.extension(); extension != ".so" && extension != ".dylib") {
+            arguments.push_back(makePathArgument(file, root));
+            continue;
+        }
+        // fbc refuses such a file, and only takes its name without `lib`.
+        arguments.insert(arguments.end(), { "-p", makePathArgument(file.parent_path(), root), "-l", toWxString(file.stem()).Mid(3) });
+    }
+    for (const auto& folder : used.folders) {
+        arguments.insert(arguments.end(), { "-p", makePathArgument(folder, root) });
+    }
+    const bool isUnix = system.family == FbcSystem::Family::Linux || system.family == FbcSystem::Family::FreeBSD;
+    if (isUnix && !used.dynamic.empty()) {
+        // Unlike Windows, these don't search the folder of the program without being told to.
+        arguments.insert(arguments.end(), { "-Wl", "-rpath=$ORIGIN" });
+    }
     return arguments;
+}
+
+auto fbide::copyUsedLibraries(const Project& project, const FbcSystem& system) -> std::filesystem::path {
+    namespace fs = std::filesystem;
+    const auto folder = project.getOutputPath(system).parent_path();
+    for (const auto& library : project.getUsedLibraries(system).dynamic) {
+        const auto copy = folder / library.filename();
+        std::error_code ec;
+        if (samePath(copy, library)) {
+            continue;
+        }
+        const auto size = FileState::of(library).size;
+        if (size != 0 && size == FileState::of(copy).size && hashFile(library) == hashFile(copy)) {
+            continue;
+        }
+        fs::copy_file(library, copy, fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            return library;
+        }
+        // Not every system does it. With a time from this build, the next one could not tell whether it changed.
+        fs::last_write_time(copy, fs::last_write_time(library, ec), ec);
+    }
+    return {};
+}
+
+auto fbide::findWrittenFiles(const std::vector<const Project*>& projects, const FbcSystem& system) -> std::vector<WrittenFile> {
+    std::vector<WrittenFile> files;
+    for (const auto* project : projects) {
+        for (const auto& file : { project->getOutputPath(system), project->getImportLibraryPath(system) }) {
+            if (!file.empty()) {
+                files.push_back({ .project = project, .path = file });
+            }
+        }
+    }
+    for (const auto* user : projects) {
+        const auto folder = user->getOutputPath(system).parent_path();
+        for (const auto& library : user->getUsedLibraries(system).dynamic) {
+            const auto owner = std::ranges::find_if(files, [&](const WrittenFile& file) { return samePath(file.path, library); });
+            files.push_back({ .project = owner->project, .path = folder / library.filename() });
+        }
+    }
+    return files;
+}
+
+auto fbide::findClash(const std::vector<WrittenFile>& files) -> std::optional<std::pair<WrittenFile, WrittenFile>> {
+    std::unordered_map<wxString, const WrittenFile*> seen;
+    for (const auto& file : files) {
+        const auto* first = seen.try_emplace(spellingKey(file.path), &file).first->second;
+        if (first->project != file.project) {
+            return std::pair { *first, file };
+        }
+    }
+    return std::nullopt;
 }
 
 auto CompileJob::forProject(
@@ -111,7 +178,8 @@ BuildTask::BuildTask(Context& ctx, ProjectBase& project, Document* source)
 , m_projectId(project.getId())
 , m_document(source)
 , m_config(project.getCompilerConfig(source))
-, m_report(ctx) {}
+, m_ownReport(ctx, project, source)
+, m_report(&m_ownReport) {}
 
 BuildTask::~BuildTask() {
     if (m_process != nullptr) {
@@ -217,7 +285,7 @@ void BuildTask::run(const wxString& executablePath, const wxString& directory, c
 
 void BuildTask::startCompiler(const CompileJob& job) {
     m_job = job;
-    m_report.start();
+    m_report->start();
 
     // Build command. The resolved config is captured at task construction
     // so a mid-build catalog change (e.g. user editing settings) cannot
@@ -231,7 +299,7 @@ void BuildTask::startCompiler(const CompileJob& job) {
     m_running = true;
     m_compiling = true;
     m_ctx.getUIManager().setCompilerState(UIState::Compiling);
-    setStatus("status.compiling");
+    m_report->showProgress(m_ctx.tr("status.compiling"));
 
     // The log has the version of the compiler. It is known already, or soon.
     m_ctx.getCompilerManager().askSystem(m_config, [] {});
@@ -255,7 +323,7 @@ void BuildTask::onCompileFinished(const ProcessResult& result) {
             outputText << line;
         }
         compilerLog().add(CompilerLogSection::CompilerOutput, outputText);
-        m_report.addMessages(readMessages(result.output, toFsPath(m_job.directory)), getProject() != nullptr);
+        m_report->addMessages(readMessages(result.output, toFsPath(m_job.directory)), getProject() != nullptr);
     }
 
     if (!result || (m_stopped && !m_job.commands.after.empty())) {
@@ -266,14 +334,14 @@ void BuildTask::onCompileFinished(const ProcessResult& result) {
     if (m_job.output.empty()) {
         endBuild();
         compilerLog().add(CompilerLogSection::CompileResult, m_ctx.tr("dialogs.log.successMessage"));
-        m_report.addSystemInfo(m_config);
+        m_report->addSystemInfo(m_config);
         showStatus(describeOutcome("project.build.checked"));
         return;
     }
 
     // Record the output before the command too, for Clean to know it when that fails.
     if (!m_job.commands.after.empty() && recordOutput(m_job)) {
-        m_command = std::make_unique<CommandRunner>(m_ctx, m_report, CommandRunner::When::After, [this](const wxString& failure) {
+        m_command = std::make_unique<CommandRunner>(m_ctx, *m_report, CommandRunner::When::After, [this](const wxString& failure) {
             m_command.reset();
             if (failure.empty()) {
                 onBuilt();
@@ -292,20 +360,38 @@ void BuildTask::endBuild() {
     m_ctx.getUIManager().setCompilerState(UIState::None);
     m_running = false;
     m_compiling = false;
-    m_lock.reset();
 }
 
 void BuildTask::onFailed(const wxString& outcome) {
     endBuild();
     compilerLog().add(CompilerLogSection::CompileResult, m_ctx.tr("dialogs.log.failureMessage"));
-    m_report.addSystemInfo(m_config);
+    m_report->addSystemInfo(m_config);
     showStatus(outcome);
     cleanupTempFiles();
+    if (m_onEnd) {
+        m_onEnd(false);
+    }
 }
 
 void BuildTask::onBuilt() {
     auto outcome = m_ctx.tr("dialogs.log.successMessage");
-    if (m_job.buildFolder.empty() || recordOutput(m_job)) {
+    const bool isMade = m_job.buildFolder.empty() || recordOutput(m_job);
+    if (!isMade && !m_isLast) { // the next project needs it
+        auto text = m_ctx.tr("project.build.noResult");
+        text.Replace("{file}", m_job.output);
+        text.Replace("{code}", "0");
+        m_report->addMessages({ { .severity = FbcSeverity::Error, .text = text } });
+        onFailed(describeOutcome("project.build.failed"));
+        return;
+    }
+    m_report->addOutput();
+    if (!m_isLast) {
+        m_running = false;
+        m_compiling = false;
+        m_onEnd(true);
+        return;
+    }
+    if (isMade) {
         auto generatedLine = m_ctx.tr("dialogs.log.generatedExecutable");
         generatedLine.Replace("{path}", m_compiledFile);
         outcome += "\n" + generatedLine;
@@ -314,8 +400,11 @@ void BuildTask::onBuilt() {
     }
     endBuild();
     compilerLog().add(CompilerLogSection::CompileResult, outcome);
-    m_report.addSystemInfo(m_config);
+    m_report->addSystemInfo(m_config);
     showStatus(describeOutcome("project.build.done"));
+    if (m_onEnd) {
+        m_onEnd(true);
+    }
     finishBuild();
 }
 
@@ -405,13 +494,9 @@ void BuildTask::kill() {
     }
 }
 
-void BuildTask::setStatus(const wxString& path) const {
-    showStatus(m_ctx.tr(path));
-}
-
 auto BuildTask::describeOutcome(const wxString& path) const -> wxString {
     const bool isProject = m_document == nullptr;
-    return isProject ? m_report.summary(m_ctx.tr(path)) : wxString {};
+    return isProject ? m_report->summary(m_ctx.tr(path)) : wxString {};
 }
 
 void BuildTask::showStatus(const wxString& text) const {

@@ -9,6 +9,7 @@
 #include <wx/sstream.h>
 #include "Project.hpp"
 #include "compiler/CompileCommand.hpp"
+#include "config/Value.hpp"
 #include "config/Version.hpp"
 #include "document/Document.hpp"
 #include "document/DocumentPath.hpp"
@@ -510,4 +511,28 @@ auto ProjectFile::write(const std::filesystem::path& path, const wxString& text)
     }
     out.Discard(); // a failed Commit leaves the temporary file behind
     return false;
+}
+
+auto fbide::describeLoadError(const ProjectFile::Error& error, const Value& locale) -> wxString {
+    const auto key = [&] -> const char* {
+        switch (error.kind) {
+        case ProjectFile::Error::Kind::Unreadable:
+            return "loadFailed";
+        case ProjectFile::Error::Kind::NotAProject:
+            return "notAProject";
+        case ProjectFile::Error::Kind::NewerFormat:
+            return "newerFormat";
+        case ProjectFile::Error::Kind::MergeConflict:
+            return "mergeConflict";
+        case ProjectFile::Error::Kind::InvalidEntry:
+            return "invalidEntry";
+        case ProjectFile::Error::Kind::UnknownFolder:
+            return "unknownFolder";
+        case ProjectFile::Error::Kind::NetworkPath:
+            return "networkPath";
+        }
+        return "";
+    }();
+    const auto message = locale.at("project.error").get_or(key, "");
+    return error.where.empty() ? message : message + "\n\n" + error.where;
 }

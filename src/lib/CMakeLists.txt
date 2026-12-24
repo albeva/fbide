@@ -117,6 +117,7 @@ target_sources(fbide_lib
     utils/PlatformTrash.cpp
     workspace/EphemeralProject.cpp
     workspace/Project.cpp
+    workspace/ProjectDependencies.cpp
     workspace/ProjectBase.cpp
     workspace/ProjectFile.cpp
     workspace/ProjectOptions.cpp
@@ -125,6 +126,7 @@ target_sources(fbide_lib
     workspace/ProjectSession.cpp
     workspace/WorkspaceManager.cpp
     workspace/settings/ProjectBuildPage.cpp
+    workspace/settings/ProjectDependenciesPage.cpp
     workspace/settings/ProjectGeneralPage.cpp
     workspace/settings/ProjectSettingsDialog.cpp
     workspace/settings/SettingsText.cpp
@@ -252,12 +254,14 @@ target_sources(fbide_lib
     workspace/BuildSettings.hpp
     workspace/EphemeralProject.hpp
     workspace/Project.hpp
+    workspace/ProjectDependencies.hpp
     workspace/ProjectBase.hpp
     workspace/ProjectFile.hpp
     workspace/ProjectOptions.hpp
     workspace/ProjectSession.hpp
     workspace/WorkspaceManager.hpp
     workspace/settings/ProjectBuildPage.hpp
+    workspace/settings/ProjectDependenciesPage.hpp
     workspace/settings/ProjectGeneralPage.hpp
     workspace/settings/ProjectSettingsDialog.hpp
     workspace/settings/SettingsText.hpp

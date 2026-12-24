@@ -17,7 +17,7 @@ its state and adds what the next one needs to know under [Notes](#notes).
 | [3B](#3b-build-runner) | Build runner, progress, new commands | done |
 | [3C](#3c-targets) | Targets instead of platforms and profiles | done |
 | [4](#4-commands-and-resources) | Commands and resources | done |
-| [5A](#5a-build-dependencies) | Build dependencies | open |
+| [5A](#5a-build-dependencies) | Build dependencies | done |
 | [5B](#5b-dependencies-in-the-tree) | Dependencies in the tree | open |
 
 The packages before 3C name layers, platforms and profiles. 3C has replaced these by targets, and the
@@ -284,7 +284,7 @@ src/multi.bas
 
 | What | Where |
 |---|---|
-| Start a build: which project or file, saving, questions, checks | `CompilerManager::build`, `buildProject`, `continueBuild`, `findSources` |
+| Start a build: which project or file, saving, questions, checks | `CompilerManager::build`, `buildProject`, `findSources` |
 | Command, folder and output of one `fbc` call | `CompileJob::forProject`, `forFile` (`compiler/BuildTask.hpp`) |
 | Arguments in place of `<$file>`, with quotes | `CompileCommand::makeProject` |
 | What the commands can do | `Project::getCapabilities`; `UIManager::syncBuildCommands` shows it |
@@ -307,7 +307,7 @@ For all packages:
 - The tree looks at the files once after several were saved: not at once, but as soon as the
   event loop runs again (`ProjectTreeView::onFileSaved`).
 
-For 5A: `-dll` also makes the import library `lib<name>.dll.a` next to the `.dll`. It is
+`-dll` also makes the import library `lib<name>.dll.a` next to the `.dll`. It is
 `LinkStep::importLibrary`.
 
 ### From 2A: combined settings and IntelliSense
@@ -315,7 +315,7 @@ For 5A: `-dll` also makes the import library `lib<name>.dll.a` next to the `.dll
 | What | Where |
 |---|---|
 | Combine a target with *Default* | `combineSettings` (`BuildSettings.hpp`). The only place that does it: `resolveSettings` calls it and replaces the tags, the dialog calls the parts `combineFlags` and `inheritedDefines` |
-| The settings of the project for its chosen target | `Project::getTargetSettings(system)` |
+| The settings of the project for its chosen target, with what it gets from the libraries it uses | `Project::getTargetSettings(system)` |
 | Arguments for `fbc` from that | `makeArguments`. Without `-lib`, `-dll` and `-x`, which `CompileJob::forProject` adds |
 | Refused flags | `findRefusedFlag`; `describeRefusedFlag` gives the text to show (`BuildFlags.hpp`) |
 | The system that the compiler builds for | `FbcSystem`. `CompilerManager::getSystem(configuration)` answers at once, `findSystem` returns null when it isn't known, `askSystem` asks the compiler |
@@ -336,13 +336,6 @@ For all packages:
 - `CompilerManager::waitForSystem` delays a build until the system is known. The UI is in the
   state `Compiling` meanwhile, and `m_task` is null or an old one.
 
-For 5A:
-
-- `getTargetSettings(system)` has `publicIncludes`, `publicDefines` and `libraries` combined and
-  with tags replaced. The paths are relative to the root of the project that has them.
-- `-l` wants the name without `lib` and extension, and `fbc` can't take one with a space.
-  Passing the path of the file as an argument works for `.a`, as `fbc` hands it to the linker.
-
 ### From 2B: settings dialog
 
 | What | Where |
@@ -350,6 +343,7 @@ For 5A:
 | The dialog, with copies of the settings and options that its pages edit | `ProjectSettingsDialog` (`workspace/settings/`) |
 | Page General | `ProjectGeneralPage` |
 | Page Build: list of targets, tabs | `ProjectBuildPage` |
+| Page Dependencies | `ProjectDependenciesPage` |
 | Table of the flags with a checkbox; functions that read, combine and change flags | `BuildFlags.hpp` |
 | Functions for lists, folders and names, without UI | `SettingsText.hpp` |
 | Button with an icon, as below the lists here and on the Compiler page | `Panel::iconButton` |
@@ -360,13 +354,11 @@ For all packages:
 
 - A new flag with a checkbox is one line in `kKnownFlags` and a text in
   `[project/settings/flags]`.
-- The project gets settings and options once, on OK. What has no field, such as the
-  dependencies, keeps its value.
+- The project gets settings and options once, on OK.
 - Page *Build* writes each change into the copies at once, so there is nothing to store when the
   user goes to another target. `select` shows all values of one.
-
-For 5A: a page is a `Panel` that gets the project and `m_settings`, added in
-`ProjectSettingsDialog::create`, with its `validate` and `apply` called in `applyChanges`.
+- A page is a `Panel` that gets the project and `m_settings`, added in
+  `ProjectSettingsDialog::create`, with its `validate` and `apply` called in `applyChanges`.
 
 ### From 3A: build plan and record
 
@@ -379,7 +371,7 @@ All in `src/lib/compiler/`, without processes and UI.
 | What the last build made | `BuildRecord::load`, `save` (`BuildRecord.hpp`) |
 | Folder for it, and the lock | `Project::getBuildFolder`, `lockBuildFolder` |
 | Text of a reason | `BuildReason::key` in the locale section `[project/build/reasons]`, with `{file}` |
-| Arguments that both ways to build share | `makeOutputArguments`, `makePathArgument` (`BuildTask.hpp`) |
+| Arguments that both ways to build share | `makeOutputArguments` (`BuildTask.hpp`), `makePathArgument` (`DocumentPath.hpp`) |
 | Tests with a real compiler | `BuildPlanFbcTests`, with its path in `FBIDE_TEST_FBC` |
 
 - `planBuild` and the two `finish` functions change the record, so call them on the UI thread and use
@@ -390,14 +382,9 @@ All in `src/lib/compiler/`, without processes and UI.
   the system. Only a debug build is slow at it.
 - After a build in one call the record of an earlier build in steps still fits its objects, but not
   the output. So going back links again.
-
-For 5A:
-
-- A file among the arguments of the link, such as `../engine/lib/libengine.a`, is watched by itself:
-  add it where `linkArguments` is made, before `findLibraries`. Then a changed library links again.
-- Build a dependency before calling `planBuild` for the project that uses it.
-- Each project has its own build folder, lock and record. The folder has the id of the target that is
-  chosen in that project, see *From 3C*.
+- A file among the arguments of the link, such as `../engine/lib/libengine.a`, is watched by itself. So a
+  project has to be built before `planBuild` is called for one that uses it.
+- Each project has its own build folder, lock and record. The folder has the id of the chosen target.
 
 ### From 3B: build runner
 
@@ -405,8 +392,9 @@ All in `src/lib/compiler/`.
 
 | What | Where |
 |---|---|
-| Order of a build: save, checks, lock, question about commands, Clean for Rebuild, command *before* | `CompilerManager::buildProject` |
-| The rest: modules, main file, then one call or steps | `CompilerManager::continueBuild` |
+| Order of a build: save, checks, main file, locks, question about commands, Clean for Rebuild | `CompilerManager::buildProject` |
+| Then for each project: command *before* | `CompilerManager::buildNext` |
+| The rest: modules, then one call or steps | `CompilerManager::continueBuild` |
 | Run the steps of a plan | `BuildRunner`. `next` starts what can be started, `onDone` gets each result, `finish` is the end of every build |
 | What Run starts after the build | `BuildTask::prepare` forgets the last program, `finishBuild` sets the new one and runs it. `m_task` exists for a build in steps, too |
 | Output list, jump to the first error, summary | `BuildReport` |
@@ -430,15 +418,6 @@ For all packages:
 - The command for the linker is limited on Windows: with names like `src/mod001.bas` it worked for 601
   modules, and not for 901. Resource files count as well. `BuildRunner::onLinked` explains the failure.
 
-For 5A:
-
-- `BuildRunner` builds one project and calls `onSuccess` at its end. A dependency can be built by one
-  runner after another: `onSuccess` is the last thing a runner does, but the runner is still on the
-  stack, so it must not be destroyed there. `BuildReport::start` empties the list and the log once per
-  report. So pass the same report on, as `continueBuild` does after a command.
-- `CompilerManager::findSources`, `lockBuild` and `clean` take a project, but `stopBuild` compares
-  with the project of `m_task`.
-- Clean and Rebuild act on the open project only.
 
 ### From 3C: targets
 
@@ -454,13 +433,6 @@ For 5A:
 - `flagsOff` only has flags of *Default* that a target turns off. A flag that is there but has no
   checkbox, as the file was edited by hand, works and is kept.
 
-For 5A:
-
-- A dependency is built with the target that has the same name as that of the project that uses it, or
-  with *Default*, and with the compiler configuration of that project. Look the target up by name
-  in `BuildSettings::targets`, and use `resolveSettings` with its id. The functions of `Project` above
-  need a parameter for the target then, and its `options.ini` doesn't count.
-
 ### From 4: commands and resources
 
 All in `src/lib/compiler/`.
@@ -470,7 +442,7 @@ All in `src/lib/compiler/`.
 | Commands, folder and variables for the chosen target | `BuildCommands::forProject` |
 | The question, and what was agreed to | `CompilerManager::mayRunCommands`, `askToRunCommands`, `isAgreed`, `rememberAgreed` |
 | Run a command | `CommandRunner`. Its callback gets the text for the status bar when it failed, and may destroy it |
-| A build whose command *before* runs | `CompilerManager::m_starting`. There is no new `m_task` yet |
+| The build of a project, from its first command to its end | `CompilerManager::m_build`. There is no new `m_task` while a command *before* runs |
 | Command *after* | `BuildRunner::onLinked`, `onCommandDone`; in one call `BuildTask::onCompileFinished`, `onBuilt` |
 | Resource scripts to compile | `findResources` (`BuildTask.hpp`), `Project::getResources` |
 | Files that a `.rc` uses | `findResourceFiles` (`ResourceScript.hpp`) |
@@ -482,13 +454,44 @@ All in `src/lib/compiler/`.
   between.
 - While *after* runs, and when it has failed, the record has the output with a command of 0. So Clean knows it, and the next build
   links again if FBIde ends.
-
-For 5A:
-
-- A dependency can have commands. They need the agreement for *its* project file. Ask for all projects
-  before the first one is built, so that nobody is asked in the middle of a build, and nothing runs after No.
-- `BuildCommands::forProject` uses the chosen target of the project and its compiler configuration. Both
-  are given by the project being built then.
-- `m_starting` and `onCommandDone` are for the open project: they compare its id and `BuildInputs`.
 - In a static library the resources of a `.rc` get lost (tested), as the linker takes only objects that
   something refers to. They are passed on anyway, as `fbc` does it in one call.
+
+### From 5A: build dependencies
+
+| What | Where |
+|---|---|
+| The projects that one needs, in the order in which they are built; the ones it uses directly; what is wrong | `ProjectDependencies` (`workspace/ProjectDependencies.hpp`), text with `describeProblem` |
+| Those of the open project | `Project::getDependencies`; `loadDependencies` reads them again, `refreshDependencies` only when a `.fbp` has changed |
+| What all projects of a build write, and two that write the same | `findWrittenFiles`, `findClash` (`BuildTask.hpp`) |
+| Paths on other computers, which FBIde doesn't touch by itself | `isNetworkPath` (`DocumentPath.hpp`); `getTargetSettings` with `isLookup` |
+| Libraries to link, their folders, dynamic libraries to copy | `Project::getUsedLibraries`; `copyUsedLibraries` (`BuildTask.hpp`) |
+| Public include folders and defines of the libraries | in `Project::getTargetSettings`, so builds, `DocumentManager::compilerInputs` and `getModules` have them |
+| One project after the other | `CompilerManager::ProjectBuild`, with `buildNext`, `continueBuild`, `onProjectBuilt`, `endBuild` |
+| Tests | `ProjectDependenciesTests` (unit); `ProjectDependencyTests`, `ProjectDependencyFbcTests`, `ProjectDependenciesPageTests` (`tests/ui`) |
+
+- `m_build` lives from the first step to the end, also for a project without dependencies. `BuildRunner` and
+  `BuildTask` only refer to its report, and tell its end by `onProjectBuilt`. The next project starts by
+  `CallAfter`, as the runner is still on the stack.
+- Only `CompilerManager::showBuildProblem` with a project names it, when it isn't the open one.
+- `isNetworkPath` has to see a path as it is written in the `.fbp`. A resolved one from a connected drive can
+  start with two slashes as well, and that is allowed.
+- `#include "//server/x.bi"` in a source that is open still makes FBIde look there, as it always did:
+  `resolveInclude` in `IntellisenseService.cpp`. The search for modules doesn't, as it only looks for files of
+  the project.
+- `OutputConsole` keeps the path of each row, as the text is only for reading.
+- Not tested: linking with `.so` and `.dylib`, and starting such a program.
+
+For 5B:
+
+- The projects in `getDependencies` are copies as they are on disk, with target and compiler configuration of
+  the open project. They are `const`, and are replaced by each `loadDependencies`: hold the `shared_ptr` while
+  you use one, and keep no pointer to its nodes. For editing, a dependency has to be a project of its own.
+- A file of a dependency that is open counts as a standalone document now. So Compile builds the file alone, and
+  IntelliSense has no settings for it. `DocumentManager::compilerInputs` and `CompilerManager::ensureSaved`
+  are the places that ask to which project a document belongs. `ensureSaved` finds files of a dependency by
+  their path.
+- When a dependency is changed in FBIde, the open project has to call `loadDependencies`, and then
+  `CompilerManager::refreshConfigurationCombo`, or IntelliSense sees it only with the next build.
+- `ProjectDependencies::problems` has what the tree can show as missing: the last of `files` can't be read
+  when there is an `error`.

@@ -13,6 +13,7 @@ namespace fbide {
 class Context;
 class Project;
 class ProjectBuildPage;
+class ProjectDependenciesPage;
 class ProjectGeneralPage;
 
 /// Modal dialog for per-project settings — a notebook of setting pages. Edits
@@ -40,6 +41,7 @@ private:
     Unowned<wxNotebook> m_notebook;            ///< Tab notebook owning the pages.
     Unowned<ProjectGeneralPage> m_generalPage; ///< General tab.
     Unowned<ProjectBuildPage> m_buildPage;     ///< Build tab.
+    Unowned<ProjectDependenciesPage> m_dependenciesPage; ///< Dependencies tab.
 };
 
 } // namespace fbide

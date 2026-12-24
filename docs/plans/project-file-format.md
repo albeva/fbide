@@ -164,8 +164,9 @@ Read and written into `BuildSettings` (`src/lib/workspace/BuildSettings.hpp`).
 ### `[dependencies]`
 
 `<id>=<path of a .fbp>`, one line per project that must be built first. The path is
-relative to the project root and may lead out of it, or it is absolute. The id is made
-like that of a file. Lines are ordered by path. The same path is listed once, and the
+relative to the project root, with `/`, and may lead out of it. It is absolute only for a project on another
+drive. One that starts with two slashes or backslashes, in any mix, is on another computer: it is kept, but
+FBIde never looks there and can't build the project. The id is made like that of a file. Lines are ordered by path. The same path is listed once, and the
 first one read is kept.
 
 ### `[options/<id>]`
@@ -238,6 +239,7 @@ says what is wrong and names the line or section:
 | `MergeConflict` | conflict markers are left in the file |
 | `InvalidEntry` | malformed id, id used twice, name that is not a single path component, file and folder with the same path, dependency without a path, target without a name or with the id `default`, `session` that is outside the project or the `.fbp` itself |
 | `UnknownFolder` | entries under a folder id that is not in the project |
+| `NetworkPath` | only for a dependency: its path starts with two slashes, so it isn't read |
 
 Two branches may add the same folder or file, each with its own id. After a merge
 the folders are joined into one and the file is listed once; the first id read is

@@ -23,6 +23,9 @@ namespace fbide {
 /// that isn't possible because it is on another drive.
 [[nodiscard]] auto relativeFolder(const std::filesystem::path& root, const std::filesystem::path& folder) -> wxString;
 
+/// The same for a file.
+[[nodiscard]] auto relativeFile(const std::filesystem::path& root, const std::filesystem::path& file) -> wxString;
+
 /// Whether a file or folder can have this `name`, on any system.
 [[nodiscard]] auto isValidFileName(const wxString& name) -> bool;
 

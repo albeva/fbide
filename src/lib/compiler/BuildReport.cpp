@@ -12,11 +12,13 @@
 #include "app/Context.hpp"
 #include "document/Document.hpp"
 #include "document/DocumentManager.hpp"
+#include "document/DocumentPath.hpp"
 #include "editor/Editor.hpp"
 #include "ui/CompilerLog.hpp"
 #include "ui/OutputConsole.hpp"
 #include "ui/UIManager.hpp"
 #include "utils/PathConversions.hpp"
+#include "workspace/Project.hpp"
 using namespace fbide;
 
 auto fbide::describeTime(const std::chrono::steady_clock::time_point start) -> wxString {
@@ -46,6 +48,23 @@ auto fbide::readMessages(const wxArrayString& lines, const std::filesystem::path
     return messages;
 }
 
+BuildReport::BuildReport(Context& ctx, const ProjectBase& project, const Document* source)
+: m_ctx(&ctx)
+, m_isStandalone(project.isEphemeral()) {
+    if (!m_isStandalone) {
+        m_folder = static_cast<const Project&>(project).getRoot()->path;
+    } else if (source != nullptr) {
+        m_folder = source->getFilePath().parent_path();
+    }
+}
+
+auto BuildReport::shownPath(const std::filesystem::path& file) const -> wxString {
+    if (file.empty() || (m_isStandalone && !underPath(file, m_folder))) {
+        return toWxString(file);
+    }
+    return wxString::FromUTF8(toUtf8(toFsPath(makePathArgument(file, m_folder))));
+}
+
 void BuildReport::start() {
     if (std::exchange(m_started, true)) {
         return;
@@ -72,7 +91,7 @@ void BuildReport::addMessages(std::vector<FbcMessage> messages, const bool mayJu
         for (auto& message : messages) {
             m_errors += message.severity == FbcSeverity::Error ? 1 : 0;
             m_warnings += message.severity == FbcSeverity::Warning ? 1 : 0;
-            console.addItem(message);
+            console.addItem(message, shownPath(message.file));
             if (!target && message.severity == FbcSeverity::Error && message.line != -1) {
                 target = std::move(message);
             }
@@ -95,7 +114,11 @@ void BuildReport::addSystemInfo(const ResolvedCompilerConfig& config) const {
     m_ctx->getUIManager().getCompilerLog().add(CompilerLogSection::SystemInfo, info);
 }
 
-auto BuildReport::summary(const wxString& title, const std::size_t compiled) const -> wxString {
+void BuildReport::showProgress(const wxString& text) const {
+    m_ctx->getUIManager().getMainFrame()->SetStatusText(m_project.empty() ? text : m_project + ": " + text);
+}
+
+auto BuildReport::summary(const wxString& title, const bool withFiles) const -> wxString {
     wxString counts;
     const auto add = [&](const std::size_t count, const char* one, const char* many) {
         if (count != 0) {
@@ -104,7 +127,7 @@ auto BuildReport::summary(const wxString& title, const std::size_t compiled) con
             counts += (counts.empty() ? ": " : ", ") + text;
         }
     };
-    add(compiled, "file", "files");
+    add(withFiles ? m_compiled : 0, "file", "files");
     add(m_errors, "error", "errors");
     add(m_warnings, "warning", "warnings");
     return title + counts + " (" + describeTime(m_start) + ")";

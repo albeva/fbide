@@ -22,12 +22,12 @@ public:
     /// Set up columns and event handlers. Call after construction.
     void create();
 
-    /// Add a row. Errors and warnings get an icon. Values that the message
-    /// doesn't have leave their column blank.
-    void addItem(const FbcMessage& message);
+    /// Add a row that shows `file` for the file of the message. Errors and warnings get an icon.
+    /// Values that the message doesn't have leave their column blank.
+    void addItem(const FbcMessage& message, const wxString& file);
 
     /// Clear all items.
-    void clear() { DeleteAllItems(); }
+    void clear();
 
 private:
     /// List row activated — jump to the error's source location.
@@ -36,7 +36,8 @@ private:
     /// When user right clicks on the console, open compile log
     void onRightClick(wxListEvent&);
 
-    Context& m_ctx; ///< Application context.
+    Context& m_ctx;                             ///< Application context.
+    std::vector<std::filesystem::path> m_files; ///< The file of each row, as its text is made for people.
 
     wxDECLARE_EVENT_TABLE();
 };
