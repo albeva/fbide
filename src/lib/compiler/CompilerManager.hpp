@@ -9,6 +9,8 @@
 #include "workspace/Project.hpp"
 
 namespace fbide {
+struct BuildCommands;
+class BuildReport;
 class BuildRunner;
 class BuildTask;
 class CompilerConfigCatalog;
@@ -24,7 +26,8 @@ class FbcAsyncDetect;
 /**
  * Owns FBIde's relationship with `fbc`: the compile / run / quickrun
  * commands, the compiler probe, and the single in-flight `BuildTask`. For a
- * project that is built in steps there is a `BuildRunner` as well.
+ * project that is built in steps there is a `BuildRunner` as well. While the command
+ * before the build of a project runs, there is only a `ProjectBuild`.
  *
  * **Owns:** the current `m_task` and `m_runner`.
  * **Owned by:** `Context`.
@@ -215,6 +218,19 @@ private:
     void build(ProjectBase::Capability action);
     void buildProject(Project& project, ProjectBase::Capability action);
 
+    /// A build of the open project that has started, until `m_task` has it.
+    struct ProjectBuild;
+
+    /// Build `project` after the command before the build, if it has one. Returns false when the user
+    /// cancelled, or was told why it can't be built.
+    auto continueBuild(Project& project, ProjectBuild build) -> bool;
+
+    /// The command before the build has ended, see `CommandRunner::Callback`.
+    void onCommandDone(const wxString& failure);
+
+    /// Whether the commands of the build of `project` may run. Asks the user when one is new.
+    [[nodiscard]] auto mayRunCommands(const Project& project, const BuildCommands& commands) const -> bool;
+
     /// Whether `project` is built with a single call of fbc.
     [[nodiscard]] static auto isOneCall(const Project& project, const ProjectSources& sources) -> bool;
 
@@ -237,11 +253,10 @@ private:
     /// Leave the state that `waitForSystem` shows. False when it isn't waiting.
     auto endWaiting() -> bool;
 
-    /// Do what has to happen before `project` is built: check it, save its files,
-    /// create the folder for the output. Asks for the main file when there is no
-    /// telling. Returns nullopt when the user cancelled, or was told why it can't
-    /// be built.
-    [[nodiscard]] auto prepareProject(Project& project) const -> std::optional<ProjectSources>;
+    /// Find what to compile, and create the folder for the output. Asks for the main
+    /// file when there is no telling. Returns nullopt when the user cancelled, or was
+    /// told why `project` can't be built.
+    [[nodiscard]] auto findSources(Project& project) const -> std::optional<ProjectSources>;
 
     /// Whether the settings of `project` have no flag that breaks a build. Tells
     /// the user about one.
@@ -313,6 +328,7 @@ private:
     std::unique_ptr<BuildTask> m_task;                ///< In-flight task (`nullptr` when idle).
     std::unique_ptr<BuildRunner> m_runner;            ///< Compiles for `m_task` when a project is built in steps.
     std::optional<ProjectBase::Id> m_waitingToBuild;  ///< Project of `waitForSystem`, while it waits.
+    std::unique_ptr<ProjectBuild> m_starting;         ///< While its command before the build runs.
 #ifdef __WXMSW__
     std::unique_ptr<FbcAsyncDetect> m_detect;         ///< In-flight first-run async fbc detection (detached on teardown).
 #endif

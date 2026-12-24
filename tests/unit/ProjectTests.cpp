@@ -595,8 +595,8 @@ TEST_F(ProjectTest, MoveClashFails) {
     auto project = makePersistent();
     auto* src = project.addFolder(project.getRoot(), "src").value();
     auto* lib = project.addFolder(project.getRoot(), "lib").value();
-    project.addFile(src, "foo.bas");
-    project.addFile(lib, "foo.bas"); // blocker at destination
+    std::ignore = project.addFile(src, "foo.bas");
+    std::ignore = project.addFile(lib, "foo.bas"); // blocker at destination
     auto* file = project.findByPath(rootDir() / "src" / "foo.bas");
     ASSERT_NE(file, nullptr);
     const auto result = project.moveNode(file, lib);
@@ -643,7 +643,7 @@ TEST_F(ProjectTest, RenameFolderUpdatesDescendantPaths) {
 TEST_F(ProjectTest, RenameClashReportsClash) {
     auto project = makePersistent();
     auto* fileA = project.addFile(project.getRoot(), "a.bas").value();
-    project.addFile(project.getRoot(), "b.bas");
+    std::ignore = project.addFile(project.getRoot(), "b.bas");
     const auto result = project.renameNode(fileA, "b.bas");
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error(), Project::Error::Clash);
@@ -711,10 +711,10 @@ TEST_F(ProjectTest, ChildrenStaySortedAfterEveryChange) {
 
 TEST_F(ProjectTest, ChildrenSortedFoldersFirstThenByName) {
     auto project = makePersistent();
-    project.addFile(project.getRoot(), "zebra.bas");
-    project.addFile(project.getRoot(), "apple.bas");
-    project.addFolder(project.getRoot(), "mango");
-    project.addFolder(project.getRoot(), "banana");
+    std::ignore = project.addFile(project.getRoot(), "zebra.bas");
+    std::ignore = project.addFile(project.getRoot(), "apple.bas");
+    std::ignore = project.addFolder(project.getRoot(), "mango");
+    std::ignore = project.addFolder(project.getRoot(), "banana");
     const auto& children = project.getRoot()->getFolder()->children;
     ASSERT_EQ(children.size(), 4U);
     // Folders first (name-sorted), then files (name-sorted).

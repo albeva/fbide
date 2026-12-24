@@ -23,17 +23,20 @@ target_sources(fbide_lib
     command/CommandEntry.cpp
     command/CommandManager.cpp
     compiler/AsyncProcess.cpp
+    compiler/BuildCommands.cpp
     compiler/BuildPlan.cpp
     compiler/BuildRecord.cpp
     compiler/BuildReport.cpp
     compiler/BuildRunner.cpp
     compiler/BuildTask.cpp
+    compiler/CommandRunner.cpp
     compiler/CompileCommand.cpp
     compiler/FbcDefines.cpp
     compiler/FbcOutput.cpp
     compiler/CompilerConfigCatalog.cpp
     compiler/CompilerManager.cpp
     compiler/FbcAutoDetect.cpp
+    compiler/ResourceScript.cpp
     compiler/RunCommand.cpp
     config/ConfigManager.cpp
     config/ConfigStrategy.cpp
@@ -149,15 +152,18 @@ target_sources(fbide_lib
     command/CommandId.hpp
     command/CommandManager.hpp
     compiler/AsyncProcess.hpp
+    compiler/BuildCommands.hpp
     compiler/BuildReport.hpp
     compiler/BuildRunner.hpp
     compiler/BuildTask.hpp
+    compiler/CommandRunner.hpp
     compiler/CompileCommand.hpp
     compiler/FbcDefines.hpp
     compiler/FbcOutput.hpp
     compiler/CompilerConfigCatalog.hpp
     compiler/CompilerManager.hpp
     compiler/FbcAutoDetect.hpp
+    compiler/ResourceScript.hpp
     compiler/QuoteUtils.hpp
     compiler/RunCommand.hpp
     config/ConfigManager.hpp

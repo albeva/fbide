@@ -8,6 +8,7 @@
 #include "pch.hpp"
 #include "BuildPlan.hpp"
 #include "BuildReport.hpp"
+#include "CommandRunner.hpp"
 
 namespace fbide {
 class AsyncProcess;
@@ -33,6 +34,8 @@ public:
         std::filesystem::path recordFile;
         std::unique_ptr<wxSingleInstanceChecker> lock; ///< See `lockBuildFolder`.
         ResolvedCompilerConfig config;                 ///< For the log.
+        BuildCommands commands;                        ///< The one after the build runs when something was linked.
+        BuildReport report;
         std::size_t processes = 1;                     ///< How many compilers may run at once.
     };
 
@@ -69,6 +72,8 @@ private:
     void onDone(const CompileStep* step, const ProcessResult& result);
     void onCompiled(const CompileStep& step, const ProcessResult& result, const wxString& time);
     void onLinked(const ProcessResult& result, const wxString& time);
+    /// The command after the build has ended, see `CommandRunner::Callback`.
+    void onCommandDone(const wxString& failure);
     void finish();
 
     /// Show the messages of a step. When it failed without any, say that it didn't make `file`.
@@ -87,12 +92,13 @@ private:
     Context& m_ctx;
     Job m_job;
     std::function<void()> m_onSuccess;
-    BuildReport m_report;
     wxTimer m_startTimer;         ///< Calls `next`, to start more compilers.
     std::vector<Active> m_active; ///< Oldest first.
     std::size_t m_started = 0;    ///< Number of modules, in the order of the plan.
     std::size_t m_compiled = 0;   ///< Number of those that succeeded.
     bool m_linked = false;        ///< The link was started.
+    std::unique_ptr<CommandRunner> m_command; ///< Runs after the link.
+    wxString m_commandFailure;                ///< What to show in the status bar when that failed.
     bool m_running = false;
     bool m_failed = false;
     bool m_halted = false;  ///< Start nothing more.

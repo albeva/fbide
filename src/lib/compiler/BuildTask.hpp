@@ -8,6 +8,7 @@
 #include "pch.hpp"
 #include "AsyncProcess.hpp"
 #include "BuildReport.hpp"
+#include "CommandRunner.hpp"
 #include "CompileCommand.hpp"
 #include "CompilerConfigCatalog.hpp"
 #include "workspace/Project.hpp"
@@ -28,12 +29,13 @@ struct CompileJob final {
     std::filesystem::path buildFolder {};
     std::filesystem::path importLibrary {}; ///< See `Project::getImportLibraryPath`.
     std::int64_t started = 0;               ///< See `startOneCall`. An older output isn't from this.
+    BuildCommands commands {};              ///< The one after the build runs when the output was made.
 
     /// Compile the standalone file `source` to an executable next to it.
     [[nodiscard]] static auto forFile(const wxString& source) -> CompileJob;
 
-    /// Compile `modules` and link them to the output of `project` for `system`. The
-    /// `main` module goes first, which is what makes it the main one. May be null.
+    /// Compile `modules`, and the resource scripts, and link them to the output of `project` for
+    /// `system`. The `main` module goes first, which is what makes it the main one. May be null.
     [[nodiscard]] static auto forProject(
         const Project& project, std::vector<const Project::Node*> modules, const Project::Node* main, const FbcSystem& system
     ) -> CompileJob;
@@ -45,6 +47,9 @@ struct CompileJob final {
 /// The arguments for making the output of `project` for `system`, but not the files to
 /// make it from: sources, or objects.
 [[nodiscard]] auto makeOutputArguments(const Project& project, const FbcSystem& system) -> std::vector<wxString>;
+
+/// The resource scripts to compile for `system`. Only Windows has a use for them.
+[[nodiscard]] auto findResources(const Project& project, const FbcSystem& system) -> std::vector<const Project::Node*>;
 
 /// The one of `modules` that has the same name as `main`, or null. In one call fbc
 /// looks at the name without folder and extension, and would take both for the main
@@ -84,8 +89,11 @@ public:
     /// The output was made: have the user's next Run start it, and run it now if that is wanted.
     void finishBuild();
 
-    /// Keep `lock` until the compiler has ended.
-    void hold(std::unique_ptr<wxSingleInstanceChecker> lock) { m_lock = std::move(lock); }
+    /// For a project: keep `lock` until the build has ended, and go on with `report`.
+    void take(std::unique_ptr<wxSingleInstanceChecker> lock, BuildReport report) {
+        m_lock = std::move(lock);
+        m_report = std::move(report);
+    }
 
     /// Do `job` asynchronously.
     void compile(const CompileJob& job);
@@ -99,7 +107,7 @@ public:
     /// Whether an async process is currently running.
     [[nodiscard]] auto isRunning() const -> bool { return m_running; }
 
-    /// Whether that is the compiler, not the program of the user.
+    /// Whether that builds something, and is not the program of the user.
     [[nodiscard]] auto isCompiling() const -> bool { return m_compiling; }
 
     /// Is this a quickrun task?
@@ -127,6 +135,15 @@ private:
     /// Handle compiler process completion.
     void onCompileFinished(const ProcessResult& result);
 
+    /// The compiler has succeeded, and so has the command after the build, if there is one.
+    void onBuilt();
+
+    /// The build has failed: show that, `outcome` in the status bar.
+    void onFailed(const wxString& outcome);
+
+    /// The build of what this has compiled has ended, whatever the result.
+    void endBuild();
+
     /// Handle run process completion.
     void onRunFinished(const ProcessResult& result);
 
@@ -139,11 +156,14 @@ private:
     /// Clean up temp files from quick run.
     void cleanupTempFiles();
 
+    void showStatus(const wxString& text) const;
+
     /// Set status bar text from a locale path.
     void setStatus(const wxString& path) const;
 
-    /// Show how the build of a project ended, `path` in the locale, with what it reported.
-    void showOutcome(const wxString& path) const;
+    /// How the build of a project ended, `path` in the locale, with what it reported. Nothing for
+    /// a standalone file.
+    [[nodiscard]] auto describeOutcome(const wxString& path) const -> wxString;
 
     /// Clear the status bar text (compile / run finished).
     void clearStatus() const;
@@ -156,7 +176,7 @@ private:
     BuildReport m_report;              ///< Output list and log.
     CompileJob m_job;                  ///< What is compiled.
     bool m_running = false;            ///< True while a process is in flight.
-    bool m_compiling = false;          ///< True while that is the compiler.
+    bool m_compiling = false;          ///< True while that is the compiler, or the command after the build.
     bool m_stopped = false;            ///< True when the user ended it.
     bool m_shouldRun = false;          ///< True when a successful compile should chain into run.
     bool m_isQuickRun = false;         ///< True for QuickRun (compile to temp file + run).
@@ -164,6 +184,7 @@ private:
     wxString m_runDirectory;           ///< Folder to run the compiled file in.
     Project::BuildInputs m_inputs;     ///< What a project is built with, to notice when that changes meanwhile.
     AsyncProcess* m_process = nullptr; ///< In-flight async process (self-deleting).
+    std::unique_ptr<CommandRunner> m_command; ///< The command after the build, while it runs.
     /// Keeps other FBIdes from building the project.
     std::unique_ptr<wxSingleInstanceChecker> m_lock;
 };

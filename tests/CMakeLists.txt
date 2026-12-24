@@ -18,6 +18,7 @@ add_executable(tests
     unit/AppearanceTests.cpp
     unit/AutoIndentTests.cpp
     unit/BasicTests.cpp
+    unit/BuildCommandsTests.cpp
     unit/BuildFlagsTests.cpp
     unit/BuildPlanTests.cpp
     unit/BuildSettingsTests.cpp
@@ -48,6 +49,7 @@ add_executable(tests
     unit/RunCommandTests.cpp
     unit/SymbolBrowserFilterTests.cpp
     unit/PpConditionalTests.cpp
+    unit/ResourceScriptTests.cpp
     unit/SettingsTextTests.cpp
     unit/SourceGraphTests.cpp
     unit/SymbolTableTests.cpp

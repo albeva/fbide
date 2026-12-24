@@ -16,7 +16,7 @@ its state and adds what the next one needs to know under [Notes](#notes).
 | [3A](#3a-build-plan) | Build plan and record | done |
 | [3B](#3b-build-runner) | Build runner, progress, new commands | done |
 | [3C](#3c-targets) | Targets instead of platforms and profiles | done |
-| [4](#4-commands-and-resources) | Commands and resources | open |
+| [4](#4-commands-and-resources) | Commands and resources | done |
 | [5A](#5a-build-dependencies) | Build dependencies | open |
 | [5B](#5b-dependencies-in-the-tree) | Dependencies in the tree | open |
 
@@ -284,7 +284,7 @@ src/multi.bas
 
 | What | Where |
 |---|---|
-| Start a build: which project or file, saving, questions, checks | `CompilerManager::build`, `buildProject`, `prepareProject` |
+| Start a build: which project or file, saving, questions, checks | `CompilerManager::build`, `buildProject`, `continueBuild`, `findSources` |
 | Command, folder and output of one `fbc` call | `CompileJob::forProject`, `forFile` (`compiler/BuildTask.hpp`) |
 | Arguments in place of `<$file>`, with quotes | `CompileCommand::makeProject` |
 | What the commands can do | `Project::getCapabilities`; `UIManager::syncBuildCommands` shows it |
@@ -302,7 +302,7 @@ For all packages:
   project (`InstanceHandler` refuses that only for a modal `wxDialog`). Use nothing of the
   project after a question before `CompilerManager::isOpen` says it is still there.
 - `BuildTask::getProject` compares the id too, as a new project can get the same address.
-- `AsyncProcess` has the output of a process only at its end, stdout before stderr. Each
+- `AsyncProcess::exec` has the output of a process only at its end, stdout before stderr. Each
   running process looks at its pipes every 10 ms, on the UI thread.
 - The tree looks at the files once after several were saved: not at once, but as soon as the
   event loop runs again (`ProjectTreeView::onFileSaved`).
@@ -360,14 +360,10 @@ For all packages:
 
 - A new flag with a checkbox is one line in `kKnownFlags` and a text in
   `[project/settings/flags]`.
-- The project gets settings and options once, on OK. What has no field, such as `before`, `after`
-  and the dependencies, keeps its value.
+- The project gets settings and options once, on OK. What has no field, such as the
+  dependencies, keeps its value.
 - Page *Build* writes each change into the copies at once, so there is nothing to store when the
   user goes to another target. `select` shows all values of one.
-
-For 4: a tab is a value in `ProjectBuildPage::Tab`, in the order of the tabs, and a function
-that calls `page()`. In it, `textRow` with `&TargetSettings::before` makes a field that is loaded,
-stored, bold when it is changed, and has the hint of *Default*. `reject` in `validate` shows a field.
 
 For 5A: a page is a `Panel` that gets the project and `m_settings`, added in
 `ProjectSettingsDialog::create`, with its `validate` and `apply` called in `applyChanges`.
@@ -395,15 +391,6 @@ All in `src/lib/compiler/`, without processes and UI.
 - After a build in one call the record of an earlier build in steps still fits its objects, but not
   the output. So going back links again.
 
-For 4:
-
-- Icons, manifests and other files that a `.rc` names are not in the output of `-showincludes`. So
-  phase 4 has to notice itself when they change.
-- Call `finishLink` after the command *after*, as that may change the output, for example by
-  packing it. Else the next build links again.
-- Objects of resource files go to `linkArguments` in `planBuild`. A `.rc` in the flags is passed to
-  the link only, where `fbc` compiles it each time.
-
 For 5A:
 
 - A file among the arguments of the link, such as `../engine/lib/libengine.a`, is watched by itself:
@@ -418,7 +405,8 @@ All in `src/lib/compiler/`.
 
 | What | Where |
 |---|---|
-| Order of a build: questions, lock, Clean for Rebuild, then one call or steps | `CompilerManager::buildProject` |
+| Order of a build: save, checks, lock, question about commands, Clean for Rebuild, command *before* | `CompilerManager::buildProject` |
+| The rest: modules, main file, then one call or steps | `CompilerManager::continueBuild` |
 | Run the steps of a plan | `BuildRunner`. `next` starts what can be started, `onDone` gets each result, `finish` is the end of every build |
 | What Run starts after the build | `BuildTask::prepare` forgets the last program, `finishBuild` sets the new one and runs it. `m_task` exists for a build in steps, too |
 | Output list, jump to the first error, summary | `BuildReport` |
@@ -439,15 +427,6 @@ For all packages:
 - Not tested on Linux and macOS: that Stop ends the children there. wxWidgets kills the process group,
   which `fbc` and its children share.
 
-For 4:
-
-- The command *before* belongs in front of `planBuild` in `buildProject`, as it may write sources. The
-  lock has to be held already. It is asynchronous, so the rest has to go on in its callback, where the
-  project may be gone or changed.
-- The command *after* belongs between a successful link and `finishLink`, in `BuildRunner::onLinked`.
-  *Up to date* has no link, so nothing runs then.
-- For a project in one call `BuildTask` needs both, too. Its `recordOutput` has to come after the
-  command *after*, else Clean doesn't recognise the output.
 - The command for the linker is limited on Windows: with names like `src/mod001.bas` it worked for 601
   modules, and not for 901. Resource files count as well. `BuildRunner::onLinked` explains the failure.
 
@@ -455,9 +434,9 @@ For 5A:
 
 - `BuildRunner` builds one project and calls `onSuccess` at its end. A dependency can be built by one
   runner after another: `onSuccess` is the last thing a runner does, but the runner is still on the
-  stack, so it must not be destroyed there. `BuildReport::start` empties the list and the log, which
-  must happen only once then.
-- `CompilerManager::prepareProject`, `lockBuild` and `clean` take a project, but `stopBuild` compares
+  stack, so it must not be destroyed there. `BuildReport::start` empties the list and the log once per
+  report. So pass the same report on, as `continueBuild` does after a command.
+- `CompilerManager::findSources`, `lockBuild` and `clean` take a project, but `stopBuild` compares
   with the project of `m_task`.
 - Clean and Rebuild act on the open project only.
 
@@ -475,15 +454,41 @@ For 5A:
 - `flagsOff` only has flags of *Default* that a target turns off. A flag that is there but has no
   checkbox, as the file was edited by hand, works and is kept.
 
-For 4:
-
-- `before` and `after` can differ per target, and *Default* is combined with each. So the safety
-  question depends on the target.
-- `FBIDE_TARGET` is the name of `Project::getTarget`, or `kDefaultTargetName` when that is null.
-
 For 5A:
 
 - A dependency is built with the target that has the same name as that of the project that uses it, or
   with *Default*, and with the compiler configuration of that project. Look the target up by name
   in `BuildSettings::targets`, and use `resolveSettings` with its id. The functions of `Project` above
   need a parameter for the target then, and its `options.ini` doesn't count.
+
+### From 4: commands and resources
+
+All in `src/lib/compiler/`.
+
+| What | Where |
+|---|---|
+| Commands, folder and variables for the chosen target | `BuildCommands::forProject` |
+| The question, and what was agreed to | `CompilerManager::mayRunCommands`, `askToRunCommands`, `isAgreed`, `rememberAgreed` |
+| Run a command | `CommandRunner`. Its callback gets the text for the status bar when it failed, and may destroy it |
+| A build whose command *before* runs | `CompilerManager::m_starting`. There is no new `m_task` yet |
+| Command *after* | `BuildRunner::onLinked`, `onCommandDone`; in one call `BuildTask::onCompileFinished`, `onBuilt` |
+| Resource scripts to compile | `findResources` (`BuildTask.hpp`), `Project::getResources` |
+| Files that a `.rc` uses | `findResourceFiles` (`ResourceScript.hpp`) |
+| Tests | `ProjectCommandTests` in `tests/ui/ProjectTreeTests.cpp`. With a file `order.txt` in the project, the program that plays `fbc` writes there what it was called for |
+
+- `isAgreed` compares texts from `textsToAgree`: a command with the values of its variables in one text. A
+  new variable has to be added in `BuildCommands::forProject` only.
+- The compiler of the configuration is checked before the files of the project, as *before* runs in
+  between.
+- While *after* runs, and when it has failed, the record has the output with a command of 0. So Clean knows it, and the next build
+  links again if FBIde ends.
+
+For 5A:
+
+- A dependency can have commands. They need the agreement for *its* project file. Ask for all projects
+  before the first one is built, so that nobody is asked in the middle of a build, and nothing runs after No.
+- `BuildCommands::forProject` uses the chosen target of the project and its compiler configuration. Both
+  are given by the project being built then.
+- `m_starting` and `onCommandDone` are for the open project: they compare its id and `BuildInputs`.
+- In a static library the resources of a `.rc` get lost (tested), as the linker takes only objects that
+  something refers to. They are passed on anyway, as `fbc` does it in one call.

@@ -69,23 +69,41 @@ auto readFile(const std::string& path) -> std::string {
     return { std::istreambuf_iterator(in), {} };
 }
 
+// Add a line to the file order.txt in the current folder, if a test has created it.
+void noteCall(const std::string& text) {
+    if (std::filesystem::exists("order.txt")) {
+        std::ofstream("order.txt", std::ios::app | std::ios::binary) << text << "\n";
+    }
+}
+
 // Plays the part of fbc for one module. The object is a copy of the source, so that the
 // linker knows it, too. The source says what happens:
 //   #include "file"  is listed for -showincludes
 //   'error           fails with a message for that line
 //   'warning         only gives a message
 //   'wait            creates "<source>.started", and goes on when "<source>.go" is there
+// For a resource script 'error has the form of GoRC, and an old object is an error as for fbc.
 auto compileModule(const std::vector<std::string>& arguments, const std::string& object) -> int {
     const auto& source = arguments.back();
+    const bool isResource = source.ends_with(".rc");
+    if (isResource && std::filesystem::exists(object)) {
+        return 1;
+    }
+    noteCall("compile " + source);
     const auto text = readFile(source);
     std::istringstream in(text);
     std::string line;
     int result = 0;
     for (int number = 1; std::getline(in, line); number++) {
+        std::erase(line, '\r');
         if (line.starts_with("#include ") && std::ranges::find(arguments, "-showincludes") != arguments.end()) {
             std::printf(" |  %s\n", line.substr(10, line.size() - 11).c_str());
         } else if (line == "'error") {
-            std::printf("%s(%d) error 1: broken\n", source.c_str(), number);
+            if (isResource) {
+                std::printf("\nError!\nLine %d of Resource Script (%s):-\nbroken\n\n", number, source.c_str());
+            } else {
+                std::printf("%s(%d) error 1: broken\n", source.c_str(), number);
+            }
             result = 1;
         } else if (line == "'warning") {
             std::printf("%s(%d) warning 1(0): doubtful\n", source.c_str(), number);
@@ -124,6 +142,7 @@ auto compile(const std::vector<std::string>& arguments) -> int {
         return compileModule(arguments, valueOf("-o", ""));
     }
     if (const auto output = valueOf("-x", ""); !output.empty()) {
+        noteCall("link");
         for (const auto& argument : arguments) {
             if (argument.ends_with(".o") && readFile(argument).contains("'gone")) {
                 std::printf("C:\\fb\\bin\\ld.exe: %s:fake:(.text+0x9): undefined reference to `gone'\n", argument.c_str());

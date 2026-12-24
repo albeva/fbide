@@ -82,6 +82,19 @@ void CompilerLog::add(const CompilerLogSection section, const wxString& text) {
 
 void CompilerLog::add(const wxString& title, const wxString& text) {
     m_sections.emplace_back(title, text);
+    renderSoon();
+}
+
+void CompilerLog::append(const wxString& text) {
+    if (m_sections.empty()) {
+        m_sections.emplace_back(wxString {}, text);
+    } else {
+        m_sections.back().second += "\n" + text;
+    }
+    renderSoon();
+}
+
+void CompilerLog::renderSoon() {
     if (IsShown() && !m_renderTimer.IsRunning()) {
         m_renderTimer.StartOnce(kRenderDelayMs);
     }
@@ -97,16 +110,26 @@ void CompilerLog::render() {
     long from = 0;
     long to = 0;
     m_output->GetSelection(&from, &to);
+    // Someone who went to the end wants to see what comes.
+    const bool follow = from == to && to != 0 && to == m_output->GetLastPosition();
 
     for (const auto& [title, text] : m_sections) {
         render(title, text);
     }
 
     m_sections.clear();
-    m_output->SetSelection(from, to); // appending text has moved it to the end
+    if (follow) {
+        m_output->SetInsertionPointEnd();
+    } else {
+        m_output->SetSelection(from, to); // appending text has moved it to the end
+    }
 }
 
 void CompilerLog::render(const wxString& title, const wxString& text) const {
+    if (title.empty()) {
+        m_output->AppendText(text + "\n");
+        return;
+    }
     if (not m_output->IsEmpty()) {
         m_output->AppendText('\n');
     }

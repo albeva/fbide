@@ -9,9 +9,13 @@
 #include "compiler/BuildTask.hpp"
 #include "compiler/CompilerConfigCatalog.hpp"
 #include "compiler/FbcOutput.hpp"
+#include "compiler/ResourceScript.hpp"
 #include "config/ConfigManager.hpp"
 #include "config/Value.hpp"
 #include "document/Document.hpp"
+#ifdef __WXMSW__
+#include <wx/msw/wrapwin.h>
+#endif
 
 using namespace fbide;
 namespace fs = std::filesystem;
@@ -124,6 +128,10 @@ protected:
                 std::vector<fs::path> includes;
                 for (const auto& include : m_includes[name]) {
                     includes.push_back(at(include));
+                }
+                if (step.isResource) {
+                    EXPECT_FALSE(fs::exists(step.object)); // else fbc fails
+                    includes = findResourceFiles(step.source, todo.directory);
                 }
                 writeFile(step.object, "object " + std::to_string(++m_count));
                 if (during) {
@@ -874,6 +882,57 @@ TEST_F(BuildPlanTests, OneBuildAtATime) {
     EXPECT_NE(lockBuildFolder(folder), nullptr);
 }
 
+TEST_F(BuildPlanTests, ResourceScripts) {
+    build();
+    write("res/app.ico", "icon 1");
+    auto* script = add("res/app.RC");
+    write("res/app.RC", "A ICON res/app.ico");
+    EXPECT_EQ(build(), "res/app.RC: unknown; link: compiled res/app.RC");
+    EXPECT_EQ(build(), "");
+    write("res/app.ico", "icon 2");
+    EXPECT_EQ(build(), "res/app.RC: changed res/app.ico; link: compiled res/app.RC");
+    changeTime("res/app.ico", 100s);
+    EXPECT_EQ(build(), "");
+    fs::remove(at("res/app.ico"));
+    EXPECT_EQ(build(), "res/app.RC: missing res/app.ico; link: compiled res/app.RC");
+
+    // It is the last object, and compiled without what is for sources only.
+    BuildRecord none;
+    const auto all = plan(none);
+    EXPECT_FALSE(all.compile.back().command.Contains("-showincludes"));
+    EXPECT_TRUE(all.link->command.Matches("*b-*.o*app-*.o*"));
+
+    script->excluded = true;
+    EXPECT_EQ(build(), "link: command");
+    script->excluded = false;
+    m_project->setExcluded(script->parent, true);
+    EXPECT_EQ(build(), "");
+}
+
+TEST_F(BuildPlanTests, ResourceScriptsAreForWindows) {
+    add("app.rc");
+    const auto command = [&] {
+        const auto modules = m_project->getModules();
+        const auto job = CompileJob::forProject(*m_project, modules, m_project->getMainFile(modules), m_system);
+        return job.command.build(m_project->getCompilerConfig(nullptr), *m_config);
+    };
+    EXPECT_TRUE(command().EndsWith("app.rc\"") || command().EndsWith("app.rc")) << command();
+    m_system = { .name = "linux-x86_64", .family = FbcSystem::Family::Linux };
+    EXPECT_FALSE(command().Contains("app.rc")) << command();
+    EXPECT_EQ(build().find("app.rc"), std::string::npos);
+}
+
+TEST_F(BuildPlanTests, OtherCommands) {
+    changeSettings([](auto& settings) { settings.defaults.before = "one"; settings.defaults.after = "one"; });
+    build();
+    EXPECT_EQ(build(), "");
+    changeSettings([](auto& settings) { settings.defaults.before = "two"; });
+    EXPECT_EQ(build(), "");
+    changeSettings([](auto& settings) { settings.defaults.after = "two"; });
+    EXPECT_EQ(build(), "link: command"); // the command hasn't seen the output yet
+    EXPECT_EQ(build(), "");
+}
+
 TEST_F(BuildPlanTests, ReasonsHaveATextInTheLocale) {
     wxFFileInputStream in(FBIDE_TEST_DATA_DIR "../../resources/ide/locales/en.ini");
     const wxFileConfig locale(in, wxConvUTF8);
@@ -936,7 +995,8 @@ protected:
             EXPECT_FALSE(result.starts_with("exit")) << step.command << "\n"
                                                      << result;
             const auto includes = parseFbcIncludes(m_output, todo.directory, step.source);
-            EXPECT_TRUE(finishCompile(todo, step, includes.files, record)) << step.command;
+            const auto files = step.isResource ? findResourceFiles(step.source, todo.directory) : includes.files;
+            EXPECT_TRUE(finishCompile(todo, step, files, record)) << step.command;
             done += name + " ";
         }
         if (todo.link) {
@@ -981,6 +1041,37 @@ TEST_F(BuildPlanFbcTests, Program) {
     EXPECT_NE(runProgram().find("main 6|"), std::string::npos);
     EXPECT_EQ(buildInSteps(), "");
 }
+
+#ifdef __WXMSW__
+TEST_F(BuildPlanFbcTests, ResourceScript) {
+    const auto countIcons = [&] {
+        auto* program = ::LoadLibraryExW(m_project->getOutputPath(m_system).c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE);
+        std::size_t count = 0;
+        const auto add = [](HMODULE, LPCWSTR, LPWSTR, const LONG_PTR data) -> BOOL {
+            ++*reinterpret_cast<std::size_t*>(data);
+            return TRUE;
+        };
+        ::EnumResourceNamesW(program, MAKEINTRESOURCEW(14), add, reinterpret_cast<LONG_PTR>(&count)); // RT_GROUP_ICON
+        ::FreeLibrary(program);
+        return count;
+    };
+    fs::copy_file(FBIDE_TEST_DATA_DIR "../../resources/images/fbide.ico", at("app.ico"));
+    add("res/app.rc");
+    write("res/app.rc", "#include \"res/more.rc2\"\r\nA ICON app.ico\r\n");
+    write("res/more.rc2", "B ICON \"app.ico\"\r\n");
+    EXPECT_EQ(buildInSteps(), "main.bas src/a.bas src/b.bas res/app.rc link");
+    EXPECT_EQ(countIcons(), 2U);
+    EXPECT_EQ(buildInSteps(), "");
+
+    write("res/more.rc2", "\r\n");
+    EXPECT_EQ(buildInSteps(), "res/app.rc link");
+    EXPECT_EQ(countIcons(), 1U);
+
+    write("res/more.rc2", "B ICON app.ico\r\nC ICON app.ico\r\n");
+    EXPECT_EQ(buildInOneCall(), "");
+    EXPECT_EQ(countIcons(), 3U);
+}
+#endif
 
 TEST_F(BuildPlanFbcTests, NamesWithSpacesAndOtherLetters) {
     const std::string name = "sp ace/\xC3\xBC (1).test.bas";

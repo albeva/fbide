@@ -18,6 +18,7 @@ namespace {
 constexpr int kTargetListWidth = 150;
 constexpr int kNameWidth = 150;
 constexpr int kFlagListWidth = 420;
+constexpr int kNoteWidth = 500; ///< Of a text that would make the dialog wider.
 constexpr int kFlagListHeight = 273;
 constexpr int kListHeight = 64; ///< Of a field for a list, four lines.
 
@@ -68,6 +69,7 @@ void ProjectBuildPage::create() {
             createFoldersTab();
             createLinkerTab();
             createOutputTab();
+            createCommandsTab();
         });
     });
     SetSizerAndFit(currentSizer()); // while everything is visible, so there is room for it
@@ -229,6 +231,17 @@ void ProjectBuildPage::createOutputTab() {
             listField("output.publicIncludes", { .value = &TargetSettings::publicIncludes, .isFolders = true }),
             listField("output.publicDefines", { .value = &TargetSettings::publicDefines }),
         };
+    });
+}
+
+void ProjectBuildPage::createCommandsTab() {
+    page(m_tabs, tr("commands.title"), [&] {
+        const auto before = textRow("commands.before", { .value = &TargetSettings::before });
+        const auto after = textRow("commands.after", { .value = &TargetSettings::after });
+        alignLabels({ before, after });
+        for (const auto* key : { "commands.note", "commands.variables" }) {
+            text(tr(key))->Wrap(FromDIP(kNoteWidth));
+        }
     });
 }
 

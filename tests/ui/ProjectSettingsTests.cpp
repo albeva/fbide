@@ -280,7 +280,7 @@ TEST_F(ProjectSettingsTests, NothingIsWrittenWithoutAChange) {
 }
 
 TEST_F(ProjectSettingsTests, CancelChangesNothing) {
-    const auto slug = m_ctx->getCompilerManager().catalog().createFromCanonical("Other");
+    std::ignore = m_ctx->getCompilerManager().catalog().createFromCanonical("Other");
     open(kFull);
     m_project->setOptions({ .target = settings().targets[1].id });
     const auto before = settings();
@@ -329,6 +329,8 @@ TEST_F(ProjectSettingsTests, EachFieldEndsUpInItsTarget) {
         text("output.name")->SetValue("snake");
         text("output.folder")->SetValue("bin/<$target>");
         text("output.runDir")->SetValue("data");
+        text("commands.before")->SetValue(" make \"<$target>\" & dir ");
+        text("commands.after")->SetValue("copy a b");
         text("compiler.others")->SetValue("-vec 2 -mt");
         tick("-exx");
         choose("type", 1);
@@ -342,6 +344,12 @@ TEST_F(ProjectSettingsTests, EachFieldEndsUpInItsTarget) {
         EXPECT_EQ(text("output.name")->GetValue(), "");
         EXPECT_EQ(text("compiler.others")->GetValue(), "");
         choose("linker.subsystem", 2);
+        EXPECT_EQ(text("commands.after")->GetHint(), "copy a b");
+        text("commands.after")->SetValue("copy a c");
+        EXPECT_TRUE(isBold("commands.after") && !isBold("commands.before"));
+        text("commands.before")->SetValue("copy a b");
+        text("commands.before")->SetValue(""); // as in Default again
+        EXPECT_FALSE(isBold("commands.before"));
         text("linker.libraries")->SetValue("gdi32");
         tick("-e");
         EXPECT_FALSE(box("-exx")->IsChecked());
@@ -375,6 +383,8 @@ TEST_F(ProjectSettingsTests, EachFieldEndsUpInItsTarget) {
         .linkerFlags = "--stats",
         .assemblerFlags = "-as",
         .cFlags = "-cc",
+        .before = "make \"<$target>\" & dir",
+        .after = "copy a b",
         .runDir = "data",
         .publicIncludes = { "inc" },
         .publicDefines = { "PUB" },
@@ -383,7 +393,7 @@ TEST_F(ProjectSettingsTests, EachFieldEndsUpInItsTarget) {
         {
             .id = settings().targets[0].id,
             .name = "Win GUI",
-            .settings = { .subsystem = TargetSettings::Subsystem::Gui, .libraries = { "gdi32" }, .flags = "-e" },
+            .settings = { .subsystem = TargetSettings::Subsystem::Gui, .libraries = { "gdi32" }, .flags = "-e", .after = "copy a c" },
         },
         {
             .id = settings().targets[1].id,

@@ -18,7 +18,8 @@ struct ResolvedCompilerConfig;
 [[nodiscard]] auto describeTime(std::chrono::steady_clock::time_point start) -> wxString;
 
 /// The messages in `lines`, which a compiler wrote that ran in `directory`. Those about a
-/// file that isn't there have the whole line as text. Leaves out empty lines.
+/// file that isn't there have the whole line as text. Leaves out empty lines. Knows those of
+/// resource compilers, too.
 [[nodiscard]] auto readMessages(const wxArrayString& lines, const std::filesystem::path& directory) -> std::vector<FbcMessage>;
 
 /// Shows the user how one build goes: its messages in the output list, the versions in
@@ -26,9 +27,10 @@ struct ResolvedCompilerConfig;
 class BuildReport final {
 public:
     explicit BuildReport(Context& ctx)
-    : m_ctx(ctx) {}
+    : m_ctx(&ctx) {}
 
-    /// Empty the output list and the log.
+    /// Empty the output list and the log. Does nothing when the build has started already, which is
+    /// so after a command before it.
     void start();
 
     /// Show messages that belong together. Jumps to the first error of the build, unless
@@ -53,7 +55,8 @@ private:
     };
     [[nodiscard]] auto currentPlace() const -> Place;
 
-    Context& m_ctx;
+    Context* m_ctx; ///< Never null. A pointer, as a report is assigned.
+    bool m_started = false;
     std::chrono::steady_clock::time_point m_start {};
     Place m_place {}; ///< At the start.
     bool m_jumped = false;

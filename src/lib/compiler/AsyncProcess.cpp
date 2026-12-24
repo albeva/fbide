@@ -5,6 +5,8 @@
 // https://github.com/albeva/fbide
 //
 #include "AsyncProcess.hpp"
+#include <chrono>
+#include <thread>
 #include <wx/mstream.h>
 #ifdef __WXMSW__
 #include <wx/msw/wrapwin.h>
@@ -16,6 +18,9 @@ namespace {
 /// the next one, so this is as short as timers on Windows get.
 constexpr int kReadIntervalMs = 10;
 
+/// How long to go on reading from a process that writes much, as a pipe only holds some KB.
+constexpr auto kReadTime = std::chrono::milliseconds(5);
+
 #ifdef __WXMSW__
 /// Below normal. Many compilers can run at the same time, and the UI has to react meanwhile.
 /// Elsewhere wxWidgets makes a higher priority of this, which only root may have.
@@ -26,6 +31,9 @@ constexpr unsigned kCompilerPriority = 40;
 /// can't block the UI.
 constexpr std::size_t kReadBlock = 65536;
 
+/// How often to read what is still in the pipes after a process has ended. They hold less than one block.
+constexpr int kLastBlocks = 100;
+
 auto readBlock(wxInputStream* stream, std::string& bytes) -> bool {
     if (stream == nullptr || !stream->CanRead()) {
         return false;
@@ -35,6 +43,34 @@ auto readBlock(wxInputStream* stream, std::string& bytes) -> bool {
     stream->Read(bytes.data() + size, kReadBlock); // returns what there is
     bytes.resize(size + stream->LastRead());
     return bytes.size() > size;
+}
+
+/// Where to cut `bytes`, a part of a line, so that a character of UTF-8 stays whole: before the last one.
+auto findCharacterEnd(const std::string_view bytes) -> std::size_t {
+    const auto last = std::ranges::find_if(bytes.rbegin(), bytes.rend(), [](const char ch) {
+        return (static_cast<unsigned char>(ch) & 0xC0U) != 0x80U;
+    });
+    const auto end = static_cast<std::size_t>(bytes.rend() - last);
+    return end > 1 ? end - 1 : bytes.size();
+}
+
+/// Decode a line of a shell or of a program that it runs. Each has its own idea of the encoding, so
+/// look at every line.
+auto decodeLine(std::string bytes) -> wxString {
+    std::erase(bytes, '\0'); // such as from UTF-16, which can be read without them
+    if (auto text = wxString::FromUTF8(bytes); !text.empty() || bytes.empty()) {
+        return text;
+    }
+#ifdef __WXMSW__
+    // The commands of cmd itself and many programs use the code page of the console, which isn't the
+    // one of Windows. Others use that, such as fbc, but nothing in the bytes tells.
+    const auto size = static_cast<int>(bytes.size());
+    std::wstring wide(bytes.size(), L'\0'); // never has more characters than bytes
+    wide.resize(static_cast<std::size_t>(::MultiByteToWideChar(CP_OEMCP, 0, bytes.data(), size, wide.data(), size)));
+    return wxString(wide);
+#else
+    return wxString::From8BitData(bytes.data(), bytes.size());
+#endif
 }
 
 #ifdef __WXMSW__
@@ -58,7 +94,7 @@ auto makeJob(const long pid) -> std::shared_ptr<void> {
 
 auto AsyncProcess::exec(const wxString& command, const wxString& workingDir, const bool redirect, Callback&& callback) -> AsyncProcess* {
     auto* self = new AsyncProcess(std::move(callback));
-    if (!self->exec(command, workingDir, redirect)) {
+    if (!self->exec(command, wxExecuteEnv { .cwd = workingDir, .env = {} }, redirect)) {
         // Launch failed: `self` already invoked the callback and deleted
         // itself. Hand back nullptr so the caller's pointer stays honest.
         return nullptr;
@@ -66,16 +102,33 @@ auto AsyncProcess::exec(const wxString& command, const wxString& workingDir, con
     return self;
 }
 
+auto AsyncProcess::execShell(
+    const wxString& command, const wxString& workingDir, wxEnvVariableHashMap variables, OutputCallback&& onOutput, Callback&& callback
+) -> AsyncProcess* {
+    auto* self = new AsyncProcess(std::move(callback));
+    self->m_onOutput = std::move(onOutput);
+    if (!self->exec(command, wxExecuteEnv { .cwd = workingDir, .env = std::move(variables) }, true)) {
+        return nullptr;
+    }
+    self->CloseOutput(); // its input
+    return self;
+}
+
 AsyncProcess::AsyncProcess(Callback&& callback)
 : wxProcess(nullptr)
 , m_callback(std::move(callback))
 , m_readTimer(this) {
-    Bind(wxEVT_TIMER, [this](wxTimerEvent&) { readPipes(); });
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+        const auto end = std::chrono::steady_clock::now() + kReadTime;
+        while (readPipes() && std::chrono::steady_clock::now() < end) {
+            std::this_thread::yield();
+        }
+    });
 }
 
 auto AsyncProcess::exec(
     const wxString& command,
-    const wxString& workingDir,
+    const wxExecuteEnv& env,
     const bool redirect
 ) -> bool {
     if (redirect) {
@@ -85,8 +138,6 @@ auto AsyncProcess::exec(
 #endif
     }
 
-    wxExecuteEnv env;
-    env.cwd = workingDir;
     const long pid = wxExecute(command, wxEXEC_ASYNC | wxEXEC_MAKE_GROUP_LEADER, this, &env);
 
     if (pid == 0) {
@@ -105,10 +156,11 @@ auto AsyncProcess::exec(
 }
 
 void AsyncProcess::detach() {
-    // Sever the termination callback. The callback captures its owner by
+    // Sever the callbacks. They capture their owner by
     // reference; once that owner is gone, a still-pending OnTerminate must
     // not touch it. The object still self-deletes on termination as usual.
     m_callback = nullptr;
+    m_onOutput = nullptr;
 }
 
 void AsyncProcess::kill() {
@@ -136,10 +188,16 @@ void AsyncProcess::OnTerminate(int /*pid*/, const int status) {
     result.launched = true;
 
     m_readTimer.Stop(); // the callback may run an event loop
-    while (readPipes()) {
+    // Not without end, as something that the process has started may still write.
+    for (int blocks = 0; blocks < kLastBlocks && readPipes(); blocks++) {
     }
-    addLines(m_stdout, result.output);
-    addLines(m_stderr, result.output);
+    if (m_onOutput) {
+        m_stdout += m_stderr; // only has something when the shell itself has failed
+        handOver(true);
+    } else {
+        addLines(m_stdout, result.output);
+        addLines(m_stderr, result.output);
+    }
 
     if (m_callback) {
         m_callback(std::move(result));
@@ -150,7 +208,35 @@ void AsyncProcess::OnTerminate(int /*pid*/, const int status) {
 auto AsyncProcess::readPipes() -> bool {
     const bool out = readBlock(GetInputStream(), m_stdout);
     const bool err = readBlock(GetErrorStream(), m_stderr);
+    if (out && m_onOutput) {
+        handOver(false);
+    }
     return out || err;
+}
+
+void AsyncProcess::handOver(const bool all) {
+    wxArrayString lines;
+    std::string_view rest { m_stdout };
+    while (!rest.empty()) {
+        auto end = rest.find_first_of("\r\n");
+        const bool complete = end != std::string_view::npos && (rest[end] == '\n' || end + 1 < rest.size());
+        if (!complete && !all && rest.size() < kReadBlock) {
+            break; // the rest of the line will come, or a "\n" after the "\r"
+        }
+        const bool isCut = end == std::string_view::npos;
+        if (isCut) {
+            end = all ? rest.size() : findCharacterEnd(rest);
+        }
+        lines.Add(decodeLine(std::string(rest.substr(0, end))));
+        rest.remove_prefix(end);
+        if (!isCut) {
+            rest.remove_prefix(rest.starts_with("\r\n") ? 2 : 1);
+        }
+    }
+    m_stdout.erase(0, m_stdout.size() - rest.size());
+    if (!lines.empty()) {
+        m_onOutput(lines);
+    }
 }
 
 void AsyncProcess::addLines(const std::string& bytes, wxArrayString& output) {

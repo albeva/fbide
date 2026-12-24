@@ -8,6 +8,7 @@
 #include <cmake/config.hpp>
 #include "CompilerManager.hpp"
 #include "FbcDefines.hpp"
+#include "ResourceScript.hpp"
 #include "app/Context.hpp"
 #include "document/Document.hpp"
 #include "document/DocumentManager.hpp"
@@ -25,8 +26,13 @@ auto fbide::describeTime(const std::chrono::steady_clock::time_point start) -> w
 
 auto fbide::readMessages(const wxArrayString& lines, const std::filesystem::path& directory) -> std::vector<FbcMessage> {
     std::vector<FbcMessage> messages;
-    for (const auto& line : lines) {
+    for (std::size_t index = 0; index < lines.size(); index++) {
+        const auto& line = lines[index];
         if (line.empty()) {
+            continue;
+        }
+        if (auto found = takeResourceMessage(lines, index, directory)) {
+            messages.push_back(std::move(*found));
             continue;
         }
         auto message = parseFbcLine(line, directory);
@@ -41,7 +47,10 @@ auto fbide::readMessages(const wxArrayString& lines, const std::filesystem::path
 }
 
 void BuildReport::start() {
-    auto& ui = m_ctx.getUIManager();
+    if (std::exchange(m_started, true)) {
+        return;
+    }
+    auto& ui = m_ctx->getUIManager();
     ui.getOutputConsole().clear();
     ui.getCompilerLog().clear();
     m_start = std::chrono::steady_clock::now();
@@ -53,7 +62,7 @@ void BuildReport::addMessages(std::vector<FbcMessage> messages, const bool mayJu
         return;
     }
     // show console first, then populate it, otherwise glitches happen
-    auto& ui = m_ctx.getUIManager();
+    auto& ui = m_ctx->getUIManager();
     ui.showConsole(true);
 
     std::optional<FbcMessage> target;
@@ -71,26 +80,26 @@ void BuildReport::addMessages(std::vector<FbcMessage> messages, const bool mayJu
     }
     // Last, as opening the file can show a dialog, and other compilers may end meanwhile.
     if (target && mayJump && !std::exchange(m_jumped, true) && currentPlace() == m_place) {
-        m_ctx.getCompilerManager().goToError(target->line, toWxString(target->file));
+        m_ctx->getCompilerManager().goToError(target->line, toWxString(target->file));
     }
 }
 
 void BuildReport::addSystemInfo(const ResolvedCompilerConfig& config) const {
-    wxString info = m_ctx.tr("dialogs.log.fbidePrefix") + wxString(cmake::project.version);
-    if (const auto* system = m_ctx.getCompilerManager().findSystem(config); system != nullptr && !system->version.empty()) {
+    wxString info = m_ctx->tr("dialogs.log.fbidePrefix") + wxString(cmake::project.version);
+    if (const auto* system = m_ctx->getCompilerManager().findSystem(config); system != nullptr && !system->version.empty()) {
         info << "\n"
-             << m_ctx.tr("dialogs.log.fbcPrefix") + system->version;
+             << m_ctx->tr("dialogs.log.fbcPrefix") + system->version;
     }
     info << "\n"
-         << m_ctx.tr("dialogs.log.osPrefix") + wxGetOsDescription();
-    m_ctx.getUIManager().getCompilerLog().add(CompilerLogSection::SystemInfo, info);
+         << m_ctx->tr("dialogs.log.osPrefix") + wxGetOsDescription();
+    m_ctx->getUIManager().getCompilerLog().add(CompilerLogSection::SystemInfo, info);
 }
 
 auto BuildReport::summary(const wxString& title, const std::size_t compiled) const -> wxString {
     wxString counts;
     const auto add = [&](const std::size_t count, const char* one, const char* many) {
         if (count != 0) {
-            auto text = m_ctx.tr(wxString("project.build.") + (count == 1 ? one : many));
+            auto text = m_ctx->tr(wxString("project.build.") + (count == 1 ? one : many));
             text.Replace("{count}", std::to_string(count));
             counts += (counts.empty() ? ": " : ", ") + text;
         }
@@ -102,7 +111,7 @@ auto BuildReport::summary(const wxString& title, const std::size_t compiled) con
 }
 
 auto BuildReport::currentPlace() const -> Place {
-    const auto* document = m_ctx.getDocumentManager().getActive();
+    const auto* document = m_ctx->getDocumentManager().getActive();
     if (document == nullptr || document->getEditor() == nullptr) {
         return {};
     }

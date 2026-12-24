@@ -45,6 +45,7 @@ private:
         Folders,
         Linker,
         Output,
+        Commands,
     };
 
     /// A field for a text. When it is empty it has as a hint what is used instead: the
@@ -72,6 +73,7 @@ private:
     void createFoldersTab();
     void createLinkerTab();
     void createOutputTab();
+    void createCommandsTab();
     /// The list of checkboxes for `kKnownFlags`.
     void createFlagList();
 

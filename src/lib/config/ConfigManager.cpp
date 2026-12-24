@@ -207,10 +207,18 @@ auto ConfigManager::themesWriteDir() const -> wxString {
 }
 
 auto ConfigManager::historyPath() const -> fs::path {
+    return localPath("history.local.ini");
+}
+
+auto ConfigManager::agreedCommandsPath() const -> fs::path {
+    return localPath("commands.local.ini");
+}
+
+auto ConfigManager::localPath(const char* name) const -> fs::path {
     const auto& dir = m_readOnlyIde ? m_userDataDir : m_ideDir;
     std::error_code ec;
     fs::create_directories(dir, ec);
-    return dir / "history.local.ini";
+    return dir / name;
 }
 
 auto ConfigManager::themePath(const wxString& relPath) const -> wxString {

@@ -72,6 +72,7 @@ auto CompileJob::forProject(
 
     const auto& root = project.getRoot()->path;
     auto arguments = makeOutputArguments(project, system);
+    std::ranges::copy(findResources(project, system), std::back_inserter(modules));
     for (const auto* module : modules) {
         arguments.push_back(makePathArgument(module->path, root));
     }
@@ -83,6 +84,10 @@ auto CompileJob::forProject(
         .buildFolder = project.getBuildFolder(),
         .importLibrary = project.getImportLibraryPath(system),
     };
+}
+
+auto fbide::findResources(const Project& project, const FbcSystem& system) -> std::vector<const Project::Node*> {
+    return system.family == FbcSystem::Family::Windows ? project.getResources() : std::vector<const Project::Node*> {};
 }
 
 auto fbide::findNameClash(const std::vector<const Project::Node*>& modules, const Project::Node& main) -> const Project::Node* {
@@ -232,16 +237,11 @@ void BuildTask::startCompiler(const CompileJob& job) {
     m_ctx.getCompilerManager().askSystem(m_config, [] {});
     m_process = AsyncProcess::exec(cmdStr, job.directory, true, [&](const ProcessResult& result) {
         m_process = nullptr;
-        m_ctx.getUIManager().setCompilerState(UIState::None);
-        m_running = false;
-        m_compiling = false;
         onCompileFinished(result);
     });
 }
 
 void BuildTask::onCompileFinished(const ProcessResult& result) {
-    auto lock = std::move(m_lock); // until the output is recorded
-
     // Capture the compiler output verbatim and route it to the console.
     if (!result.output.empty()) {
         wxString outputText;
@@ -258,20 +258,52 @@ void BuildTask::onCompileFinished(const ProcessResult& result) {
         m_report.addMessages(readMessages(result.output, toFsPath(m_job.directory)), getProject() != nullptr);
     }
 
-    if (!result) {
-        compilerLog().add(CompilerLogSection::CompileResult, m_ctx.tr("dialogs.log.failureMessage"));
-        m_report.addSystemInfo(m_config);
-        showOutcome(m_stopped ? "project.build.stopped" : "project.build.failed");
-        cleanupTempFiles();
+    if (!result || (m_stopped && !m_job.commands.after.empty())) {
+        onFailed(describeOutcome(m_stopped ? "project.build.stopped" : "project.build.failed"));
         return;
     }
 
     if (m_job.output.empty()) {
+        endBuild();
         compilerLog().add(CompilerLogSection::CompileResult, m_ctx.tr("dialogs.log.successMessage"));
         m_report.addSystemInfo(m_config);
-        showOutcome("project.build.checked");
+        showStatus(describeOutcome("project.build.checked"));
         return;
     }
+
+    // Record the output before the command too, for Clean to know it when that fails.
+    if (!m_job.commands.after.empty() && recordOutput(m_job)) {
+        m_command = std::make_unique<CommandRunner>(m_ctx, m_report, CommandRunner::When::After, [this](const wxString& failure) {
+            m_command.reset();
+            if (failure.empty()) {
+                onBuilt();
+            } else {
+                std::ignore = recordOutput(m_job); // the command may have changed it
+                onFailed(failure);
+            }
+        });
+        m_command->start(m_job.commands);
+        return;
+    }
+    onBuilt();
+}
+
+void BuildTask::endBuild() {
+    m_ctx.getUIManager().setCompilerState(UIState::None);
+    m_running = false;
+    m_compiling = false;
+    m_lock.reset();
+}
+
+void BuildTask::onFailed(const wxString& outcome) {
+    endBuild();
+    compilerLog().add(CompilerLogSection::CompileResult, m_ctx.tr("dialogs.log.failureMessage"));
+    m_report.addSystemInfo(m_config);
+    showStatus(outcome);
+    cleanupTempFiles();
+}
+
+void BuildTask::onBuilt() {
     auto outcome = m_ctx.tr("dialogs.log.successMessage");
     if (m_job.buildFolder.empty() || recordOutput(m_job)) {
         auto generatedLine = m_ctx.tr("dialogs.log.generatedExecutable");
@@ -280,10 +312,10 @@ void BuildTask::onCompileFinished(const ProcessResult& result) {
     } else {
         m_compiledFile.clear(); // what has its name is not from this build
     }
-    lock.reset();
+    endBuild();
     compilerLog().add(CompilerLogSection::CompileResult, outcome);
     m_report.addSystemInfo(m_config);
-    showOutcome("project.build.done");
+    showStatus(describeOutcome("project.build.done"));
     finishBuild();
 }
 
@@ -368,17 +400,22 @@ void BuildTask::kill() {
     if (m_process != nullptr) {
         m_stopped = true;
         m_process->kill();
+    } else if (m_command != nullptr) {
+        m_command->stop();
     }
 }
 
 void BuildTask::setStatus(const wxString& path) const {
-    m_ctx.getUIManager().getMainFrame()->SetStatusText(m_ctx.tr(path));
+    showStatus(m_ctx.tr(path));
 }
 
-void BuildTask::showOutcome(const wxString& path) const {
-    // Nothing for a standalone file.
+auto BuildTask::describeOutcome(const wxString& path) const -> wxString {
     const bool isProject = m_document == nullptr;
-    m_ctx.getUIManager().getMainFrame()->SetStatusText(isProject ? m_report.summary(m_ctx.tr(path)) : wxString {});
+    return isProject ? m_report.summary(m_ctx.tr(path)) : wxString {};
+}
+
+void BuildTask::showStatus(const wxString& text) const {
+    m_ctx.getUIManager().getMainFrame()->SetStatusText(text);
 }
 
 void BuildTask::clearStatus() const {

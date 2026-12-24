@@ -220,7 +220,7 @@ auto ProjectTreeView::colourFor(const Node& node) const -> wxColour {
         const bool isDark = GetBackgroundColour().GetLuminance() < 0.5;
         return wxColour(isDark ? kMissingOnDark : kMissingOnLight);
     }
-    const bool isBuilt = node.isFolder() ? !m_project.isExcluded(&node) : m_modules.contains(node.id) || !Project::isSource(node);
+    const bool isBuilt = Project::isSource(node) ? m_modules.contains(node.id) : !m_project.isExcluded(&node) || !(node.isFolder() || Project::isResource(node));
     return isBuilt ? wxNullColour : wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT);
 }
 

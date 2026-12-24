@@ -19,13 +19,14 @@ struct BuildReason final {
     wxString file {};     ///< What stands for `{file}` in it: a path as in the `.fbp`.
 };
 
-/// Compile one module to an object file.
+/// Compile one module, or a resource script, to an object file.
 struct CompileStep final {
     Project::Node::Id module;
     std::filesystem::path source;
     std::filesystem::path object {};
     wxString command {};
     BuildReason reason {};
+    bool isResource = false;
 };
 
 /// Link all objects to the program or library.
@@ -36,6 +37,7 @@ struct LinkStep final {
     BuildReason reason {};
     std::map<wxString, std::uint64_t> libraries {}; ///< As in `RecordedOutput`.
     LinkedObjects objects {};                       ///< For `parseLinkerLine`.
+    wxString after {};                              ///< The command after the build. With another one, link again.
 };
 
 /// What a build has to do.
@@ -51,7 +53,7 @@ struct BuildPlan final {
 
 /// Find out what has to be made to bring the output of `project` for `system` up to date,
 /// when it is built in more than one call of fbc. `modules` and `main` are as for
-/// `CompileJob::forProject`. Removes from `record` what the plan makes again.
+/// `CompileJob::forProject`, and the resource scripts are added to them. Removes from `record` what the plan makes again.
 ///
 /// Creates the build folder, and accesses each file once. Reads those that have another
 /// time or size than in the record.
@@ -61,7 +63,7 @@ struct BuildPlan final {
 ) -> BuildPlan;
 
 /// Add the object that `step` has made to `record`. `includes` are the files that the compiler
-/// has read, see `parseFbcIncludes`. When a file was written since the build was planned, also
+/// has read, see `parseFbcIncludes` and `findResourceFiles`. When a file was written since the build was planned, also
 /// with the same content, the module is left out and so compiled again the next time.
 ///
 /// False when there is no new object, which is an error although fbc reported none.

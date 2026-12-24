@@ -103,6 +103,19 @@ void collectSources(const Project::Node& folder, std::vector<const Project::Node
     }
 }
 
+void collectResources(const Project::Node& folder, std::vector<const Project::Node*>& files) {
+    if (folder.excluded) {
+        return;
+    }
+    for (const auto* child : folder.getFolder()->children) {
+        if (child->isFolder()) {
+            collectResources(*child, files);
+        } else if (Project::isResource(*child) && !child->excluded) {
+            files.push_back(child);
+        }
+    }
+}
+
 // The targets of the `#include`s in the file of `doc`; null when it can't be read.
 auto scanIncludes(const Document& doc) -> std::optional<std::vector<wxString>> {
     const wxLogNull quiet; // the compiler reports files that can't be read
@@ -709,6 +722,16 @@ auto Project::isSource(const Node& node) -> bool {
     return node.isFile() && toWxString(node.path.extension()).IsSameAs(".bas", false);
 }
 
+auto Project::isResource(const Node& node) -> bool {
+    return node.isFile() && toWxString(node.path.extension()).IsSameAs(".rc", false);
+}
+
+auto Project::getResources() const -> std::vector<const Node*> {
+    std::vector<const Node*> files;
+    collectResources(*m_root, files);
+    return files;
+}
+
 auto Project::getModules() const -> std::vector<const Node*> {
     std::vector<const Node*> files;
     collectSources(*m_root, files);
@@ -890,7 +913,7 @@ auto Project::supports(const Node* node, const Action action) const -> bool {
         return isSource(*node) && m_buildSettings.type != BuildSettings::OutputType::StaticLibrary;
     case Action::ExcludeFromBuild:
         // The main file is always compiled.
-        return node != m_root && (node->isFolder() || isSource(*node)) && node != usableMainFile();
+        return node != m_root && (node->isFolder() || isSource(*node) || isResource(*node)) && node != usableMainFile();
     case Action::Settings:
         return node == m_root;
     }

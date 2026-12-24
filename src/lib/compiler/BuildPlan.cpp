@@ -138,12 +138,17 @@ auto describeLibraries(const wxString& name, const LinkStep& link, const BuildPl
     return describeLibraries(path, { spellingKey(link.output), spellingKey(link.importLibrary) }, plan.started);
 }
 
+// What the record has to tell a link step from another one.
+auto hashLink(const LinkStep& link) -> std::uint64_t {
+    return hashBytes((link.command + (link.after.empty() ? "" : "\n") + link.after).utf8_string());
+}
+
 // Why the output has to be linked although no module is compiled.
 auto findLinkReason(const LinkStep& link, const std::optional<RecordedOutput>& last) -> std::optional<BuildReason> {
     if (!last || last->command == 0) {
         return BuildReason { "unknown" };
     }
-    if (hashBytes(link.command.utf8_string()) != last->command) {
+    if (hashLink(link) != last->command) {
         return BuildReason { "command" };
     }
     if (const auto state = FileState::of(link.output); !state || state != last->file || FileState::of(link.importLibrary) != last->importLibrary) {
@@ -191,6 +196,7 @@ auto fbide::planBuild(
     if (const auto it = std::ranges::find(modules, main); it != modules.end()) {
         std::rotate(modules.begin(), it, std::next(it)); // the order of the objects is that of one call
     }
+    std::ranges::copy(findResources(project, system), std::back_inserter(modules));
     const auto& compiler = project.getCompilerConfig(nullptr);
     const auto objects = project.getBuildFolder() / kObjectFolder;
     createStateFolder(objects);
@@ -235,7 +241,7 @@ auto fbide::planBuild(
     const auto libraries = findLibraries(compiler.compileCommand, linkArguments);
     const auto last = std::exchange(record.modules, {}); // those that are no module any more go
     for (const auto* module : modules) {
-        CompileStep step { .module = module->id, .source = module->path };
+        CompileStep step { .module = module->id, .source = module->path, .isResource = Project::isResource(*module) };
         // The id tells files with the same name apart. The name is for who reads messages of the linker.
         step.object = objects / toFsPath(toWxString(module->path.stem()) + "-" + module->id.string() + ".o");
         const auto object = makePathArgument(step.object, plan.directory);
@@ -245,7 +251,9 @@ auto fbide::planBuild(
         linked.sources.emplace(spellingKey(module->path), module->path);
 
         auto arguments = compileArguments(project, options, *module, main, object);
-        arguments.insert(arguments.begin(), "-showincludes");
+        if (!step.isResource) {
+            arguments.insert(arguments.begin(), "-showincludes");
+        }
         step.command = makeCommand(std::move(arguments));
 
         const auto it = last.find(module->id);
@@ -274,6 +282,13 @@ auto fbide::planBuild(
             continue;
         }
         step.reason = *reason;
+        if (step.isResource) {
+            // fbc has the resource compiler write another file, and fails to rename that when there is
+            // an object. Without a word: it only has the exit code 1.
+            std::error_code ec;
+            fs::remove(step.object, ec);
+            fs::remove(fs::path(step.object) += ".obj", ec);
+        }
         if (auto& source = record.files[indexOf(module->path, plan, record)]; source.hash == 0) {
             readFile(source, plan.started);
         }
@@ -285,6 +300,7 @@ auto fbide::planBuild(
         .importLibrary = project.getImportLibraryPath(system),
         .command = makeCommand(std::move(linkArguments)),
         .objects = std::move(linked),
+        .after = project.getTargetSettings(system).after,
     };
     for (const auto& name : libraries) {
         link.libraries.emplace(name, describeLibraries(name, link, plan));
@@ -342,7 +358,7 @@ auto fbide::finishLink(const BuildPlan& plan, BuildRecord& record) -> bool {
         return false;
     }
     auto& output = record.output.emplace();
-    output.command = hashBytes(link.command.utf8_string());
+    output.command = hashLink(link);
     output.file = file;
     output.importLibrary = findMade(link.importLibrary, plan.started);
     output.libraries = link.libraries; // from before linking, so a change meanwhile is noticed

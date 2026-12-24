@@ -50,7 +50,11 @@ Tested with fbc 1.10.1 on Windows, 64-bit unless noted. Linux, macOS and DOS are
 | `fbc` replaces an existing static library, it doesn't add to it. | No need to delete it first. |
 | `fbc` passes all objects to `ld` or `ar` on the command line. At 32767 characters Windows refuses it, and `fbc` reports "error 91: Executable not found: ld.exe". 400 objects with 55 characters each work, 600 don't. | About 500 modules are the limit on Windows, depending on the length of the names. |
 | `@file` reads arguments from a file: separated by spaces or lines, in quotes when they have spaces, in the code page of the system, not as UTF-8. It doesn't help with the limit above. | Not used. |
-| A resource script among the files is compiled with `-c`, too. | Files in the flags are passed to the link only. |
+| A resource script among the files is compiled with `-c`, too. On Windows `fbc` runs `GoRC.exe` for that. | Files in the flags are passed to the link only. |
+| With `-c -o x.o app.rc`, `fbc` has GoRC write `x.o.obj` and renames it. When there is an `x.o` that fails: exit code 1 without a message. An object with another extension is refused by the link. | Delete the old object first. |
+| Names in a `.rc`, also after `#include`, are relative to the folder `fbc` runs in. Neither the folder of the `.rc` nor the `-i` folders are searched. A name that comes from a macro isn't found, and a missing `#include` is no error. UTF-8 and UTF-16 work for other letters, the code page of Windows doesn't. | Names in it start at the project root. |
+| Of two `.rc` files in a program, only the resources of the first one are there, also in one call. | Have one that includes the others, and exclude these or leave them out of the project. |
+| GoRC needs the line ends of Windows. With others it ignores what follows a line with `#`, and all errors are in line 1. | Nothing FBIde can do. |
 | `-d`, `-i`, `-l`, `-p`, `-s`, `-Wl`, `-Wa`, `-Wc` want the value as the next argument. Glued to the option (`-iinc`) it is an error. | Always two arguments. |
 | Folders for `-i` and `-p` may have spaces. Quotes that are part of a define stay: `TITLE="My app"` is a string constant, `TITLE=My app` is two words of code. | Pass values as they are, quoted only for the command line. |
 | A library with a space in its name isn't found: `fbc` passes `-l` to the linker without quotes. | Such a library has to be renamed. |
@@ -114,7 +118,12 @@ Details:
 - Files are scanned as they are on disk, not with unsaved changes.
 
 The tree shows `.bas` files that are not compiled, and excluded folders, in grey, so it is visible what goes into
-the program. `.rc` files are compiled too when building for Windows.
+the program.
+
+**Resource scripts.** Each `.rc` of the project that isn't excluded is compiled when building for
+Windows, and ignored for other systems. The tree shows an excluded one in grey. They follow the modules
+in the command of the link, and in one call. A project with one module and a `.rc` is built in one call.
+In a static library they are of no use: the program that links it doesn't get the resources (tested).
 
 ### Build settings
 
@@ -228,7 +237,7 @@ configurations into the status bar: field and menu have the targets for a projec
 
 ### Incremental and parallel build
 
-A build has four steps: run the *before* command, plan, compile, link.
+A build has five steps: run the command *before*, plan, compile, link, run the command *after*.
 
 A module is compiled when any of these is true. The first one is the reason in the log:
 
@@ -238,6 +247,10 @@ A module is compiled when any of these is true. The first one is the reason in t
 - its object is missing, or has another time or size;
 - the source, or a file it included last time, has other content or is gone.
 
+A resource script is a step like a module. As nothing lists what it uses, FBIde looks itself: every word
+or quoted text in it that names a file, relative to its folder or to the project root, counts as
+included. So do those in a file that it names after `#include`.
+
 Content is compared by time and size first, and by hash when those differ. So a
 `git checkout`, or a script that writes the same `version.bi` again, doesn't cause a
 rebuild. Files in the compiler's own `inc` folder count like all others: many people copy
@@ -246,7 +259,7 @@ libraries there, and the 38 files of `windows.bi` cost 1 ms.
 The program is linked when
 
 - a module was compiled, or the last link was not completed;
-- the command line changed, which has the list of objects;
+- the command line changed, which has the list of objects, or the command *after*;
 - the output is missing, or has another time or size, for example as another target
   wrote it; the same for the import library of a dynamic library on Windows;
 - a library file in a library folder (`-p`) or in the project root, where `fbc` searches as
@@ -277,7 +290,14 @@ The program is linked when
 - a file with other content but the same time and size, when a tool sets the time back;
 - an include that nobody knew before, when it is replaced during the compile by a file with an old time;
 - a file that `fbc` doesn't list, such as one that `.incbin` in an `asm` block reads;
-- another compiler, when the template names it instead of using `<$fbc>`.
+- another compiler, when the template names it instead of using `<$fbc>`;
+- in a resource script: a file whose name comes from a macro, one that was missing when the script was
+  compiled, one that a file in the compiler's `inc` folder names, and one whose name starts with two
+  slashes, as asking another computer can take seconds. Neither is a name without quotes that starts with
+  a digit and has no dot, as scripts can have very many numbers. A word that names a file by chance only causes
+  a compile that wasn't needed;
+- a file that a command before or after the build reads. *Before* runs each time, *after* only
+  after a link.
 
 **Objects** are in one folder and named `<name>-<id>.o`. The name is for people who read messages of
 the linker. The id tells files with the same name apart, and stays when a file is renamed or
@@ -341,10 +361,14 @@ The record then has the output only, for *Clean*. What it says about modules sta
 - **Compiler log:** every command with its reason, output and time.
 - **Jump to the first error**, not to a warning, once per build. Not when the user has typed,
   moved the caret or gone to another file since the build started.
+- **Commands:** the status bar has `Before the build: tools\make-version.cmd`. The log has the command,
+  what it writes while it runs, its exit code and time. When it fails, status bar and output list
+  say which one did, with the exit code.
 - **Nothing to do** is reported as `Up to date`.
 
 `FbcOutput` reads the messages. A file or folder name may contain parentheses, such as
-`d (x86)`, and the line number may be missing.
+`d (x86)`, and the line number may be missing. `ResourceScript` reads those of GoRC, which have several
+lines, and those of `windres`, which other builds of `fbc` use. **Not tested** with `windres`.
 
 ### Commands
 
@@ -403,23 +427,78 @@ apply to the projects that use it, so these don't repeat them.
 
 ### Commands before and after the build
 
-One shell command each: `cmd /C` on Windows, `sh -c` elsewhere. Anything longer goes
-into a script file. Each target can have its own.
+One command line each, for the shell of the system. Anything longer goes into a script file. Each
+target can have its own. They belong to Compile, Compile and Run, and Rebuild of a project, and not to
+Compile File, Clean, Run or a standalone file.
 
-- They run in the project root and get `FBIDE_PROJECT_DIR`, `FBIDE_OUTPUT`,
-  `FBIDE_TARGET`, `FBIDE_SYSTEM` and `FBIDE_FBC`.
-- *Before* runs on every build, before planning, so it can generate sources.
-- *After* runs only when a new output was made.
-- A result other than 0 fails the build. Output goes to the log.
+- They run in the project root, with the environment of FBIde and these variables. Paths are absolute.
 
-**Safety.** A cloned project would run its author's commands on the first build. So
-FBIde shows the commands and asks once per project, and again when they change. The
-answer is stored in the user's FBIde settings, not in `.fbide/`, which could come with
-the clone.
+  | Variable | Value |
+  |---|---|
+  | `FBIDE_PROJECT_DIR` | Project root |
+  | `FBIDE_OUTPUT` | The program or library |
+  | `FBIDE_TARGET` | Name of the target, or `Default` |
+  | `FBIDE_SYSTEM` | As for `<$system>` |
+  | `FBIDE_FBC` | The compiler |
 
-This doesn't make it safe to build a project from a stranger: `#cmdline "-prefix evil"`
-in a source file makes `fbc` look for `gcc.exe` in the project's own folder (tested).
-The question should say that building runs code from the project.
+- *Before* runs on every build, before FBIde looks for modules and changes, so it can generate sources.
+- *After* runs after a link that succeeded, and not when the output is up to date. The build is only
+  recorded after it, so it may change the output. When it fails or is stopped, the next build links and
+  runs it again. *Clean* deletes the output as the command left it, unless FBIde was closed meanwhile.
+- A result other than 0 fails the build.
+- **Stop**, and closing the project or FBIde, end the command and all that it has started.
+- When settings, target or main file change while *before* runs, the build stops and says so, as the
+  command ran for something else. During *after* the build goes on, but Run doesn't start the output.
+- A command can't read input. One that asks for something gets an end of file.
+
+**Shell.** On Windows `cmd.exe`, by its full path from the system, as the project could have one of its
+own. With `/D`, so without the AutoRun commands of the user, and with `/S`, so that quotes in the command
+work. wxWidgets gives a process two pipes, which loses the order of output and errors. So one `cmd`
+joins them and starts a second one with the command, which it gets in the variable `FBIDE_COMMAND`. That
+costs about 10 ms. Elsewhere it is `/bin/sh -c`. **Not tested** on Linux and macOS.
+
+**Encoding of the output.** On Windows, programs without a console write in different code pages
+(measured): `cmd` and PowerShell in that of the console, such as 850, Python and `fbc` in that of Windows,
+such as 1252, Node in UTF-8. Nothing tells which one it is. So each line that is valid UTF-8 is read as
+that, and any other one in the code page of the console. Umlauts of Python and `fbc` are wrong then.
+
+**Much output.** The log gets the first 500,000 characters, then only the last 50 lines and how many were
+left out. 200,000 lines take 5 s in a debug build, with the log open, and block the UI for up to 0.4 s.
+
+**Network folders.** `cmd` can't run in a folder such as `\\server\share`, and would use that of Windows.
+So a project there that has commands isn't built, with a message.
+
+**Long commands.** `cmd` ignores a line with more than 8191 characters, and takes a variable with a longer
+value as empty, both with 0 as the exit code. So on Windows a project isn't built when a command or a
+value has more than 8000. When values make a command too long, `cmd` fails and so does the build.
+
+#### Safety
+
+A cloned project would run its author's commands on the first build. So a command only runs when the user
+has agreed to exactly this text, and to the values in it, for this project file.
+
+- FBIde asks once for both commands when one of them is new, after the files are saved and before
+  anything is deleted or run. The question has the path of the project and the complete commands as they
+  will run, with the tags replaced. Long ones can be scrolled. Four or more spaces in a row are shown as
+  their number, and characters that can't be seen, or are above U+FFFF, as their code.
+- The answer *Don't Build* is the default, builds nothing, and isn't remembered.
+- The question also shows the value of each variable that is named in one of the commands, ignoring case,
+  and the user agrees to it together with the command. Most values come from the `.fbp`: with
+  `%FBIDE_TARGET%` as the command, the name of the target is what runs, and without quotes it can add
+  arguments, also in `sh`. So another output path or name asks again when the command uses it.
+- On Windows `cmd` puts a value into the command, and then looks for characters such as `&` in it. So any
+  variable with one of `& | < > ^ " % !` in its value is shown, as a script may use it.
+- The answers are in `commands.local.ini`, next to the list of recent files in the user's settings of
+  FBIde. Not in the project or in `.fbide/`, which could come with the clone. It has the texts, not a hash.
+
+This doesn't make it safe to build a project from a stranger, and the question says so. It doesn't notice
+
+- what is in a script that the command starts, also when that changes later;
+- a program in the project folder with the name of a tool, such as `git.exe`, which `cmd` finds first;
+- a command that puts the name of a variable together from parts, or lists all of them, such as `set FBIDE`;
+- the values that a script uses, unless one has such a character;
+- what a build runs without commands: `#cmdline "-prefix evil"` in a source file makes `fbc` look for
+  `gcc.exe` in the project's own folder (tested).
 
 ### IntelliSense
 
@@ -455,7 +534,7 @@ General
 
 Build
   +-----------+ Name: [ Debug      ] Grey: as in Default. Bold: changed here.
-  | Default   | [ Compiler ][ Folders ][ Linker ][ Output ]
+  | Default   | [ Compiler ][ Folders ][ Linker ][ Output ][ Commands ]
   | Debug     | +---------------------------------------------------+
   | Release   | | Compiler configuration ...: [ As in Default (..) v]|
   | Win32 GUI | | +-----------------------------------------------+ |
@@ -471,7 +550,7 @@ Build
   [^][v]        +---------------------------------------------------+
 ```
 
-Phase 4 adds the tab *Commands*, phase 5 the page *Dependencies*.
+Phase 5 adds the page *Dependencies*.
 
 **General** has what applies to the project as a whole. *This computer* is stored in
 `options.ini`, the rest in the `.fbp`.
@@ -508,7 +587,7 @@ On the page of *Default* nothing is grey or bold.
 | Folders | Include folders; library folders |
 | Linker | Libraries; options for linker, assembler and C compiler; window type |
 | Output | Name; folder; folder to run in; for libraries the public folders and defines |
-| Commands (phase 4) | Before the build; after the build |
+| Commands | Before the build; after the build; which tags and variables there are |
 
 **Flags as checkboxes.** One checklist with a title for each group (debugging, optimization,
 warnings, code), each line with a description and the flag in brackets. Lines that exclude
@@ -619,6 +698,12 @@ end
 - It is replaced as a whole, once at the end of a build. A crash loses what the build has
   recorded, but nothing wrong stays.
 
+### In the settings of FBIde, per user
+
+`commands.local.ini` has the commands that the user has agreed to, see [Safety](#safety). It has a section
+`[project1]`, `[project2]` and so on for each project, with `file`, the path of the `.fbp`, and `command1`,
+`command2` and so on. Texts that were agreed to stay, so going back to an older command doesn't ask again.
+
 ## Code structure
 
 KISS before SOLID: plain structs and free functions where they do, a class only when it
@@ -633,14 +718,17 @@ later phase, except that the file format reads and writes all keys from the star
 | `FbcOutput` | Functions that turn compiler output into messages and included files | no |
 | `BuildRecord` | Struct with what was built from what; reads and writes `record.txt` | no |
 | `BuildPlan` | Functions that decide what to compile and link, and why, that record what is done, and that clean | no |
+| `ResourceScript` | Functions that find the files a `.rc` uses, and read the messages of resource compilers | no |
+| `BuildCommands` | Struct with the commands of a build and their variables; functions for the call of the shell and for what the user has agreed to | no |
+| `CommandRunner` | Runs one of these commands, with its output in the log; the question | yes |
 | `BuildReport` | Shows how a build goes: output list, jump to the first error, versions in the log, summary | yes |
 | `BuildRunner` | Runs the plan with several `AsyncProcess`; shows progress | yes |
 | `BuildTask` | One `fbc` call for a standalone file, a project in one call, or Compile File; runs the program | yes |
-| `CompilerManager` | Starts builds: questions, checks, lock | yes |
+| `CompilerManager` | Starts builds: questions, checks, lock, the command *before* | yes |
 
 `planBuild` gets the project and the record, looks at the files, and returns a list of steps with
 the commands to run. So the rules above can be tested without a compiler. `BuildRunner` and `BuildTask`
-have no common base. They share `BuildReport` and the functions of `FbcOutput`.
+have no common base. They share `BuildReport`, `CommandRunner` and the functions of `FbcOutput`.
 
 Points to watch:
 
@@ -648,12 +736,12 @@ Points to watch:
   startup crash in issue 127. `CompilerManager::askSystem` asks for the system and the version
   without it.
 - A process that fills its pipe waits until someone reads, and a pipe holds 4 KB on
-  Windows. So `AsyncProcess` reads both streams every 10 ms while the process runs. That
+  Windows. So `AsyncProcess` reads both streams every 10 ms while the process runs, and goes on for up to
+  5 ms when there is more. That
   costs nothing for `windows.bi` with `-showincludes` (7 KB: 96 ms, and 97 ms on the
   command line), and about 25 ms for 150 warnings (9 KB: 80 ms, and 54 ms). With 50 ms
   between the reads it is 150 ms and 179 ms.
-- `AsyncProcess` hands the output over when the process ends. Fine for modules. Scripts
-  need it while they run.
+- `AsyncProcess` hands the output of a compiler over when it ends, and that of a command as it comes.
 - `ProjectBase` asks for artefact and configuration per document. A `Project` answers
   the same for all of its documents, and for null when none is open.
 - `WorkspaceManager` holds exactly one project, and several places rely on it.
@@ -678,7 +766,7 @@ Each phase leaves FBIde usable. Details, acceptance criteria and state are in
 
 Unit tests for each class without UI. In addition `BuildPlanFbcTests` builds small projects with
 a real compiler. It is skipped unless the environment variable `FBIDE_TEST_FBC` has the path of one.
-`ProjectBuildTests` in `tests/ui` runs whole builds with a program that plays `fbc`.
+`ProjectBuildTests` and `ProjectCommandTests` in `tests/ui` run whole builds with a program that plays `fbc`.
 
 ## Recommended additions
 

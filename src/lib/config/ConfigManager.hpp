@@ -106,6 +106,10 @@ public:
     /// user-local state, never shipped with the bundle.
     [[nodiscard]] auto historyPath() const -> std::filesystem::path;
 
+    /// Path to the commands of projects that the user has agreed to, see
+    /// `isAgreed`. In the same folder as the history.
+    [[nodiscard]] auto agreedCommandsPath() const -> std::filesystem::path;
+
     /// Platform default config file name.
     [[nodiscard]] static auto getPlatformConfigFileName() -> wxString;
 
@@ -256,6 +260,9 @@ public:
     [[nodiscard]] auto getTheme() const -> const Theme& { return m_theme; }
 
 private:
+    /// Path of `name` in the folder for what FBIde remembers, which is created if missing.
+    [[nodiscard]] auto localPath(const char* name) const -> std::filesystem::path;
+
     /// Load the category file from disk and rebuild its Value tree.
     void load(Category category);
 

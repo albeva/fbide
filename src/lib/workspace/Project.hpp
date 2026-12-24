@@ -290,6 +290,13 @@ public:
     /// Whether `node` is a file that can be compiled: a `.bas`, in any case.
     [[nodiscard]] static auto isSource(const Node& node) -> bool;
 
+    /// Whether `node` is a resource script. Its resources, such as an icon, become a part of a
+    /// program for Windows.
+    [[nodiscard]] static auto isResource(const Node& node) -> bool;
+
+    /// The resource scripts that are not excluded, in the order of the tree.
+    [[nodiscard]] auto getResources() const -> std::vector<const Node*>;
+
     /// The `.bas` files to compile, in the order of the tree: those that are not
     /// excluded, and that no other file of the project includes. The chosen main
     /// file is always one. Reads files that changed on disk since the last call,

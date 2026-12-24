@@ -38,6 +38,8 @@ public:
     void add(CompilerLogSection section, const wxString& text);
     /// The same with a title of its own, for a step of a build.
     void add(const wxString& title, const wxString& text);
+    /// Add `text` to the end of the last section, on a new line.
+    void append(const wxString& text);
 
     /// Clear every section.
     void clear();
@@ -46,6 +48,8 @@ public:
     void onShow(wxShowEvent& event);
 
 private:
+    /// Have `render` called while the log is shown.
+    void renderSoon();
     /// Move `m_sections` to the control.
     void render();
     void render(const wxString& title, const wxString& text) const;
@@ -56,7 +60,7 @@ private:
     Unowned<wxTextCtrl> m_output; ///< Read-only fixed-width log view.
     wxTextAttr m_normal;          ///< Section content style.
     wxTextAttr m_bold;            ///< Section title style.
-    Container m_sections;         ///< Title and content of the sections that aren't in the control yet.
+    Container m_sections;         ///< Title and content of the sections that aren't in the control yet. No title: more of the last one.
     wxTimer m_renderTimer;        ///< Calls `render` while the log is shown.
 
     wxDECLARE_EVENT_TABLE();

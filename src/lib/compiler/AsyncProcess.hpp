@@ -13,7 +13,7 @@ namespace fbide {
 /// Result of an async process execution.
 struct ProcessResult final {
     int exitCode = -1;    ///< Process exit code (`-1` when launch failed).
-    wxArrayString output; ///< Captured lines (when redirected): stdout, then stderr.
+    wxArrayString output {}; ///< Captured lines (when redirected): stdout, then stderr.
 
     /// True if the process was launched successfully and terminated.
     /// False if wxExecute failed to start the process.
@@ -42,6 +42,8 @@ public:
 
     /// Termination callback signature.
     using Callback = std::function<void(ProcessResult)>;
+    /// Gets the lines that a process wrote, as they come. Must not run an event loop.
+    using OutputCallback = std::function<void(const wxArrayString&)>;
 
     /// Launch the command asynchronously.
     /// @param command    The command line to execute.
@@ -59,10 +61,22 @@ public:
         Callback&& callback
     ) -> AsyncProcess*;
 
+    /// Launch a shell for a command that the user wrote, see `makeShellCall`. Like `exec` with
+    /// `redirect`, but what it writes goes to `onOutput` while it runs, and not into the result. It
+    /// can't read any input, so a command that asks for something doesn't wait forever.
+    /// @param variables The environment. The process doesn't get anything else.
+    static auto execShell(
+        const wxString& command,
+        const wxString& workingDir,
+        wxEnvVariableHashMap variables,
+        OutputCallback&& onOutput,
+        Callback&& callback
+    ) -> AsyncProcess*;
+
     /// End the process and all processes that it has started, without waiting for that.
     void kill();
 
-    /// Sever the termination callback. Call this when the callback's owner
+    /// Sever the callbacks. Call this when the callback's owner
     /// is about to be destroyed while the process may still be running, so a
     /// late OnTerminate can't dereference freed memory. The object still
     /// self-deletes when the process eventually terminates.
@@ -75,13 +89,13 @@ private:
 
     /// Launch the command asynchronously.
     /// @param command    The command line to execute.
-    /// @param workingDir Working directory for the process. Empty = inherit.
+    /// @param env        Working directory and environment. What is empty is inherited.
     /// @param redirect   If true, capture stdout/stderr into ProcessResult::output.
     /// @return true if launched; false if launch failed (in which case the
     ///         callback has fired and the object has deleted itself).
     auto exec(
         const wxString& command,
-        const wxString& workingDir,
+        const wxExecuteEnv& env,
         bool redirect
     ) -> bool;
 
@@ -97,10 +111,14 @@ private:
     /// Decode `bytes` and append the lines to `output`.
     static void addLines(const std::string& bytes, wxArrayString& output);
 
-    Callback m_callback;  ///< User-supplied termination callback.
-    wxTimer m_readTimer;  ///< Calls `readPipes` while the process runs.
-    std::string m_stdout; ///< What it wrote so far. Raw, as a block may end inside a character.
-    std::string m_stderr; ///< The same for the error stream.
+    /// Hand the complete lines in `m_stdout` to `m_onOutput`, or all of it at the end.
+    void handOver(bool all);
+
+    Callback m_callback;       ///< User-supplied termination callback.
+    OutputCallback m_onOutput; ///< Only for `execShell`.
+    wxTimer m_readTimer;       ///< Calls `readPipes` while the process runs.
+    std::string m_stdout;      ///< What it wrote so far. Raw, as a block may end inside a character.
+    std::string m_stderr;      ///< The same for the error stream.
 #ifdef __WXMSW__
     std::shared_ptr<void> m_job; ///< Job object with the process and all that it starts.
 #endif
