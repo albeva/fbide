@@ -470,6 +470,15 @@ The numbers are those of FreeBASIC:
 | 11 | integer division by zero, which FreeBASIC can't handle |
 | -1 | a file can't be renamed, a folder can't be created, or a program can't be started |
 
+### Limits
+
+A script that never ends by itself, or that needs more and more memory, stops with an error. No error handler gets the one about memory.
+
+- 512 MB for all values. An array needs 8 bytes for each `Integer` or `Double`, one bit for each `Boolean`, and 16 bytes for each `String` and its text.
+- 10,000 calls inside each other, fewer when their procedures have hundreds of variables.
+- 16 million values in one array.
+- 100 blocks, calls or parentheses inside each other, and 200 operators in a row, such as `a & b & c`.
+
 ## Functions
 
 A **+** marks what FreeBASIC doesn't have.

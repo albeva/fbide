@@ -117,7 +117,7 @@ This fits FreeBASIC, where `Kill`, `FileCopy`, `Name`, `MkDir` and `RmDir` retur
 - One table has all reserved words, including those that are only refused, each with its hint (`Long` → "use Integer"). Names of host functions aren't reserved, but words that start a statement of FreeBASIC are, such as `Open` and `Line`. After a dot, and as the name of a field, any word is accepted, as in FreeBASIC.
 - Recursive descent for statements, precedence climbing for expressions. After an error the parser continues with the next statement, so several errors are reported. How errors that follow from an earlier one are avoided is in D9.
 - Binary operators are in one table in `Operators`, with their level, spelling, tokens and which types they take. The blocks that end with `End …`, `Next`, `Wend` or `Loop` are in another in the parser. The parser, the checker and the messages all read these, so a new operator or block is one row.
-- Every node stores its depth. A depth over 200 is an error, which protects the parser, the checker, the generator and the destructors of the tree. Counting nodes matters, as `a + b + c …` makes a deep tree without recursion in the parser.
+- Every node stores its depth. A depth over 200 is an error, which protects the checker, the generator and the destructors of the tree. Counting nodes matters, as `a + b + c …` makes a deep tree without recursion in the parser. What makes the parser recursive, such as blocks, calls and parentheses, can have 100 levels, as it needs more of the stack for each.
 
 Precedence, highest first; all levels group from the left. Taken from the behaviour of FreeBASIC 1.10.1:
 
@@ -157,8 +157,8 @@ A checked tree is translated to bytecode, which a stack machine executes. The tr
 - `Generator` turns each procedure into a list of instructions of fixed size: an opcode and two numbers. Constants, types and functions of the host are in tables that the numbers refer to, each of them once. The position of each instruction is in a second list, which only errors need.
 - `Machine` has a stack of values, with the variables of the active procedures and intermediate results, and a list of frames. Calls of a script only add a frame, so they don't use the stack of the thread.
 - A reference (`ByRef`, or the target of an assignment) is a variable plus the steps to a part of it, such as "field 2, index 5", not a C++ pointer to that part. So `Foo a(1).name` stays valid when `Foo` changes the size of `a`: the steps are followed again at each use. References are on a stack of their own. Which parameters are references is known when the code is generated, so ordinary variables pay nothing for it. A part of a result, as in `Make().list(1)`, uses the same steps: the result is stored in a slot of its own first.
-- The checker has inserted all conversions, so `Binary` and `Convert` are the only instructions that calculate, with the functions in `Operators` that the checker also uses for constants. Both can't differ.
-- `Value` wraps a `std::variant` of the four types, a record and an array. Strings, records and arrays are shared by all copies of a value until one of them changes, so a `Value` has 16 bytes and copying one is always cheap. `as` looks at a value, and `change` makes a copy first when others have it too. The machine follows a reference with `look` or `change` for the same reason. Integer arithmetic wraps like FreeBASIC's, computed unsigned to avoid undefined behaviour. The smallest `Integer` divided by -1 is handled as well.
+- The checker has inserted all conversions, so instructions never look at types. All calculate with the functions in `Operators` that the checker also uses for constants. Both can't differ. Which instructions there are is in D27.
+- `Value` has one of the four types, a record, an array or a dictionary. Strings, records and arrays are shared by all copies of a value until one of them changes, so a `Value` has 16 bytes and copying one is always cheap. `as` looks at a value, and `change` makes a copy first when others have it too. The machine follows a reference with `look` or `change` for the same reason. Integer arithmetic wraps like FreeBASIC's, computed unsigned to avoid undefined behaviour. The smallest `Integer` divided by -1 is handled as well.
 - `For` compares after each step and also notices when the step went past the largest `Integer`.
 - Errors while running and cancelling are C++ exceptions inside the machine, caught in one place, where the frames still show the active procedures. `run` also catches `std::exception` from host functions, and never throws.
 - The machine doesn't check bytecode again. It comes from the generator, or from a file that the generator's result was saved to, see D17.
@@ -170,9 +170,11 @@ A checked tree is translated to bytecode, which a stack machine executes. The tr
 
 - The engine starts no threads. `run` returns when the script has ended, and can be called on any thread. The host's callbacks are called on that thread.
 - Cancelling is a `const std::atomic<bool>*`, tested at each jump back, each call, and after each function of the host. Code without these ends by itself. Host functions see it through `Call`.
-- At most 10,000 nested calls. They take only memory. The limit makes an endless recursion end soon.
+- At most 10,000 nested calls, and one million variables in all of them, which are 16 MB. They take only memory. The limits make an endless recursion end soon.
 - Values of a `Script` are shared by all its runs, also on different threads. So the number of owners is atomic.
-- The parser, checker and generator, and making and freeing values, are recursive. Expressions and blocks can have 200 levels, and records 50, which fits the stack of any thread.
+- Many scripts can run at the same time, each on its own thread. Each has its own machine, and they share only what never changes. The engine offers no threads or queues for this: a host knows better which scripts may wait, and where their output goes.
+- Only one thread at a time can use an instance. A second one gets an exception, as this is an error in the host that would be hard to find otherwise.
+- The parser, checker and generator, and making and freeing values, are recursive. The limits for nesting are chosen for a stack of 256 KB, or 512 KB in a debug build. Threads on macOS have 512 KB.
 - `fbide script` runs the script on the main thread, as it has nothing else to do. The IDE will run scripts on a thread of its own.
 
 ### D9: Diagnostics
@@ -362,8 +364,12 @@ Names start with `Array`, as FreeBASIC's own functions for files start with `Fil
 
 - The time is checked where cancelling is: at each jump back and each call, and after each function of the host. The clock is only read at every 64th of the first two, and never without a limit. `Call::isCancelled` also reads it, so waiting for a program or for `Sleep` ends in time.
 - A counting allocator would find every byte, but texts are `std::string` in all functions of the host. So the machine adds up what its instructions are about to allocate. When this could exceed the limit, it walks through all values and counts what they really use. Each walk pays for at least an eighth of the limit in new memory, so walks are rare. That is also how much a script can exceed the limit.
-- A function of the host is only counted when it is done. `Space`, `String`, `Replace` and `ReadText` can make a large value from a small one, so they ask before, with `Call::reserve`.
+- A function of the host is only counted when it is done. `Space`, `Replace`, `Split`, `Join`, `ReadText` and others can make a large value from a small one, so they ask before, with `Call::reserve`. What the containers and texts need around their content counts too: a short text takes several times its length.
 - Both limits are final errors, which no handler gets. A handler that goes on would exceed them again.
+
+- The limit is 512 MB when the host sets none. Many scripts can run in one process, and a mistake in one shouldn't take what all others need.
+- `Script::compile` has no limit to set, but calculates constants. A chain of `Const b = a & a` doubles a text with each line, so calculated texts can have 16 MB together.
+- Without enough memory in the computer, the machine frees the variables first and then makes the error. `run` never throws.
 
 ### D26: More of FreeBASIC's functions
 
@@ -374,6 +380,23 @@ Names start with `Array`, as FreeBASIC's own functions for files start with `Fil
 - FreeBASIC reads the order of day and month in `DateValue` from the system, and doesn't know `yyyy-mm-dd` there. Scripts use one order everywhere. A year with two digits is refused, as FreeBASIC takes 26 for 1926.
 - FreeBASIC gives 0 or an empty text and sets `Err` when a date function can't do its work. Here these are errors, as with `Format`.
 - `Zip` uses wxWidgets, so it is in `ArchiveLibrary` next to `ScriptCommand`, and not in the library of the engine.
+
+### D27: Instructions for types and places
+
+The first bytecode had one instruction for all operators and types, and used references for each part of a variable. A loop with `a(k) = a(k) + i` spent most of its time on looking at types and on making and removing references. Types are known before, so the generator can choose:
+
+- `AddInteger`, `SubtractInteger` and `MultiplyInteger`, one instruction for each other kind of calculation with `Integer` and with `Double`, and one that compares and jumps. `ForNext` does all of a round of a loop with an `Integer`. More of them, such as adding a constant to a variable, gained little when measured.
+- `AndAlso`, `OrElse` and `Not` in a condition become jumps, without values in between.
+- A part of a variable in a single statement is a *place*: the indexes are on the stack, and `PlaceLocal`, `PlaceElement`, `PlaceEntry` and `PlaceField` go to it one after the other. The machine keeps a pointer for this, which is safe because nothing else happens in between. References stay for what lives longer.
+- Comparing `Double` isn't turned around for the opposite jump, as `nan < 1` and `nan >= 1` are both false.
+
+Simple loops are between two and ten times as fast as before.
+
+### D28: Values in memory
+
+- A `Value` has a kind and 8 bytes for a number or a pointer, 16 bytes in total. `std::variant` had the same size, but took about 1.5 times as long. A stack that stores numbers without their kind would halve it, but then freeing the stack after an error would need a table of types for each instruction.
+- An array of numbers is a `std::vector` of numbers, so an `Integer` takes 8 bytes and a `Boolean` one bit. An element is then no `Value` in memory, so a place is either a pointer to a `Value`, or an array and the number of an element.
+- There are no pools. Measured with the best that a pool could do, compiling 170 lines would take 0.21 instead of 0.27 ms, and running gains nothing: numbers need no memory of their own, and texts belong to `std::string`.
 
 ## Risks / Trade-offs
 

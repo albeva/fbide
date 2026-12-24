@@ -295,12 +295,37 @@ TEST(ScriptRunTests, Cancelling) {
 TEST(ScriptRunTests, EndlessRecursion) {
     EXPECT_EQ(runCode("Sub A\nA\nEnd Sub\nA"), ErrorCode::TooManyCalls);
     EXPECT_EQ(runCode("Function A(n As Integer) As Integer\nReturn 1 + (2 * (3 + A(n + 1)))\nEnd Function\nPrint A(1)"), ErrorCode::TooManyCalls);
+    // Many variables let it end sooner, before they need much memory.
+    std::string variables;
+    for (int number = 0; number < 2000; number++) {
+        variables += "Dim v" + std::to_string(number) + " As Integer\n";
+    }
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(run("Dim Shared n As Integer\nSub A\nn += 1\n" + variables + "A\nEnd Sub\nOn Error Goto Failed\nA\nFailed:\nDim number As Integer = Err\nPrint n < 1000; number <> 0"), "-1-1\n");
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds { 5 });
 }
 
 TEST(ScriptRunTests, DeepRecursion) {
     EXPECT_EQ(run("Function A(n As Integer) As Integer\nIf n = 0 Then Return 0\nReturn 1 + A(n - 1)\nEnd Function\nPrint A(5000)"), " 5000\n");
-    const auto nested = "Function A(n As Integer) As Integer\nIf n = 0 Then Return 0\nReturn " + std::string(150, '(') + "A(n - 1)" + std::string(150, ')') + "\nEnd Function\nPrint A(3)";
+    const auto nested = "Function A(n As Integer) As Integer\nIf n = 0 Then Return 0\nReturn " + std::string(90, '(') + "A(n - 1)" + std::string(90, ')') + "\nEnd Function\nPrint A(3)";
     EXPECT_EQ(run(nested), " 0\n");
+}
+
+/// Arrays of numbers are stored without a `Value` for each element. Nothing of that shows.
+TEST(ScriptRunTests, ElementsOfNumbers) {
+    for (const auto* const type : { "Boolean", "Integer", "Double" }) {
+        std::string source = "Type T\na(2) As NUMBER\nEnd Type\nSub Turn(ByRef v As NUMBER)\nv = Not CBool(v)\nEnd Sub\nDim r As T, d(String) As T, b(1 To 3) As NUMBER\n"
+                             "b(2) = 1 : Turn b(3) : Swap b(1), b(2)\nIf b(1) AndAlso b(3) AndAlso Not CBool(b(2)) Then Print \"swapped\"\n"
+                             "r.a(0) = b(1) : d(\"k\") = r : Turn d(\"k\").a(0) : Turn d(\"k\").a(2)\n"
+                             "If r.a(0) AndAlso Not CBool(r.a(2)) AndAlso Not CBool(d(\"k\").a(0)) AndAlso d(\"k\").a(2) Then Print \"copied\"\n"
+                             "ReDim Preserve b(1 To 70)\nIf b(1) AndAlso b(3) AndAlso Not CBool(b(70)) Then Print UBound(b)\n"
+                             "Dim last As NUMBER = b(70)\nTurn b(70)\nIf Not CBool(last) AndAlso b(70) Then Print \"changed\"\nb(71) = 0";
+        constexpr std::string_view kName = "NUMBER";
+        for (auto place = source.find(kName); place != std::string::npos; place = source.find(kName)) {
+            source.replace(place, kName.size(), type);
+        }
+        EXPECT_EQ(run(source), "swapped\ncopied\n 70\nchanged\nerror 17: Index 71 is outside of the bounds 1 To 70\n") << type;
+    }
 }
 
 TEST(ScriptRunTests, RunsAreIndependent) {

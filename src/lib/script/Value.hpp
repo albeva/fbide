@@ -6,6 +6,7 @@
 //
 #pragma once
 #include "pch.hpp"
+#include <cassert>
 #include <expected>
 #include "script/Diagnostic.hpp"
 #include "script/Shared.hpp"
@@ -72,23 +73,10 @@ struct RecordType {
     std::vector<Field> fields {};
     std::int64_t weight = 1; ///< Number of values in it and itself, see `kMaxArrayValues`.
     int depth = 1;           ///< Levels of records in it.
+    std::size_t memory = 0;  ///< Bytes of a new record.
 
-    /// Add a field, and count its values and levels.
+    /// Add a field, and count its values, levels and bytes.
     void add(Field field);
-};
-
-struct Array {
-    Type element;
-    std::int64_t lower = 0;
-    std::vector<Value> items {};
-
-    /// Last index. One less than `lower` when the array is empty.
-    [[nodiscard]] auto upper() const -> std::int64_t;
-    /// Place of an element in `items`, or nullopt when `index` is outside the bounds.
-    [[nodiscard]] auto find(std::int64_t index) const -> std::optional<std::size_t>;
-    /// Change the bounds. The elements start over, or keep their value and
-    /// place when `preserve` is set.
-    [[nodiscard]] auto resize(std::int64_t newLower, std::int64_t newUpper, bool preserve) -> std::expected<void, std::string>;
 };
 
 struct Record {
@@ -96,6 +84,7 @@ struct Record {
     std::vector<Value> fields;
 };
 
+class Array;
 struct Dictionary;
 
 template<typename T>
@@ -110,41 +99,78 @@ public:
     Value() = default;
     template<ValueType T>
     Value(T value) // NOLINT(*-explicit-constructor, *-explicit-conversions)
-    : m_data(std::in_place_type<Held<T>>, std::move(value)) {}
+    : m_kind(kindOf<T>()) {
+        if constexpr (std::is_arithmetic_v<T>) {
+            numberOf<T>(m_data) = value;
+        } else {
+            m_data.box = std::make_unique<Box<T>>(std::move(value)).release();
+        }
+    }
     Value(const char* text) // NOLINT(*-explicit-constructor, *-explicit-conversions)
-    : m_data(std::in_place_type<Held<std::string>>, text) {}
+    : Value(std::string { text }) {}
     Value(const int number) // NOLINT(*-explicit-constructor, *-explicit-conversions)
-    : m_data(std::int64_t { number }) {}
+    : Value(std::int64_t { number }) {}
+
+    Value(const Value& other) noexcept
+    : m_data(other.m_data)
+    , m_kind(other.m_kind) {
+        if (hasBox()) {
+            m_data.box->addOwner();
+        }
+    }
+    Value(Value&& other) noexcept
+    : m_data(other.m_data)
+    , m_kind(other.m_kind) {
+        if (m_kind >= Kind::Text) {
+            other.m_data.box = nullptr;
+        }
+    }
+    auto operator=(const Value& other) noexcept -> Value& { return *this = Value { other }; }
+    auto operator=(Value&& other) noexcept -> Value& {
+        std::swap(m_data, other.m_data);
+        std::swap(m_kind, other.m_kind);
+        return *this;
+    }
+    ~Value() {
+        if (hasBox() && m_data.box->removeOwner()) {
+            freeBox();
+        }
+    }
 
     /// The default value of a type: zero, `False`, empty text, an empty array or
     /// dictionary, or a record of default values.
     [[nodiscard]] static auto defaultOf(const Type& type) -> Value;
 
     template<ValueType T>
-    [[nodiscard]] auto is() const -> bool { return std::holds_alternative<Held<T>>(m_data); }
+    [[nodiscard]] auto is() const -> bool { return m_kind == kindOf<T>(); }
     /// The value, to look at.
     template<ValueType T>
     [[nodiscard]] auto as() const -> const T& {
+        assert(is<T>());
         if constexpr (std::is_arithmetic_v<T>) {
-            return std::get<T>(m_data);
+            return numberOf<T>(m_data);
         } else {
-            return std::get<Shared<T>>(m_data).get();
+            return m_data.box == nullptr ? defaultContent<T>() : static_cast<const Box<T>*>(m_data.box)->content;
         }
     }
     /// The value, to change it. Other copies stay as they are.
     template<ValueType T>
     [[nodiscard]] auto change() -> T& {
+        assert(is<T>());
         if constexpr (std::is_arithmetic_v<T>) {
-            return std::get<T>(m_data);
+            return numberOf<T>(m_data);
         } else {
-            return std::get<Shared<T>>(m_data).change();
+            if (m_data.box == nullptr || m_data.box->isShared()) {
+                *this = Value { T { as<T>() } };
+            }
+            return static_cast<Box<T>*>(m_data.box)->content;
         }
     }
 
     /// Where the content of a value is that others can share, or nullptr.
-    [[nodiscard]] auto content() const -> const void*;
+    [[nodiscard]] auto content() const -> const void* { return hasBox() ? m_data.box : nullptr; }
     /// Whether others share it now, so that a change makes a copy.
-    [[nodiscard]] auto isShared() const -> bool;
+    [[nodiscard]] auto isShared() const -> bool { return hasBox() && m_data.box->isShared(); }
 
     [[nodiscard]] auto type() const -> Type;
     /// Text of a simple value, as `Str` and `&` make it.
@@ -155,10 +181,138 @@ public:
     [[nodiscard]] auto toWriteText() const -> std::string;
 
 private:
-    template<typename T>
-    using Held = std::conditional_t<std::is_arithmetic_v<T>, T, Shared<T>>;
+    /// A variant would do the same, but takes about 1.5 times as long.
+    enum class Kind : std::uint8_t {
+        Boolean,
+        Integer,
+        Double,
+        Text, ///< This and all that follow have a box, or none for the default value.
+        Array,
+        Dictionary,
+        Record,
+    };
+    union Data {
+        std::int64_t integer = 0;
+        double real;
+        bool boolean;
+        Counted* box; ///< Owned by all copies together.
+    };
 
-    std::variant<bool, std::int64_t, double, Shared<std::string>, Shared<Array>, Shared<Dictionary>, Shared<Record>> m_data;
+    template<ValueType T>
+    [[nodiscard]] static consteval auto kindOf() -> Kind {
+        constexpr std::array kIsSame { std::same_as<T, bool>, std::same_as<T, std::int64_t>, std::same_as<T, double>, std::same_as<T, std::string>, std::same_as<T, script::Array>, std::same_as<T, script::Dictionary>, std::same_as<T, script::Record> };
+        return static_cast<Kind>(std::ranges::find(kIsSame, true) - kIsSame.begin());
+    }
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-union-access)
+    template<typename T>
+    [[nodiscard]] static auto numberOf(auto& data) -> auto& {
+        if constexpr (std::same_as<T, bool>) {
+            return data.boolean;
+        } else if constexpr (std::same_as<T, std::int64_t>) {
+            return data.integer;
+        } else {
+            return data.real;
+        }
+    }
+    [[nodiscard]] auto hasBox() const -> bool { return m_kind >= Kind::Text && m_data.box != nullptr; }
+    // NOLINTEND(cppcoreguidelines-pro-type-union-access)
+    /// Not a variable in `as`, which would look each time whether it is ready.
+    template<typename T>
+    [[nodiscard]] static auto defaultContent() -> const T& {
+        static const T kDefault {};
+        return kDefault;
+    }
+    void freeBox() noexcept;
+
+    Data m_data;
+    Kind m_kind = Kind::Boolean;
+};
+
+/// Stores numbers and Booleans as they are: an `Integer` takes 8 bytes, and a
+/// `Boolean` one bit. Everything else is a `Value`.
+class Array final {
+public:
+    Array() = default;
+    /// An empty array.
+    explicit Array(const Type& element);
+    /// Elements from 0 on. `T` is what `element` needs, see above.
+    template<typename T>
+    Array(const Type& element, std::vector<T> items)
+    : m_element(element)
+    , m_items(std::move(items)) {}
+
+    /// Call `action` with the vector of the elements.
+    template<typename F>
+    auto visit(const F& action) const -> decltype(auto) { return std::visit(action, m_items); }
+    template<typename F>
+    auto visit(const F& action) -> decltype(auto) { return std::visit(action, m_items); }
+
+    /// Type of the elements.
+    [[nodiscard]] auto element() const -> const Type& { return m_element; }
+    [[nodiscard]] auto lower() const -> std::int64_t { return m_lower; }
+    void setLower(const std::int64_t lower) { m_lower = lower; }
+    /// Last index. One less than `lower` when the array is empty.
+    [[nodiscard]] auto upper() const -> std::int64_t { return m_lower + static_cast<std::int64_t>(size()) - 1; }
+    [[nodiscard]] auto size() const -> std::size_t {
+        return visit([](const auto& items) { return items.size(); });
+    }
+    /// Place of an element, counting from 0, or nullopt when `index` is outside the bounds.
+    [[nodiscard]] auto find(const std::int64_t index) const -> std::optional<std::size_t> {
+        return index >= m_lower && index <= upper() ? std::optional { static_cast<std::size_t>(index - m_lower) } : std::nullopt;
+    }
+
+    [[nodiscard]] auto get(const std::size_t place) const -> Value {
+        return visit([&](const auto& items) -> Value { return typename std::remove_cvref_t<decltype(items)>::value_type { items[place] }; });
+    }
+    void set(const std::size_t place, Value value) {
+        visit([&](auto& items) { items[place] = unpack<typename std::remove_cvref_t<decltype(items)>::value_type>(std::move(value)); });
+    }
+    /// The element itself, or nullptr when it is stored without a `Value`.
+    [[nodiscard]] auto valueAt(const std::size_t place) -> Value* {
+        auto* items = std::get_if<std::vector<Value>>(&m_items);
+        return items == nullptr ? nullptr : &(*items)[place];
+    }
+    [[nodiscard]] auto valueAt(const std::size_t place) const -> const Value* {
+        const auto* items = std::get_if<std::vector<Value>>(&m_items);
+        return items == nullptr ? nullptr : &(*items)[place];
+    }
+
+    /// Change the bounds. The elements start over, or keep their value and
+    /// place when `preserve` is set.
+    [[nodiscard]] auto resize(std::int64_t newLower, std::int64_t newUpper, bool preserve) -> std::expected<void, std::string>;
+    /// Put an element before the one with this place.
+    void insert(std::size_t place, Value value);
+
+    /// The elements when their type is known, see above for `T`.
+    template<typename T>
+    [[nodiscard]] auto items() const -> const std::vector<T>& { return std::get<std::vector<T>>(m_items); }
+    template<typename T>
+    [[nodiscard]] auto items() -> std::vector<T>& { return std::get<std::vector<T>>(m_items); }
+
+    /// Bytes that the elements use, without what is in them.
+    [[nodiscard]] auto memory() const -> std::size_t { return memoryFor(capacity()); }
+    /// Bytes to allocate before the array can have so many elements.
+    [[nodiscard]] auto memoryToHold(std::size_t count) const -> std::size_t;
+
+private:
+    template<typename T>
+    [[nodiscard]] static auto unpack(Value value) -> T {
+        if constexpr (std::same_as<T, Value>) {
+            return value;
+        } else {
+            return value.template as<T>();
+        }
+    }
+    [[nodiscard]] auto capacity() const -> std::size_t {
+        return visit([](const auto& items) { return items.capacity(); });
+    }
+    /// The capacity for so many elements. It grows in steps, so that adding one is quick.
+    [[nodiscard]] auto capacityFor(std::size_t count) const -> std::size_t;
+    [[nodiscard]] auto memoryFor(std::size_t count) const -> std::size_t;
+
+    Type m_element;
+    std::int64_t m_lower = 0;
+    std::variant<std::vector<Value>, std::vector<std::int64_t>, std::vector<double>, std::vector<bool>> m_items;
 };
 
 /// Values with texts as their index, in the order of the bytes.
@@ -166,11 +320,6 @@ struct Dictionary {
     Type element;
     std::map<std::string, Value, std::less<>> entries {};
 };
-
-/// Bytes that values use, roughly. What they share counts once.
-[[nodiscard]] auto memoryOf(std::span<const Value> values) -> std::size_t;
-/// The same for one value without what is in its elements, entries or fields.
-[[nodiscard]] auto shallowMemoryOf(const Value& value) -> std::size_t;
 
 /// Most values that an array can have, including those in its records. Finds
 /// wrong bounds before they use up the memory.

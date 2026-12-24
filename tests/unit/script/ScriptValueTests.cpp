@@ -4,7 +4,9 @@
 // Licensed under the MIT License. See LICENSE file for details.
 // https://github.com/albeva/fbide
 //
+#include <clocale>
 #include <gtest/gtest.h>
+#include "script/Memory.hpp"
 #include "script/Operators.hpp"
 
 using namespace fbide::script;
@@ -19,9 +21,9 @@ constexpr auto kSmallest = std::numeric_limits<std::int64_t>::min();
 constexpr auto kLargest = std::numeric_limits<std::int64_t>::max();
 
 auto integer(const std::int64_t left, const BinaryOperator op, const std::int64_t right) -> std::int64_t {
-    const auto result = apply(op, left, right);
+    const auto result = apply(op, Value { left }, Value { right });
     EXPECT_TRUE(result.has_value());
-    return result.value_or(0);
+    return result ? result->as<std::int64_t>() : 0;
 }
 
 auto toInteger(const double value) -> std::int64_t {
@@ -44,7 +46,7 @@ TEST(ScriptValueTests, DefaultValues) {
     EXPECT_EQ(Value::defaultOf(kDouble).as<double>(), 0.0);
     EXPECT_EQ(Value::defaultOf(kString).as<std::string>(), "");
     const auto array = Value::defaultOf(kString.arrayOf());
-    EXPECT_EQ(array.as<Array>().lower, 0);
+    EXPECT_EQ(array.as<Array>().lower(), 0);
     EXPECT_EQ(array.as<Array>().upper(), -1);
     EXPECT_EQ(array.type(), kString.arrayOf());
 }
@@ -61,15 +63,15 @@ TEST(ScriptValueTests, RecordsStartWithTheirFields) {
     };
     auto value = Value::defaultOf({ .base = BaseType::Record, .container = Container::None, .record = &outer });
     const auto& list = value.as<Record>().fields[1].as<Array>();
-    EXPECT_EQ(list.lower, 1);
+    EXPECT_EQ(list.lower(), 1);
     EXPECT_EQ(list.upper(), 3);
-    EXPECT_EQ(list.element.arrayOf().name(), "Inner()");
+    EXPECT_EQ(list.element().arrayOf().name(), "Inner()");
 
     // Copies are independent at every level.
     auto copy = value;
-    copy.change<Record>().fields[1].change<Array>().items[1].change<Record>().fields[0] = 5;
-    EXPECT_EQ(copy.as<Record>().fields[1].as<Array>().items[1].as<Record>().fields[0].as<std::int64_t>(), 5);
-    EXPECT_EQ(value.as<Record>().fields[1].as<Array>().items[1].as<Record>().fields[0].as<std::int64_t>(), 0);
+    copy.change<Record>().fields[1].change<Array>().items<Value>()[1].change<Record>().fields[0] = 5;
+    EXPECT_EQ(copy.as<Record>().fields[1].as<Array>().items<Value>()[1].as<Record>().fields[0].as<std::int64_t>(), 5);
+    EXPECT_EQ(value.as<Record>().fields[1].as<Array>().items<Value>()[1].as<Record>().fields[0].as<std::int64_t>(), 0);
 }
 
 TEST(ScriptValueTests, CopiesShareUntilOneChanges) {
@@ -99,20 +101,45 @@ TEST(ScriptValueTests, CopiesShareUntilOneChanges) {
 }
 
 TEST(ScriptValueTests, ArraysChangeTheirSize) {
-    Array array { .element = kInteger, .lower = 0, .items = {} };
+    Array array { kInteger };
     ASSERT_TRUE(array.resize(0, 2, false));
-    array.items[2] = 7;
+    array.set(2, 7);
     ASSERT_TRUE(array.resize(0, 4, true));
-    EXPECT_EQ(array.items[2].as<std::int64_t>(), 7);
-    EXPECT_EQ(array.items[4].as<std::int64_t>(), 0);
+    EXPECT_EQ(array.get(2).as<std::int64_t>(), 7);
+    EXPECT_EQ(array.get(4).as<std::int64_t>(), 0);
     EXPECT_EQ(array.find(4), 4);
     ASSERT_TRUE(array.resize(5, 6, false));
     EXPECT_EQ(array.find(4), std::nullopt);
     EXPECT_EQ(array.find(7), std::nullopt);
     EXPECT_EQ(array.find(5), 0);
-    EXPECT_EQ(array.items[0].as<std::int64_t>(), 0);
+    EXPECT_EQ(array.get(0).as<std::int64_t>(), 0);
     ASSERT_TRUE(array.resize(0, -1, false));
-    EXPECT_TRUE(array.items.empty());
+    EXPECT_EQ(array.size(), 0U);
+}
+
+TEST(ScriptValueTests, ArraysStoreNumbersWithoutValues) {
+    constexpr std::int64_t kCount = 80'000;
+    const auto bytesOfEach = [&](const Type& type) {
+        Array array { type };
+        EXPECT_TRUE(array.resize(1, kCount, false));
+        EXPECT_EQ(array.get(5).type(), type);
+        const auto isStored = array.valueAt(5) != nullptr;
+        EXPECT_EQ(isStored, type == kString);
+        const std::vector<Value> values { std::move(array) };
+        return static_cast<double>(memoryOf(values)) / static_cast<double>(kCount);
+    };
+    EXPECT_NEAR(bytesOfEach(kBoolean), 1.0 / 8, 0.01);
+    EXPECT_NEAR(bytesOfEach(kInteger), 8, 0.01);
+    EXPECT_NEAR(bytesOfEach(kDouble), 8, 0.01);
+    EXPECT_NEAR(bytesOfEach(kString), 16, 0.01);
+
+    Array array { kBoolean, std::vector { true, false } };
+    array.insert(1, true);
+    array.set(0, false);
+    EXPECT_EQ(array.upper(), 2);
+    EXPECT_FALSE(array.get(0).as<bool>());
+    EXPECT_TRUE(array.get(1).as<bool>());
+    EXPECT_FALSE(array.get(2).as<bool>());
 }
 
 TEST(ScriptValueTests, RefusesWrongBounds) {
@@ -151,6 +178,12 @@ TEST(ScriptValueTests, WritesNumbersEqualEverywhere) {
     EXPECT_EQ(doubleToText(std::numeric_limits<double>::infinity()), "inf");
     EXPECT_EQ(doubleToText(-std::numeric_limits<double>::infinity()), "-inf");
     EXPECT_EQ(doubleToText(std::numeric_limits<double>::quiet_NaN()), "nan");
+    // An application can choose a language with a comma.
+    const std::string before = std::setlocale(LC_NUMERIC, nullptr);
+    if (std::setlocale(LC_NUMERIC, "de-DE") != nullptr || std::setlocale(LC_NUMERIC, "de_DE.UTF-8") != nullptr) {
+        EXPECT_EQ(doubleToText(-1.5e-20), "-1.5e-20");
+    }
+    std::setlocale(LC_NUMERIC, before.c_str());
 }
 
 TEST(ScriptValueTests, OperatorsAcceptTypes) {

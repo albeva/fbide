@@ -144,3 +144,12 @@ Tests use a temporary folder of their own and delete only that.
 - [x] 19.7 Add limits for time and memory. Verify the scenarios of *Limits for time and memory* with `ScriptLimitTests`, and that scripts without limits are as fast as before.
 - [x] 19.8 Add `Zip` and `Unzip` to the script command. Verify the scenarios of *Archives* with `ScriptArchiveTests`, and by opening the archives with another program.
 - [x] 19.9 Describe all of it in `docs/scripting.md` and `doxygen/scripting.md`, and add samples. Verify that examples without additions compile with FreeBASIC and print the same.
+
+## 20. Speed, memory and many scripts (design D8, D25, D27 and D28)
+
+- [x] 20.1 Add instructions for one type, for conditions and for places. Verify with `ScriptBytecodeTests`, by comparing the output of random scripts with that of the earlier version and of FreeBASIC, and by measuring loops, elements, fields and calls.
+- [x] 20.2 Store numbers in arrays without a `Value` for each. Verify with `ScriptValueTests` and `ScriptRunTests`, also for elements passed by reference, `Swap`, `ReDim Preserve` and the functions for arrays.
+- [x] 20.3 Count memory before it is used in all functions of the library, and limit it when the host doesn't. Verify the scenarios of *Limits for time and memory* and *Memory is always limited* with `ScriptLimitTests`, and by measuring the memory of the process.
+- [x] 20.4 Limit the variables of all calls, constants made of each other, and nesting. Verify the scenarios of *Limits protect the host* with `ScriptRunTests` and `ScriptParserTests`, and on threads with a small stack.
+- [x] 20.5 Refuse to use an instance from two threads, and keep the pipes of a program from others that start at the same time. Verify the scenarios of *Many scripts at the same time* with `ScriptInstanceTests` and `ScriptProcessTests`.
+- [x] 20.6 Describe the limits and the use on several threads in `docs/scripting.md` and `doxygen/scripting.md`.

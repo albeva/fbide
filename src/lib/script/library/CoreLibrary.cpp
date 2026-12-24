@@ -159,41 +159,54 @@ auto replaceAll(const Call& call, const std::string& text, const std::string& wh
     }
     std::string result;
     std::size_t start = 0;
+    const std::string_view all { text };
     for (auto position = text.find(what); position != std::string::npos; position = text.find(what, start)) {
-        const auto length = result.size() + position - start + with.size();
-        call.reserve(length);
+        if (const auto length = result.size() + position - start + with.size(); std::cmp_greater(length, kMaxText)) {
+            return tooLong(static_cast<std::int64_t>(length));
+        }
+        call.append(result, all.substr(start, position - start));
+        call.append(result, with);
+        start = position + what.size();
+    }
+    call.append(result, all.substr(start));
+    return result;
+}
+
+auto split(const Call& call, const std::string& text, const std::string& separator, ArrayEdit<std::string>& parts) -> std::int64_t {
+    const auto next = [&](const std::size_t start) { return separator.empty() ? std::string::npos : text.find(separator, start); };
+    std::size_t count = 1;
+    for (auto position = next(0); position != std::string::npos; position = next(position + separator.size())) {
+        count++;
+    }
+    call.reserve(text.size() + (count * (sizeof(Value) + kBoxMemory<std::string>)));
+
+    std::vector<Value> items;
+    items.reserve(count);
+    std::size_t start = 0;
+    for (auto position = next(0); position != std::string::npos; position = next(start)) {
+        items.emplace_back(text.substr(start, position - start));
+        start = position + separator.size();
+    }
+    items.emplace_back(text.substr(start));
+    parts.items() = std::move(items);
+    return static_cast<std::int64_t>(count);
+}
+
+auto join(const Call& call, const ArrayView<std::string>& parts, const std::string& separator) -> OrError<std::string> {
+    std::size_t length = 0;
+    for (const auto& part : parts.values()) {
+        length += part.size() + separator.size();
         if (std::cmp_greater(length, kMaxText)) {
             return tooLong(static_cast<std::int64_t>(length));
         }
-        result.append(text, start, position - start).append(with);
-        start = position + what.size();
     }
-    return result.append(text, start);
-}
-
-auto split(const std::string& text, const std::string& separator) -> std::vector<std::string> {
-    std::vector<std::string> parts;
-    std::size_t start = 0;
-    while (!separator.empty()) {
-        const auto position = text.find(separator, start);
-        if (position == std::string::npos) {
-            break;
-        }
-        parts.push_back(text.substr(start, position - start));
-        start = position + separator.size();
-    }
-    parts.push_back(text.substr(start));
-    return parts;
-}
-
-auto join(const std::vector<std::string>& parts, const std::string& separator) -> std::string {
     std::string text;
-    for (const auto& part : parts) {
-        if (&part != &parts.front()) {
-            text += separator;
-        }
-        text += part;
+    call.reserve(length);
+    text.reserve(length);
+    for (const auto& part : parts.values()) {
+        text.append(part).append(separator);
     }
+    text.resize(text.size() - (text.empty() ? 0 : separator.size()));
     return text;
 }
 
@@ -340,10 +353,7 @@ void addText(Environment& env) {
     });
 
     env.function("Replace", { "text", "find", "with" }, &replaceAll);
-    env.function("Split", { "text", "separator", "parts" }, [](const std::string& text, const std::string& separator, std::vector<std::string>& parts) {
-        parts = split(text, separator);
-        return static_cast<std::int64_t>(parts.size());
-    });
+    env.function("Split", { "text", "separator", "parts" }, &split);
     env.function("Join", { "parts", "separator" }, &join);
     env.function("StartsWith", { "text", "start" }, [](const std::string& text, const std::string& start) { return text.starts_with(start); });
     env.function("EndsWith", { "text", "end" }, [](const std::string& text, const std::string& end) { return text.ends_with(end); });
@@ -368,7 +378,11 @@ void addConversion(Environment& env) {
     env.function("CBool", { "value" }, [](const bool value) { return value; });
     env.function("CBool", { "value" }, [](const std::string& value) { return readBoolean(value); });
 
-    env.function("Format", { "number", { "mask", "" } }, [](const double number, const std::string& mask) { return formatNumber(number, mask); });
+    env.function("Format", { "number", { "mask", "" } }, [](const Call& call, const double number, const std::string& mask) {
+        constexpr std::size_t kForEach = 100; // Taking it apart needs this for a character.
+        call.reserve(mask.size() * kForEach);
+        return formatNumber(number, mask);
+    });
 
     const auto addDigits = [&](const char* name, const unsigned bits) {
         env.function(name, { "number", { "digits", 0 } }, [bits](const std::int64_t number, const std::int64_t digits) { return lastDigits(toDigits(number, bits), digits); });

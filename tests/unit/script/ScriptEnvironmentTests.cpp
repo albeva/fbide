@@ -51,11 +51,11 @@ TEST(ScriptEnvironmentTests, CallsFunctions) {
         return static_cast<std::int64_t>(list.size());
     });
     Call call { {}, {}, nullptr };
-    std::vector<Value> values { "a", Array { .element = { .base = BaseType::Integer } }, 7 };
+    std::vector<Value> values { "a", Array { Type { .base = BaseType::Integer } }, 7 };
     const auto result = std::get<std::vector<HostFunction>>(*env.find("change")).front().invoke(call, values);
     EXPECT_EQ(result.value.as<std::int64_t>(), 1);
     EXPECT_EQ(values[0].as<std::string>(), "a!");
-    EXPECT_EQ(values[1].as<Array>().items.at(0).as<std::int64_t>(), 7);
+    EXPECT_EQ(values[1].as<Array>().get(0).as<std::int64_t>(), 7);
 }
 
 TEST(ScriptEnvironmentTests, TextsAreNotCopiedToLookAtThem) {

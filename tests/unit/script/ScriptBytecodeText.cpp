@@ -21,6 +21,8 @@ auto describeOpcode(const Opcode opcode) -> Description {
     switch (opcode) {
     case Opcode::PushConstant:
         return { .name = "PushConstant", .hasA = true };
+    case Opcode::PushInteger:
+        return { .name = "PushInteger", .hasA = true };
     case Opcode::PushDefault:
         return { .name = "PushDefault", .hasA = true };
     case Opcode::Pop:
@@ -35,6 +37,34 @@ auto describeOpcode(const Opcode opcode) -> Description {
         return { .name = "LoadShared", .hasA = true };
     case Opcode::StoreShared:
         return { .name = "StoreShared", .hasA = true };
+    case Opcode::LoadElement:
+        return { .name = "LoadElement", .hasA = true, .hasB = true };
+    case Opcode::StoreElement:
+        return { .name = "StoreElement", .hasA = true, .hasB = true };
+    case Opcode::PlaceLocal:
+        return { .name = "PlaceLocal", .hasA = true, .hasB = true };
+    case Opcode::PlaceShared:
+        return { .name = "PlaceShared", .hasA = true, .hasB = true };
+    case Opcode::PlaceParameter:
+        return { .name = "PlaceParameter", .hasA = true, .hasB = true };
+    case Opcode::PlaceElement:
+        return { .name = "PlaceElement", .hasA = true, .hasB = true };
+    case Opcode::PlaceEntry:
+        return { .name = "PlaceEntry", .hasA = true, .hasB = true };
+    case Opcode::PlaceField:
+        return { .name = "PlaceField", .hasA = true, .hasB = true };
+    case Opcode::PeekPlace:
+        return { .name = "PeekPlace" };
+    case Opcode::LoadPlace:
+        return { .name = "LoadPlace", .hasA = true };
+    case Opcode::StorePlace:
+        return { .name = "StorePlace", .hasA = true };
+    case Opcode::UpdatePlace:
+        return { .name = "UpdatePlace", .hasA = true };
+    case Opcode::AppendPlace:
+        return { .name = "AppendPlace", .hasA = true };
+    case Opcode::BoundOfPlace:
+        return { .name = "BoundOfPlace", .hasA = true, .hasB = true };
     case Opcode::ReferLocal:
         return { .name = "ReferLocal", .hasA = true };
     case Opcode::ReferShared:
@@ -50,13 +80,7 @@ auto describeOpcode(const Opcode opcode) -> Description {
     case Opcode::CheckReference:
         return { .name = "CheckReference" };
     case Opcode::PeekReference:
-        return { .name = "PeekReference", .hasA = true };
-    case Opcode::LoadReference:
-        return { .name = "LoadReference" };
-    case Opcode::StoreReference:
-        return { .name = "StoreReference" };
-    case Opcode::AppendReference:
-        return { .name = "AppendReference" };
+        return { .name = "PeekReference" };
     case Opcode::ReDimReference:
         return { .name = "ReDimReference", .hasA = true };
     case Opcode::EraseReference:
@@ -65,8 +89,6 @@ auto describeOpcode(const Opcode opcode) -> Description {
         return { .name = "EraseEntry" };
     case Opcode::SwapReferences:
         return { .name = "SwapReferences" };
-    case Opcode::BoundOfReference:
-        return { .name = "BoundOfReference", .hasA = true };
     case Opcode::MakeArray:
         return { .name = "MakeArray", .hasA = true, .hasB = true };
     case Opcode::SetItem:
@@ -77,16 +99,42 @@ auto describeOpcode(const Opcode opcode) -> Description {
         return { .name = "Binary", .hasA = true };
     case Opcode::Convert:
         return { .name = "Convert", .hasA = true };
+    case Opcode::AddInteger:
+        return { .name = "AddInteger" };
+    case Opcode::SubtractInteger:
+        return { .name = "SubtractInteger" };
+    case Opcode::MultiplyInteger:
+        return { .name = "MultiplyInteger" };
+    case Opcode::BinaryInteger:
+        return { .name = "BinaryInteger", .hasA = true };
+    case Opcode::BinaryDouble:
+        return { .name = "BinaryDouble", .hasA = true };
+    case Opcode::CompareInteger:
+        return { .name = "CompareInteger", .hasA = true };
+    case Opcode::CompareDouble:
+        return { .name = "CompareDouble", .hasA = true };
+    case Opcode::IntegerToBoolean:
+        return { .name = "IntegerToBoolean" };
+    case Opcode::IntegerToDouble:
+        return { .name = "IntegerToDouble" };
     case Opcode::Jump:
         return { .name = "Jump", .hasA = true };
     case Opcode::JumpIfTrue:
         return { .name = "JumpIfTrue", .hasA = true };
     case Opcode::JumpIfFalse:
         return { .name = "JumpIfFalse", .hasA = true };
+    case Opcode::JumpIfInteger:
+        return { .name = "JumpIfInteger", .hasA = true, .hasB = true };
+    case Opcode::JumpIfDouble:
+        return { .name = "JumpIfDouble", .hasA = true, .hasB = true };
+    case Opcode::JumpUnlessDouble:
+        return { .name = "JumpUnlessDouble", .hasA = true, .hasB = true };
     case Opcode::ForTest:
         return { .name = "ForTest", .hasB = true };
     case Opcode::ForStep:
         return { .name = "ForStep", .hasB = true };
+    case Opcode::ForNext:
+        return { .name = "ForNext", .hasA = true, .hasB = true };
     case Opcode::Call:
         return { .name = "Call", .hasA = true };
     case Opcode::Return:
@@ -130,6 +178,10 @@ auto explain(const Bytecode& bytecode, const Instruction& instruction) -> std::s
     case Opcode::Unary:
         return std::string { operatorText(static_cast<UnaryOperator>(instruction.a)) };
     case Opcode::Binary:
+    case Opcode::BinaryInteger:
+    case Opcode::BinaryDouble:
+    case Opcode::CompareInteger:
+    case Opcode::CompareDouble:
         return std::string { operatorText(static_cast<BinaryOperator>(instruction.a)) };
     case Opcode::Convert:
         return Type { .base = static_cast<BaseType>(instruction.a) }.name();
@@ -145,6 +197,22 @@ auto explain(const Bytecode& bytecode, const Instruction& instruction) -> std::s
     }
 }
 
+/// The same for `b`.
+auto explainOther(const Instruction& instruction) -> std::string {
+    switch (instruction.opcode) {
+    case Opcode::JumpIfInteger:
+    case Opcode::JumpIfDouble:
+    case Opcode::JumpUnlessDouble:
+        return std::string { operatorText(static_cast<BinaryOperator>(instruction.b)) };
+    case Opcode::ForNext: {
+        const auto slots = ForSlots::from(instruction.b);
+        return std::to_string(slots.counter) + " " + std::to_string(slots.limit);
+    }
+    default:
+        return std::to_string(instruction.b);
+    }
+}
+
 } // namespace
 
 auto fbide::script::test::toText(const Bytecode& bytecode, const CompiledProcedure& procedure) -> std::string {
@@ -157,7 +225,7 @@ auto fbide::script::test::toText(const Bytecode& bytecode, const CompiledProcedu
             text += " " + explain(bytecode, instruction);
         }
         if (description.hasB) {
-            text += " " + std::to_string(instruction.b);
+            text += " " + explainOther(instruction);
         }
         text += "\n";
     }

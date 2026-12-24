@@ -11,10 +11,15 @@
 /**
  * What `Machine` executes.
  *
- * A procedure is a list of instructions that work on two stacks. The stack of
- * values has the variables of the active procedures and intermediate results.
- * The stack of references has places that can be read and written: a variable,
- * or a part of one such as `list(3).name`. A parameter `ByRef` is a reference.
+ * A procedure is a list of instructions that work on a stack of values. It has
+ * the variables of the active procedures and intermediate results. All types
+ * are known before, so what is most common has instructions for one type.
+ *
+ * There are two ways to a part of a variable, such as `list(3).name`. For what
+ * a single statement does, the indexes are put on the stack, and then a few
+ * instructions go to the place itself. A reference is kept for longer: it has
+ * the steps to a part, and follows them again at each use. A parameter `ByRef`
+ * is one, and they have a stack of their own.
  *
  * `Generator` makes only valid code from a program without errors. So `Machine`
  * doesn't check operands and types again.
@@ -26,15 +31,34 @@ namespace fbide::script {
 enum class Opcode : std::uint8_t {
     // Values
     PushConstant, ///< a: constant. () -> value
+    PushInteger,  ///< a: the value, when 32 bits are enough. () -> Integer
     PushDefault,  ///< a: type. () -> value
     Pop,          ///< value -> ()
     Swap,         ///< x, y -> y, x
 
     // Variables of the current procedure and of the main program
-    LoadLocal,   ///< a: slot. () -> value
-    StoreLocal,  ///< a: slot. value -> ()
-    LoadShared,  ///< a: slot. () -> value
-    StoreShared, ///< a: slot. value -> ()
+    LoadLocal,    ///< a: slot. () -> value
+    StoreLocal,   ///< a: slot. value -> ()
+    LoadShared,   ///< a: slot. () -> value
+    StoreShared,  ///< a: slot. value -> ()
+    LoadElement,  ///< a: slot of an array, b: 1 for one of the main program. index -> value
+    StoreElement, ///< a, b: as above. value, index -> ()
+
+    // Going to a place. b: 1 to change it, which creates missing entries of dictionaries.
+    PlaceLocal,     ///< a: slot
+    PlaceShared,    ///< a: slot
+    PlaceParameter, ///< a: parameter, counting only those by reference
+    PlaceElement,   ///< a: how far its index is below the last value
+    PlaceEntry,     ///< a: how far its key is below the last value
+    PlaceField,     ///< a: field
+
+    // Using the place. a: number of indexes, which all but the first remove
+    PeekPlace,    ///< () -> value. For a place to change.
+    LoadPlace,    ///< indexes -> value
+    StorePlace,   ///< value, indexes -> ()
+    UpdatePlace,  ///< indexes, value -> ()
+    AppendPlace,  ///< indexes, text -> ()
+    BoundOfPlace, ///< b: 1 for the upper. indexes -> Integer
 
     // Making references
     ReferLocal,     ///< a: slot
@@ -46,32 +70,41 @@ enum class Opcode : std::uint8_t {
     CheckReference, ///< Error when the last reference has an index outside the bounds, or a key that isn't there.
 
     // Using the last reference. All but the first remove it.
-    PeekReference,    ///< a: 1 to create a missing entry of a dictionary. () -> value
-    LoadReference,    ///< () -> value
-    StoreReference,   ///< value -> ()
-    AppendReference,  ///< text -> ()
-    ReDimReference,   ///< a: 1 to keep the values. lower, upper -> ()
-    EraseReference,   ///< () -> ()
-    EraseEntry,       ///< key -> ()
-    SwapReferences,   ///< Removes the last two. () -> ()
-    BoundOfReference, ///< a: 1 for the upper. () -> Integer
+    PeekReference,  ///< () -> value
+    ReDimReference, ///< a: 1 to keep the values. lower, upper -> ()
+    EraseReference, ///< () -> ()
+    EraseEntry,     ///< key -> ()
+    SwapReferences, ///< Removes the last two. () -> ()
 
     // Arrays with their first values
     MakeArray, ///< a: type of an element, b: number of values that will follow. lower, upper -> array
     SetItem,   ///< a: number of the item from 0. array, value -> array
 
     // Operators
-    Unary,   ///< a: `UnaryOperator`. x -> value
-    Binary,  ///< a: `BinaryOperator`. x, y -> value
-    Convert, ///< a: `BaseType`. x -> value
+    Unary,            ///< a: `UnaryOperator`. x -> value
+    Binary,           ///< a: `BinaryOperator`. Two texts or Booleans -> value
+    Convert,          ///< a: `BaseType`. x -> value
+    AddInteger,       ///< x, y -> Integer
+    SubtractInteger,  ///< x, y -> Integer
+    MultiplyInteger,  ///< x, y -> Integer
+    BinaryInteger,    ///< a: any other `BinaryOperator` that isn't a comparison. x, y -> Integer
+    BinaryDouble,     ///< a: the same for all. x, y -> Double
+    CompareInteger,   ///< a: `BinaryOperator`. x, y -> Integer
+    CompareDouble,    ///< a: `BinaryOperator`. x, y -> Integer
+    IntegerToBoolean, ///< x -> Boolean
+    IntegerToDouble,  ///< x -> Double
 
     // Control flow. Jumps have the target in `a`.
     Jump,
-    JumpIfTrue,  ///< Boolean -> ()
-    JumpIfFalse, ///< Boolean -> ()
-    ForTest,     ///< b: slot of the limit, followed by the step. counter -> Boolean, whether there is a round
-    ForStep,     ///< b: as above. counter -> Boolean, whether there is another round, next counter
-    Call,        ///< a: procedure. Takes values and references of the arguments. arguments -> result of a function
+    JumpIfTrue,       ///< Boolean -> ()
+    JumpIfFalse,      ///< Boolean -> ()
+    JumpIfInteger,    ///< b: comparison. x, y -> ()
+    JumpIfDouble,     ///< b: comparison. x, y -> ()
+    JumpUnlessDouble, ///< b: comparison. Not the opposite one, as that is false too for `nan`. x, y -> ()
+    ForTest,          ///< b: slot of the limit, followed by the step. counter -> Boolean, whether there is a round
+    ForStep,          ///< b: as above. counter -> Boolean, whether there is another round, next counter
+    ForNext,          ///< Both and the jump for a local Integer. a: start of the body, b: as above, and the slot of the counter from bit 16 on
+    Call,             ///< a: procedure. Takes values and references of the arguments. arguments -> result of a function
     Return,
     End,          ///< Ends the script. Integer -> ()
     Finish,       ///< Ends the main program, or a call from the host.
@@ -97,6 +130,16 @@ struct Instruction {
     std::uint32_t b = 0;
 };
 
+/// The operand `b` of `Opcode::ForNext`: two slots of 16 bits.
+struct ForSlots {
+    static constexpr std::size_t kMost = 0xFFFF;
+    std::size_t counter = 0;
+    std::size_t limit = 0;
+
+    [[nodiscard]] static constexpr auto from(const std::uint32_t operand) -> ForSlots { return { .counter = operand >> 16U, .limit = operand & kMost }; }
+    [[nodiscard]] constexpr auto operand() const -> std::size_t { return (counter << 16U) | limit; }
+};
+
 /// Slots of a procedure: parameters by value, the result of a function, then
 /// the other variables.
 struct CompiledProcedure {
@@ -106,6 +149,7 @@ struct CompiledProcedure {
     std::size_t values = 0;          ///< Number of parameters by value.
     std::size_t references = 0;      ///< Number of parameters by reference.
     std::size_t slots = 0;
+    std::size_t depth = 0; ///< At least as many as the values of a statement on top of the slots.
     bool isFunction = false;
 };
 

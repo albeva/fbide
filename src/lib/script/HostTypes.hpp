@@ -10,6 +10,7 @@
 #include <expected>
 #include <typeindex>
 #include "script/HostValues.hpp"
+#include "script/Memory.hpp"
 #include "script/Signature.hpp"
 
 /**
@@ -40,9 +41,6 @@ struct LastError {
     std::int64_t line = 0; ///< Of the last error that went to a handler.
     std::string message = {};
 };
-
-/// Thrown by `Call::reserve` to stop the script. Only the machine catches it.
-struct OverMemoryLimit {};
 
 class Call;
 
@@ -87,14 +85,13 @@ public:
     [[nodiscard]] auto isLate() const -> bool { return m_end && Clock::now() >= *m_end; }
     /// When the script has to end.
     void setEnd(std::optional<Clock::time_point> end) { m_end = end; }
-    /// Stop the script when it may not use so much memory. For functions that
-    /// make a large value from a small one, or from a file. The machine checks
-    /// all others afterwards.
-    void reserve(const std::size_t bytes) const {
-        if (m_memoryLimit != 0 && bytes > m_memoryLimit) {
-            throw OverMemoryLimit {};
-        }
-    }
+    /// Say how many bytes will be allocated, which stops the script when they
+    /// are too many. For functions that make a large value from a small one,
+    /// or from a file. The machine counts what all others give back.
+    void reserve(const std::size_t bytes) const { m_memory.reserve(bytes); }
+    /// Append to a text that can become large.
+    void append(std::string& text, std::string_view added) const;
+    [[nodiscard]] auto memory() const -> Memory& { return m_memory; }
 
     [[nodiscard]] auto lastError() -> LastError& { return m_lastError; }
 
@@ -116,7 +113,7 @@ private:
     std::filesystem::path m_folder;
     Print m_print;
     const std::atomic<bool>* m_cancelled;
-    std::size_t m_memoryLimit;
+    mutable Memory m_memory; ///< Counting changes nothing for anybody else.
     std::optional<Clock::time_point> m_end;
     std::size_t m_column = 0;
     LastError m_lastError;
@@ -209,14 +206,20 @@ namespace detail {
     template<typename T>
     inline constexpr bool isByRef = std::is_lvalue_reference_v<T> && !std::is_const_v<std::remove_reference_t<T>>;
 
+    /// Where an argument is.
+    struct Source {
+        const Call& call;
+        Value& value;
+    };
+
     /// Holds an argument during a call, and writes it back when it is by reference.
     template<typename T>
     class Argument final {
     public:
         NO_COPY_AND_MOVE(Argument)
-        explicit Argument(Value& source)
-        : m_source(source)
-        , m_value(fromValue<std::remove_cvref_t<T>>(source)) {}
+        explicit Argument(const Source& source)
+        : m_source(source.value)
+        , m_value(copyOf(source)) {}
         ~Argument() = default;
 
         /// The argument. Can be moved out when the function takes it by value.
@@ -225,13 +228,20 @@ namespace detail {
             if constexpr (isByRef<T>) {
                 auto value = toValue<std::remove_cvref_t<T>>(std::move(m_value));
                 if (m_source.is<Array>()) {
-                    value.template change<Array>().lower = m_source.as<Array>().lower;
+                    value.template change<Array>().setLower(m_source.as<Array>().lower());
                 }
                 m_source = std::move(value);
             }
         }
 
     private:
+        [[nodiscard]] static auto copyOf(const Source& source) -> std::remove_cvref_t<T> {
+            if (source.value.content() != nullptr) {
+                source.call.reserve(memoryOf(std::span { &source.value, 1 }));
+            }
+            return fromValue<std::remove_cvref_t<T>>(source.value);
+        }
+
         Value& m_source;
         std::remove_cvref_t<T> m_value;
     };
@@ -241,8 +251,8 @@ namespace detail {
     class Argument<const std::string&> final {
     public:
         NO_COPY_AND_MOVE(Argument)
-        explicit Argument(const Value& source)
-        : m_value(source.as<std::string>()) {}
+        explicit Argument(const Source& source)
+        : m_value(source.value.as<std::string>()) {}
         ~Argument() = default;
 
         [[nodiscard]] auto get() const -> const std::string& { return m_value; }
@@ -261,8 +271,8 @@ namespace detail {
 
     public:
         NO_COPY_AND_MOVE(Argument)
-        explicit Argument(Value& source)
-        : m_source(source) {}
+        explicit Argument(const Source& source)
+        : m_source(source.value) {}
         ~Argument() = default;
 
         [[nodiscard]] auto get() -> decltype(auto) {
@@ -280,6 +290,21 @@ namespace detail {
 
     private:
         Value& m_source;
+    };
+
+    template<typename T>
+    class Argument<ArrayEdit<T>&> final {
+    public:
+        NO_COPY_AND_MOVE(Argument)
+        explicit Argument(const Source& source)
+        : m_value(source.value.template change<Array>()) {}
+        ~Argument() = default;
+
+        [[nodiscard]] auto get() -> ArrayEdit<T>& { return m_value; }
+        void writeBack() const {}
+
+    private:
+        ArrayEdit<T> m_value;
     };
 
     /// The parameters of a procedure for scripts, without their names.
@@ -300,14 +325,14 @@ namespace detail {
 
         template<typename F>
         static auto invoker(F function) {
-            return [function = std::move(function)](Call& /* call */, const std::span<Value> values) -> HostResult {
-                return invoke(function, values, std::index_sequence_for<Parameters...> {});
+            return [function = std::move(function)](Call& call, const std::span<Value> values) -> HostResult {
+                return invoke(call, function, values, std::index_sequence_for<Parameters...> {});
             };
         }
 
         template<typename F, std::size_t... Index>
-        static auto invoke(const F& function, [[maybe_unused]] const std::span<Value> values, std::index_sequence<Index...> /* sequence */) -> HostResult {
-            [[maybe_unused]] std::tuple<Argument<Parameters>...> arguments { values[Index]... };
+        static auto invoke([[maybe_unused]] const Call& call, const F& function, [[maybe_unused]] const std::span<Value> values, std::index_sequence<Index...> /* sequence */) -> HostResult {
+            [[maybe_unused]] std::tuple<Argument<Parameters>...> arguments { Source { .call = call, .value = values[Index] }... };
             const auto writeBack = [&] { (std::get<Index>(arguments).writeBack(), ...); };
             if constexpr (std::is_void_v<R>) {
                 function(std::get<Index>(arguments).get()...);
@@ -328,7 +353,7 @@ namespace detail {
         static auto invoker(F function) {
             return [function = std::move(function)](Call& call, const std::span<Value> values) -> HostResult {
                 const auto bound = [&](auto&&... arguments) -> R { return function(call, std::forward<decltype(arguments)>(arguments)...); };
-                return Binder<R(Parameters...)>::invoke(bound, values, std::index_sequence_for<Parameters...> {});
+                return Binder<R(Parameters...)>::invoke(call, bound, values, std::index_sequence_for<Parameters...> {});
             };
         }
     };

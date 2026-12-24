@@ -425,7 +425,12 @@ struct Program {
     std::unordered_set<std::string> namesInBrokenLines;
 };
 
-/// Most levels of nested expressions or blocks in a script.
+// Checking and translating go through the tree with recursion. These limits
+// are for a stack of 256 KB: threads can have much less than the main one.
+
+/// Most blocks, calls, parentheses and similar inside each other.
+inline constexpr int kMaxNesting = 100;
+/// Most levels of an expression. It has more than what is nested: each operator in `a + b + c` adds one.
 inline constexpr int kMaxDepth = 200;
 
 } // namespace fbide::script

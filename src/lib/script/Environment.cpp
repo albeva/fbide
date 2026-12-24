@@ -79,7 +79,7 @@ Call::Call(std::filesystem::path folder, Print print, const std::atomic<bool>* c
 : m_folder(std::move(folder))
 , m_print(std::move(print))
 , m_cancelled(cancelled)
-, m_memoryLimit(memoryLimit) {}
+, m_memory(memoryLimit) {}
 
 auto Call::resolve(const std::string_view path) const -> std::filesystem::path {
     if (path.contains('\0')) {
@@ -98,6 +98,15 @@ void Call::print(const std::string_view text) {
     if (m_print) {
         m_print(text);
     }
+}
+
+void Call::append(std::string& text, const std::string_view added) const {
+    if (const auto size = text.size() + added.size(); size > text.capacity()) {
+        const auto capacity = std::max(size, text.capacity() + (text.capacity() / 2));
+        reserve(capacity);
+        text.reserve(capacity);
+    }
+    text += added;
 }
 
 auto Call::finish() -> Status {

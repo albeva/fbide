@@ -96,6 +96,54 @@ TEST(ScriptLimitTests, GrowingValues) {
     }
 }
 
+/// These make much more than they get.
+TEST(ScriptLimitTests, FunctionsThatMakeValues) {
+    for (const auto* const source : {
+             "Dim a() As String\nSplit String(1000000, \",\"), \",\", a()",
+             "Dim a(1 To 1000) As String\nFor i As Integer = 1 To 1000 : a(i) = Space(8000) : Next\nPrint Len(Join(a(), \"\"))",
+             "Dim a(1 To 1000) As String, s As String = Space(100000)\nFor i As Integer = 1 To 1000 : a(i) = s : Next\nPrint Len(Join(a(), \"\"))",
+             "Dim a() As String\nDo : ArrayAdd(a(), Str(UBound(a))) : Loop",
+             "Dim a(1000) As String, b() As String\nDo : ArrayInsert(b(), 0, a(0)) : a(0) &= \"x\" : Loop",
+             "Type T\na(100000) As Integer\nEnd Type\nDim t(100) As T\nFor i As Integer = 0 To 100 : t(i).a(0) = i : Next",
+             "Dim d(String) As String, s As String = Space(1000)\nFor i As Integer = 1 To 100000 : d(s & i) = \"\" : Next",
+         }) {
+        const auto outcome = runWithin(source, 8 * kMegabyte);
+        EXPECT_EQ(codeOf(outcome), ErrorCode::MemoryLimit) << source << "\n"
+                                                           << outcome.output.substr(0, 200);
+    }
+}
+
+TEST(ScriptLimitTests, ArraysOfNumbersAreSmall) {
+    EXPECT_EQ(runWithin("Dim a(1000000) As Integer, d(1000000) As Double, b(10000000) As Boolean\nPrint UBound(a) + UBound(d) + UBound(b)", 20 * kMegabyte).output, " 12000000\n");
+}
+
+TEST(ScriptLimitTests, HasALimitByDefault) {
+    EXPECT_EQ(RunOptions {}.memoryLimit, kDefaultMemoryLimit);
+    // Refused before anything of the last one is allocated.
+    EXPECT_EQ(codeOf(runScript("Dim s As String = Space(200000000)\nFor i As Integer = 1 To 3\ns &= s\nNext")), ErrorCode::MemoryLimit);
+}
+
+TEST(ScriptLimitTests, ConstantsMadeOfEachOther) {
+    std::string source = "Const a0 = \"0123456789abcdef\"\n";
+    for (int number = 1; number < 60; number++) {
+        const auto before = "a" + std::to_string(number - 1);
+        source += "Const a" + std::to_string(number) + " = " + before + " & " + before + "\n";
+    }
+    EXPECT_EQ(check(source), "21,13: The constant texts of the script are too long\n");
+}
+
+/// Also without any limit, `run` gives an error rather than an exception.
+TEST(ScriptLimitTests, NoMemoryAtAll) {
+    const auto environment = makeEnvironment([](Environment& env) {
+        env.function("Exhaust", {}, []() -> bool { throw std::bad_alloc {}; });
+    });
+    const auto outcome = runScript("Sub A\nPrint Exhaust()\nEnd Sub\nA", environment, { .memoryLimit = 0 });
+    EXPECT_EQ(outcome.output, "error 2: Out of memory\n");
+    EXPECT_EQ(codeOf(outcome), ErrorCode::OutOfMemory);
+    EXPECT_EQ(outcome.result.error->calls.size(), 2U);
+    EXPECT_EQ(runScript("On Error Goto Failed\nPrint Exhaust()\nEnd\nFailed: Print Err <> 0", environment).output, "-1\n");
+}
+
 TEST(ScriptLimitTests, MemoryThatIsFreeAgain) {
     // Uses hundreds of megabytes in total, but not at the same time.
     const auto outcome = runWithin("For i As Integer = 1 To 300\nDim s As String = Space(1000000)\nDim a(10000) As Integer\nNext\nDim t As String\nFor i As Integer = 1 To 300\nt = Space(1000000 + i)\nNext\nPrint Len(t)", 8 * kMegabyte);

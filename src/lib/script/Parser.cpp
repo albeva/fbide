@@ -72,7 +72,7 @@ public:
     NO_COPY_AND_MOVE(Nesting)
     explicit Nesting(Parser& parser)
     : m_parser(parser) {
-        if (parser.m_nesting >= kMaxDepth) {
+        if (parser.m_nesting >= kMaxNesting) {
             parser.fail(ErrorCode::NestedTooDeeply, parser.peek().position, "Blocks or expressions are nested too deeply");
         }
         parser.m_nesting++;

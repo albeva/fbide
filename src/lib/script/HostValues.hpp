@@ -11,7 +11,7 @@
 /**
  * Which C++ types scripts know, and how values become those of a script and
  * back. `Environment` uses this. A host needs only `HostRecord` and `HostField`
- * to describe its records, and `ArrayView` for some functions.
+ * to describe its records, and `ArrayView` or `ArrayEdit` for large arrays.
  */
 namespace fbide::script {
 
@@ -78,13 +78,40 @@ public:
 
     explicit ArrayView(const Array& array)
     : m_array(&array) {}
-    [[nodiscard]] auto lower() const -> std::int64_t { return m_array->lower; }
+    [[nodiscard]] auto lower() const -> std::int64_t { return m_array->lower(); }
     [[nodiscard]] auto values() const {
-        return m_array->items | std::views::transform([](const Value& value) -> const T& { return value.as<T>(); });
+        if constexpr (std::is_arithmetic_v<T>) {
+            return std::views::all(m_array->items<T>());
+        } else {
+            return m_array->items<Value>() | std::views::transform([](const Value& value) -> const T& { return value.as<T>(); });
+        }
     }
 
 private:
     const Array* m_array;
+};
+
+/// The same for a parameter `ArrayEdit<T>&`, which is by reference.
+template<detail::SimpleType T>
+class ArrayEdit final {
+public:
+    using Element = T;
+    /// How the array stores an element.
+    using Item = std::conditional_t<std::is_arithmetic_v<T>, T, Value>;
+
+    explicit ArrayEdit(Array& array)
+    : m_items(&array.items<Item>()) {}
+    [[nodiscard]] auto items() const -> std::vector<Item>& { return *m_items; }
+    [[nodiscard]] static auto valueOf(const Item& item) -> decltype(auto) {
+        if constexpr (std::same_as<Item, T>) {
+            return item;
+        } else {
+            return item.template as<T>();
+        }
+    }
+
+private:
+    std::vector<Item>* m_items;
 };
 
 namespace detail {
@@ -92,10 +119,14 @@ namespace detail {
     struct IsArrayView : std::false_type {};
     template<typename T>
     struct IsArrayView<ArrayView<T>> : std::true_type {};
+    template<typename T>
+    struct IsArrayEdit : std::false_type {};
+    template<typename T>
+    struct IsArrayEdit<ArrayEdit<T>> : std::true_type {};
 
     /// Parameters that take what the script has. The first three are for any type.
     template<typename T>
-    concept ScriptType = std::same_as<T, Value> || std::same_as<T, Array> || std::same_as<T, Dictionary> || IsArrayView<T>::value;
+    concept ScriptType = std::same_as<T, Value> || std::same_as<T, Array> || std::same_as<T, Dictionary> || IsArrayView<T>::value || IsArrayEdit<T>::value;
 
     template<RecordOfHost T>
     [[nodiscard]] auto recordOf() -> const RecordType&;
@@ -117,7 +148,7 @@ namespace detail {
             return typeOf<Value>().arrayOf();
         } else if constexpr (std::same_as<T, Dictionary>) {
             return typeOf<Value>().dictionaryOf();
-        } else if constexpr (IsArrayView<T>::value) {
+        } else if constexpr (IsArrayView<T>::value || IsArrayEdit<T>::value) {
             return typeOf<typename T::Element>().arrayOf();
         } else if constexpr (IsVector<T>::value) {
             return typeOf<typename T::value_type>().arrayOf();
@@ -148,12 +179,20 @@ namespace detail {
             return static_cast<std::int64_t>(value);
         } else if constexpr (IsVector<T>::value) {
             using Item = typename T::value_type;
-            Array array { .element = typeOf<Item>(), .lower = 0, .items = {} };
-            array.items.reserve(value.size());
-            for (auto&& item : value) {
-                array.items.push_back(toValue<Item>(static_cast<Item>(std::move(item))));
+            if constexpr (std::is_arithmetic_v<Item>) {
+                return Array { typeOf<Item>(), std::move(value) };
+            } else {
+                std::vector<std::conditional_t<std::is_enum_v<Item>, std::int64_t, Value>> items;
+                items.reserve(value.size());
+                for (auto& item : value) {
+                    if constexpr (std::is_enum_v<Item>) {
+                        items.push_back(static_cast<std::int64_t>(item));
+                    } else {
+                        items.push_back(toValue<Item>(std::move(item)));
+                    }
+                }
+                return Array { typeOf<Item>(), std::move(items) };
             }
-            return array;
         } else if constexpr (IsMap<T>::value) {
             using Item = typename T::mapped_type;
             Dictionary dictionary { .element = typeOf<Item>() };
@@ -176,12 +215,17 @@ namespace detail {
         } else if constexpr (std::is_enum_v<T>) {
             return static_cast<T>(value.as<std::int64_t>());
         } else if constexpr (IsVector<T>::value) {
-            T list;
-            list.reserve(value.as<Array>().items.size());
-            for (const auto& item : value.as<Array>().items) {
-                list.push_back(fromValue<typename T::value_type>(item));
+            using Item = typename T::value_type;
+            if constexpr (std::is_arithmetic_v<Item>) {
+                return value.as<Array>().template items<Item>();
+            } else {
+                T list;
+                list.reserve(value.as<Array>().size());
+                for (const auto& item : value.as<Array>().template items<std::conditional_t<std::is_enum_v<Item>, std::int64_t, Value>>()) {
+                    list.push_back(fromValue<Item>(item));
+                }
+                return list;
             }
-            return list;
         } else if constexpr (IsMap<T>::value) {
             T map;
             for (const auto& [key, item] : value.as<Dictionary>().entries) {

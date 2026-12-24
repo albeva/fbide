@@ -15,6 +15,9 @@ namespace fbide::script {
 
 struct Bytecode;
 
+/// Much more than the scripts of a project need, but not all of what the computer has.
+inline constexpr std::size_t kDefaultMemoryLimit = std::size_t { 512 } * 1024 * 1024;
+
 struct RunOptions {
     /// Current folder of the script at the start. Empty: that of the process.
     std::filesystem::path folder = {};
@@ -27,7 +30,7 @@ struct RunOptions {
     std::chrono::milliseconds timeLimit {}; ///< Zero: no limit.
     /// Most bytes for the values of the script. It can use about an eighth more
     /// for a short time.
-    std::size_t memoryLimit = 0; ///< Zero: no limit.
+    std::size_t memoryLimit = kDefaultMemoryLimit; ///< Zero: no limit.
 };
 
 struct RunResult {
@@ -50,9 +53,11 @@ struct RunResult {
  * error in a call only ends this call. The script is over after `finish`, after
  * `End` anywhere in it, and after an error in the main program.
  *
- * It can move to another thread, but only one can use it at a time. Wrong use
- * throws `std::invalid_argument`. That includes calling a script from a
- * function that this script has called.
+ * Many scripts can run at the same time, each on its own thread. They share
+ * only the `Environment`, so functions of the host have to allow that. A
+ * single instance can move to another thread, but only one can use it at a
+ * time. Wrong use throws `std::invalid_argument`. That includes calling a
+ * script from a function that this script has called.
  */
 class Instance final {
 public:

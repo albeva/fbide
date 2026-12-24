@@ -72,6 +72,21 @@ TEST_F(ScriptProcessTests, LongOutput) {
     EXPECT_TRUE(run("Shell \"" + std::string { kShowFile } + " long.txt\"") == text);
 }
 
+/// A program must not get the pipes of one that starts at the same time. It
+/// would keep them open, and the other script would wait for both.
+TEST_F(ScriptProcessTests, ProgramsOfSeveralScripts) {
+    std::vector<std::thread> threads;
+    for (int number = 0; number < 6; number++) {
+        threads.emplace_back([&, number] {
+            const auto text = "text " + std::to_string(number);
+            for (int round = 0; round < 5; round++) {
+                EXPECT_EQ(run("Shell \"echo " + text + "\""), text + "\n");
+            }
+        });
+    }
+    std::ranges::for_each(threads, &std::thread::join);
+}
+
 TEST_F(ScriptProcessTests, PipesReadAndWrite) {
     write("in.txt", "b\na\n");
     EXPECT_EQ(run("Dim s As String\nOpen Pipe \"" + std::string { kShowFile } + " in.txt\" For Input As #1\nWhile Not Eof(1) : Line Input #1, s : Print \"[\"; s; \"]\"; : Wend\nClose #1"), "[b][a]");

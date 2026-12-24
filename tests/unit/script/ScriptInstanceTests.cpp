@@ -4,6 +4,8 @@
 // Licensed under the MIT License. See LICENSE file for details.
 // https://github.com/albeva/fbide
 //
+#include <future>
+#include <thread>
 #include "ScriptFolderTest.hpp"
 
 using namespace fbide::script;
@@ -131,6 +133,54 @@ TEST(ScriptInstanceTests, CallDuringACall) {
     self = loaded.get();
     EXPECT_TRUE((*loaded->hooks.onSave)(*loaded->instance, "a").has_value());
     EXPECT_TRUE((*loaded->hooks.onSave)(*loaded->instance, "b").has_value());
+}
+
+TEST(ScriptInstanceTests, UseByTwoThreads) {
+    std::promise<void> hasStarted;
+    std::promise<void> canEnd;
+    const auto environment = makeEnvironment([&](Environment& env) {
+        env.function("Meet", {}, [&] {
+            hasStarted.set_value();
+            canEnd.get_future().wait();
+        });
+    });
+    const auto script = Script::compile({ .text = "Meet : Print 1", .origin = "test" }, environment);
+    ASSERT_TRUE(script.has_value());
+    auto instance = script->start({});
+    std::thread runner { [&] { EXPECT_EQ(describe(instance.run()), "exit 0"); } };
+    hasStarted.get_future().wait();
+    EXPECT_THROW((void)instance.run(), std::invalid_argument);
+    EXPECT_THROW((void)instance.finish(), std::invalid_argument);
+    canEnd.set_value();
+    runner.join();
+    EXPECT_EQ(describe(instance.finish()), "exit 0");
+}
+
+TEST(ScriptInstanceTests, ManyScriptsAtTheSameTime) {
+    constexpr std::string_view source = "Type T\nname As String\nvalues(3) As Double\nEnd Type\nDim Shared count As Integer\n"
+                                        "Function Text(ByRef t As T) As String\ncount += 1\nt.values(count Mod 4) += 0.5\nReturn t.name & t.values(count Mod 4)\nEnd Function\n"
+                                        "Dim list(9) As T, d(String) As String, s As String\n"
+                                        "For i As Integer = 0 To 999\nlist(i Mod 10).name = \"n\" & i\nd(\"k\" & (i Mod 7)) = Text(list(i Mod 10))\nNext\n"
+                                        "For i As Integer = 0 To 6 : s &= d(\"k\" & i) & \" \" : Next\nPrint s; count";
+    const auto environment = makeEnvironment();
+    const auto script = Script::compile({ .text = source, .origin = "test" }, environment);
+    ASSERT_TRUE(script.has_value());
+    const auto runOnce = [&] {
+        std::string output;
+        EXPECT_FALSE(script->run({ .print = [&](const std::string_view text) { output += text; } }).error);
+        return output;
+    };
+    const auto expected = runOnce();
+    EXPECT_TRUE(expected.ends_with(" 1000\n")) << expected;
+    std::vector<std::thread> threads;
+    for (int number = 0; number < 8; number++) {
+        threads.emplace_back([&] {
+            for (int round = 0; round < 20; round++) {
+                EXPECT_EQ(runOnce(), expected);
+            }
+        });
+    }
+    std::ranges::for_each(threads, &std::thread::join);
 }
 
 TEST(ScriptInstanceTests, EndOfAScript) {

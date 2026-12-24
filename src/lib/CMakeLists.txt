@@ -82,6 +82,7 @@ target_sources(fbide_lib
     script/Instance.cpp
     script/Lexer.cpp
     script/Machine.cpp
+    script/Memory.cpp
     script/Names.cpp
     script/Operators.cpp
     script/Parser.cpp
@@ -226,6 +227,7 @@ target_sources(fbide_lib
     script/InstanceState.hpp
     script/Lexer.hpp
     script/Machine.hpp
+    script/Memory.hpp
     script/Names.hpp
     script/Operators.hpp
     script/Parser.hpp

@@ -16,17 +16,16 @@ namespace {
 class Running final {
 public:
     NO_COPY_AND_MOVE(Running)
-    explicit Running(bool& isRunning)
+    explicit Running(std::atomic<bool>& isRunning)
     : m_isRunning(isRunning) {
-        if (isRunning) {
+        if (isRunning.exchange(true)) {
             throw std::invalid_argument("The script is already running");
         }
-        isRunning = true;
     }
     ~Running() { m_isRunning = false; }
 
 private:
-    bool& m_isRunning;
+    std::atomic<bool>& m_isRunning;
 };
 
 } // namespace

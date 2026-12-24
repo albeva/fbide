@@ -6,6 +6,7 @@
 //
 #include "script/Generator.hpp"
 #include "script/Bytes.hpp"
+#include "script/Operators.hpp"
 #include "script/Token.hpp"
 using namespace fbide::script;
 
@@ -35,6 +36,7 @@ auto Generator::generate(const Procedure& procedure) -> CompiledProcedure {
     m_code = { .name = procedure.name, .instructions = {}, .positions = {}, .isFunction = procedure.isFunction };
     m_position = procedure.position;
     m_locations.clear();
+    m_start = 0;
     for (std::size_t slot = 0; slot < procedure.slots.size(); slot++) {
         const auto isReference = slot < procedure.signature.parameters.size() && procedure.signature.parameters[slot].isByRef;
         m_locations.push_back({ .isReference = isReference, .index = static_cast<std::uint32_t>(isReference ? m_code.references++ : m_code.slots++) });
@@ -74,6 +76,7 @@ auto Generator::generate(const Procedure& procedure) -> CompiledProcedure {
     for (const auto& [instruction, label] : m_labelUses) {
         m_code.instructions[instruction].a = static_cast<std::uint32_t>(m_labels.at(label));
     }
+    m_code.depth = std::max(m_code.depth, here() - m_start);
     m_labels.clear();
     m_labelUses.clear();
     return std::move(m_code);
@@ -90,6 +93,10 @@ auto Generator::emit(const Opcode opcode, const Position position, const std::si
 }
 
 void Generator::emitConstant(Value value, const Position position) {
+    if (value.is<std::int64_t>() && std::in_range<std::int32_t>(value.as<std::int64_t>())) {
+        emit(Opcode::PushInteger, position, std::bit_cast<std::uint32_t>(static_cast<std::int32_t>(value.as<std::int64_t>())));
+        return;
+    }
     ByteWriter writer;
     writer.value(value);
     const auto [it, isNew] = m_constants.try_emplace(writer.bytes(), m_bytecode.constants.size());
@@ -100,8 +107,29 @@ void Generator::emitConstant(Value value, const Position position) {
 }
 
 void Generator::emitConvert(const BaseType from, const BaseType to, const Position position) {
-    if (from != to) {
+    if (from == BaseType::Integer && to == BaseType::Boolean) {
+        emit(Opcode::IntegerToBoolean, position);
+    } else if (from == BaseType::Integer && to == BaseType::Double) {
+        emit(Opcode::IntegerToDouble, position);
+    } else if (from != to) {
         emit(Opcode::Convert, position, static_cast<std::size_t>(to));
+    }
+}
+
+void Generator::emitBinary(const BinaryOperator op, const BaseType operand, const Position position) {
+    const auto number = static_cast<std::size_t>(op);
+    if (operand == BaseType::Double) {
+        emit(isComparison(op) ? Opcode::CompareDouble : Opcode::BinaryDouble, position, number);
+    } else if (operand != BaseType::Integer) {
+        emit(Opcode::Binary, position, number);
+    } else if (op == BinaryOperator::Add) {
+        emit(Opcode::AddInteger, position);
+    } else if (op == BinaryOperator::Subtract) {
+        emit(Opcode::SubtractInteger, position);
+    } else if (op == BinaryOperator::Multiply) {
+        emit(Opcode::MultiplyInteger, position);
+    } else {
+        emit(isComparison(op) ? Opcode::CompareInteger : Opcode::BinaryInteger, position, number);
     }
 }
 
@@ -160,6 +188,8 @@ void Generator::generateNamespaces(const Block& block) {
 
 void Generator::generate(const Block& block) {
     for (const auto& statement : block) {
+        // A statement leaves nothing on the stack, and an instruction adds at most one value.
+        m_code.depth = std::max(m_code.depth, here() - std::exchange(m_start, here()));
         m_position = statement->position;
         std::visit([&](const auto& node) { generate(node); }, statement->node);
     }
@@ -192,43 +222,56 @@ void Generator::generateArray(const VariableDeclaration& variable) {
 
 void Generator::generate(const AssignStatement& statement) {
     const auto& target = *statement.target;
-    const auto position = target.position;
     if (const auto* call = target.as<HostCallExpression>()) {
         generateHostCall(target, *call, true); // `Mid(...) = value`
-        return;
-    }
-    if (!statement.op) {
+    } else if (statement.op) {
+        generateChange(statement);
+    } else {
         // FreeBASIC calculates the value before an index in the target.
         generate(*statement.value);
+        store(target);
+    }
+}
+
+void Generator::generateChange(const AssignStatement& statement) {
+    const auto& target = *statement.target;
+    const auto position = target.position;
+    const auto combine = [&] {
+        emitBinary(*statement.op, statement.operand, position);
+        emitConvert(statement.operand, target.type.base, position);
+    };
+    const auto isText = target.type.base == BaseType::String;
+    const auto isHost = target.as<HostVariableExpression>() != nullptr;
+    if (isHost || (asSlot(target) != nullptr && !isText)) {
+        // The value first, as it can change the target.
+        const auto isLater = isPure(*statement.value);
+        if (!isLater) {
+            generate(*statement.value);
+        }
+        generate(target);
+        emitConvert(target.type.base, statement.operand, position);
+        if (isLater) {
+            generate(*statement.value);
+        } else {
+            emit(Opcode::Swap, position);
+        }
+        combine();
         store(target);
         return;
     }
 
-    const auto isPart = target.as<HostVariableExpression>() == nullptr && asSlot(target) == nullptr;
-    const auto isText = target.type.base == BaseType::String && target.isVariable();
-    if (isPart || isText) {
-        refer(target);
-    }
+    const auto path = generatePath(target);
     generate(*statement.value);
+    go(target, path, true, 1);
     if (isText) {
-        emit(Opcode::AppendReference, position);
+        emit(Opcode::AppendPlace, position, path.indexes);
         return;
     }
-    // The value first, as it can change the target.
-    if (isPart) {
-        emit(Opcode::PeekReference, position, 1);
-    } else {
-        generate(target);
-    }
+    emit(Opcode::PeekPlace, position);
     emitConvert(target.type.base, statement.operand, position);
     emit(Opcode::Swap, position);
-    emit(Opcode::Binary, position, static_cast<std::size_t>(*statement.op));
-    emitConvert(statement.operand, target.type.base, position);
-    if (isPart) {
-        emit(Opcode::StoreReference, position);
-    } else {
-        store(target);
-    }
+    combine();
+    emit(Opcode::UpdatePlace, position, path.indexes);
 }
 
 void Generator::generate(const CallStatement& statement) {
@@ -246,10 +289,11 @@ void Generator::generate(const CallStatement& statement) {
 void Generator::generate(const IfStatement& statement) {
     std::vector<std::size_t> ends;
     for (const auto& branch : statement.branches) {
-        generate(*branch.condition);
-        const auto next = emit(Opcode::JumpIfFalse, branch.condition->position);
+        const auto next = this->branch(*branch.condition, false);
         generate(branch.body);
-        ends.push_back(emit(Opcode::Jump, m_position));
+        if (&branch != &statement.branches.back() || !statement.otherwise.empty()) {
+            ends.push_back(emit(Opcode::Jump, m_position));
+        }
         land(next);
     }
     generate(statement.otherwise);
@@ -264,8 +308,7 @@ void Generator::generate(const SelectStatement& statement) {
     for (const auto& branch : statement.cases) {
         auto& jumps = matches.emplace_back();
         for (const auto& condition : branch.conditions) {
-            generate(*condition);
-            jumps.push_back(emit(Opcode::JumpIfTrue, condition->position));
+            std::ranges::copy(this->branch(*condition, true), std::back_inserter(jumps));
         }
     }
     m_exits.push_back({ .target = JumpTarget::Select });
@@ -304,10 +347,16 @@ void Generator::generate(const ForStatement& statement) {
     const auto body = here();
     const auto exits = generateLoop(statement.body, JumpTarget::For);
     land(exits.continues);
-    generate(variable);
-    emit(Opcode::ForStep, position, 0, limit);
-    store(variable);
-    emit(Opcode::JumpIfTrue, position, body);
+    const auto* counter = asSlot(variable);
+    const auto isLocal = counter != nullptr && (m_isMain || !counter->isShared);
+    if (const ForSlots slots { .counter = isLocal ? locate(*counter).index : 0, .limit = limit }; isLocal && variable.type.base == BaseType::Integer && std::max(slots.counter, slots.limit) <= ForSlots::kMost) {
+        emit(Opcode::ForNext, position, body, slots.operand());
+    } else {
+        generate(variable);
+        emit(Opcode::ForStep, position, 0, limit);
+        store(variable);
+        emit(Opcode::JumpIfTrue, position, body);
+    }
     land(skip);
     land(exits.exits);
 }
@@ -315,22 +364,20 @@ void Generator::generate(const ForStatement& statement) {
 void Generator::generate(const LoopStatement& statement) {
     const auto position = m_position;
     const auto start = here();
-    std::optional<std::size_t> skip;
+    std::vector<std::size_t> skip;
     if (statement.before) {
-        generate(*statement.before->expression);
-        skip = emit(statement.before->isUntil ? Opcode::JumpIfTrue : Opcode::JumpIfFalse, position);
+        skip = branch(*statement.before->expression, statement.before->isUntil);
     }
     const auto exits = generateLoop(statement.body, statement.isWhile ? JumpTarget::While : JumpTarget::Do);
     land(exits.continues);
     if (statement.after) {
-        generate(*statement.after->expression);
-        emit(statement.after->isUntil ? Opcode::JumpIfFalse : Opcode::JumpIfTrue, position, start);
+        for (const auto jump : branch(*statement.after->expression, !statement.after->isUntil)) {
+            m_code.instructions[jump].a = static_cast<std::uint32_t>(start);
+        }
     } else {
         emit(Opcode::Jump, position, start);
     }
-    if (skip) {
-        land(*skip);
-    }
+    land(skip);
     land(exits.exits);
 }
 
@@ -477,12 +524,113 @@ void Generator::generate(const Expression& expression, const BinaryExpression& n
         return;
     }
     generate(*node.right);
-    emit(Opcode::Binary, expression.position, static_cast<std::size_t>(node.op));
+    emitBinary(node.op, node.left->type.base, expression.position);
+}
+
+auto Generator::branch(const Expression& condition, const bool when) -> std::vector<std::size_t> {
+    using enum BinaryOperator;
+    const auto position = condition.position;
+    if (const auto* convert = condition.as<ConvertExpression>(); convert != nullptr && convert->operand->type.base == BaseType::Integer) {
+        // The number that a comparison or `AndAlso` gives isn't needed.
+        if (const auto* binary = convert->operand->as<BinaryExpression>(); binary != nullptr && (isComparison(binary->op) || binary->op == AndAlso || binary->op == OrElse)) {
+            return branch(*convert->operand, when);
+        }
+    }
+    if (const auto* unary = condition.as<UnaryExpression>(); unary != nullptr && unary->op == UnaryOperator::Not && condition.type.base == BaseType::Boolean) {
+        return branch(*unary->operand, !when);
+    }
+
+    const auto* binary = condition.as<BinaryExpression>();
+    if (binary != nullptr && (binary->op == AndAlso || binary->op == OrElse)) {
+        const auto decides = binary->op == OrElse; // What the left side is when the right one doesn't matter.
+        auto early = branch(*binary->left, decides);
+        auto jumps = branch(*binary->right, when);
+        if (when == decides) {
+            std::ranges::copy(early, std::back_inserter(jumps));
+        } else {
+            land(early);
+        }
+        return jumps;
+    }
+    if (const auto operand = binary == nullptr ? BaseType::None : binary->left->type.base; operand == BaseType::Integer || operand == BaseType::Double) {
+        if (isComparison(binary->op)) {
+            generate(*binary->left);
+            generate(*binary->right);
+            if (operand == BaseType::Double) {
+                return { emit(when ? Opcode::JumpIfDouble : Opcode::JumpUnlessDouble, position, 0, static_cast<std::size_t>(binary->op)) };
+            }
+            return { emit(Opcode::JumpIfInteger, position, 0, static_cast<std::size_t>(when ? binary->op : oppositeOf(binary->op))) };
+        }
+    }
+    generate(condition);
+    emitConvert(condition.type.base, BaseType::Boolean, position);
+    return { emit(when ? Opcode::JumpIfTrue : Opcode::JumpIfFalse, position) };
+}
+
+auto Generator::isPure(const Expression& expression) -> bool {
+    if (const auto* binary = expression.as<BinaryExpression>()) {
+        return isPure(*binary->left) && isPure(*binary->right);
+    }
+    if (const auto* convert = expression.as<ConvertExpression>()) {
+        return isPure(*convert->operand);
+    }
+    if (const auto* element = expression.as<ElementExpression>()) {
+        return isPure(*element->array) && isPure(*element->index);
+    }
+    if (const auto* field = expression.as<FieldExpression>()) {
+        return isPure(*field->record);
+    }
+    return expression.as<LiteralExpression>() != nullptr || expression.as<VariableExpression>() != nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// Places
+// ---------------------------------------------------------------------------
+
+auto Generator::generatePath(const Expression& expression) -> Path {
+    if (const auto* element = expression.as<ElementExpression>()) {
+        auto path = generatePath(*element->array);
+        generate(*element->index);
+        path.indexes++;
+        return path;
+    }
+    if (const auto* field = expression.as<FieldExpression>()) {
+        return generatePath(*field->record);
+    }
+    if (expression.as<VariableExpression>() != nullptr) {
+        return {};
+    }
+    const Path path { .slot = addSlots(1) };
+    generate(expression);
+    emit(Opcode::StoreLocal, expression.position, path.slot);
+    return path;
+}
+
+void Generator::go(const Expression& expression, const Path& path, const bool isChange, const std::size_t above) {
+    const std::size_t change = isChange ? 1 : 0;
+    const auto position = expression.position;
+    if (const auto* element = expression.as<ElementExpression>()) {
+        go(*element->array, path, isChange, above + 1);
+        emit(element->array->type.isDictionary() ? Opcode::PlaceEntry : Opcode::PlaceElement, position, above, change);
+    } else if (const auto* field = expression.as<FieldExpression>()) {
+        go(*field->record, path, isChange, above);
+        emit(Opcode::PlaceField, position, field->field, change);
+    } else if (const auto* variable = expression.as<VariableExpression>()) {
+        const auto location = locate(*variable);
+        const auto opcode = variable->isShared ? Opcode::PlaceShared : Opcode::PlaceLocal;
+        emit(location.isReference ? Opcode::PlaceParameter : opcode, position, location.index, change);
+    } else {
+        emit(Opcode::PlaceLocal, position, path.slot, change);
+    }
+}
+
+auto Generator::asArraySlot(const Expression& expression) const -> const VariableExpression* {
+    const auto* element = expression.as<ElementExpression>();
+    return element != nullptr && element->array->type.isArray() ? asSlot(*element->array) : nullptr;
 }
 
 void Generator::generate(const Expression& expression, const IIfExpression& node) {
-    generate(*node.condition);
-    const auto otherwise = emit(Opcode::JumpIfFalse, expression.position);
+    const auto otherwise = branch(*node.condition, false);
     generate(*node.whenTrue);
     const auto end = emit(Opcode::Jump, expression.position);
     land(otherwise);
@@ -491,8 +639,9 @@ void Generator::generate(const Expression& expression, const IIfExpression& node
 }
 
 void Generator::generate(const Expression& /* expression */, const BoundExpression& node) {
-    refer(*node.array);
-    emit(Opcode::BoundOfReference, node.array->position, node.isUpper ? 1 : 0);
+    const auto path = generatePath(*node.array);
+    go(*node.array, path, false);
+    emit(Opcode::BoundOfPlace, node.array->position, path.indexes, node.isUpper ? 1 : 0);
 }
 
 void Generator::generate(const Expression& expression, const ConvertExpression& node) {
@@ -501,17 +650,26 @@ void Generator::generate(const Expression& expression, const ConvertExpression& 
 }
 
 void Generator::generate(const Expression& expression, const VariableExpression& node) {
-    if (const auto location = locate(node); location.isReference) {
-        emit(Opcode::ReferParameter, expression.position, location.index);
-        emit(Opcode::LoadReference, expression.position);
-    } else {
+    if (const auto location = locate(node); !location.isReference) {
         emit(node.isShared ? Opcode::LoadShared : Opcode::LoadLocal, expression.position, location.index);
+    } else {
+        generatePart(expression);
+    }
+}
+
+void Generator::generate(const Expression& expression, const ElementExpression& node) {
+    if (const auto* array = asArraySlot(expression)) {
+        generate(*node.index);
+        emit(Opcode::LoadElement, expression.position, locate(*array).index, array->isShared ? 1 : 0);
+    } else {
+        generatePart(expression);
     }
 }
 
 void Generator::generatePart(const Expression& expression) {
-    refer(expression);
-    emit(Opcode::LoadReference, expression.position);
+    const auto path = generatePath(expression);
+    go(expression, path, false);
+    emit(Opcode::LoadPlace, expression.position, path.indexes);
 }
 
 void Generator::generate(const Expression& expression, const CallExpression& node) {
@@ -595,12 +753,17 @@ void Generator::referArgument(const Expression& argument) {
 }
 
 void Generator::store(const Expression& target) {
+    const auto position = target.position;
     if (const auto* host = target.as<HostVariableExpression>()) {
-        emit(Opcode::StoreHost, target.position, addHostName(m_bytecode.variables, host->variable));
+        emit(Opcode::StoreHost, position, addHostName(m_bytecode.variables, host->variable));
     } else if (const auto* variable = asSlot(target)) {
-        emit(variable->isShared ? Opcode::StoreShared : Opcode::StoreLocal, target.position, locate(*variable).index);
+        emit(variable->isShared ? Opcode::StoreShared : Opcode::StoreLocal, position, locate(*variable).index);
+    } else if (const auto* array = asArraySlot(target)) {
+        generate(*target.as<ElementExpression>()->index);
+        emit(Opcode::StoreElement, position, locate(*array).index, array->isShared ? 1 : 0);
     } else {
-        refer(target);
-        emit(Opcode::StoreReference, target.position);
+        const auto path = generatePath(target);
+        go(target, path, true);
+        emit(Opcode::StorePlace, position, path.indexes);
     }
 }

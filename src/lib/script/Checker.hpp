@@ -180,6 +180,7 @@ private:
     Procedure* m_procedure;            ///< Being checked.
     Position m_position;               ///< Of the statement being checked.
     std::vector<JumpTarget> m_targets; ///< Loops and `Select` around the statement.
+    std::size_t m_calculatedText = 0;  ///< Bytes of all texts that `replace` made.
     Gotos m_gotos;                     ///< Of `m_procedure`.
 };
 

@@ -17,28 +17,34 @@ using OrError = std::expected<T, Raised>;
 /// What makes `Err` 6, as for an index in the script itself.
 auto outOfBounds(const Array& list, const std::int64_t index) -> Raised {
     constexpr std::int64_t kNumber = 6;
-    const auto bounds = list.items.empty() ? std::string { " in an empty array" } : " is outside of the bounds " + std::to_string(list.lower) + " To " + std::to_string(list.upper());
+    const auto bounds = list.size() == 0 ? std::string { " in an empty array" } : " is outside of the bounds " + std::to_string(list.lower()) + " To " + std::to_string(list.upper());
     return { .message = "Index " + std::to_string(index) + bounds, .number = kNumber };
 }
 
 /// Put a value before the element with this place, counting from 0.
-auto insertAt(Array& list, const std::size_t place, const Value& value) -> OrError<void> {
+auto insertAt(const Call& call, Array& list, const std::size_t place, const Value& value) -> OrError<void> {
     if (list.upper() == std::numeric_limits<std::int64_t>::max()) {
         return std::unexpected(Raised { .message = "The array has the largest index already" });
     }
-    if (const auto fits = checkBounds(list.element, list.lower, list.upper() + 1); !fits) {
+    if (const auto fits = checkBounds(list.element(), list.lower(), list.upper() + 1); !fits) {
         return std::unexpected(Raised { .message = fits.error() });
     }
-    list.items.insert(list.items.begin() + static_cast<std::ptrdiff_t>(place), value);
+    call.reserve(list.memoryToHold(list.size() + 1));
+    list.insert(place, value);
     return {};
 }
 
-auto insertElement(Array& list, const std::int64_t index, const Value& value) -> OrError<void> {
+auto insertElement(const Call& call, Array& list, const std::int64_t index, const Value& value) -> OrError<void> {
     const auto place = list.find(index);
     if (!place && index != list.upper() + 1) {
         return std::unexpected(outOfBounds(list, index));
     }
-    return insertAt(list, place.value_or(list.items.size()), value);
+    return insertAt(call, list, place.value_or(list.size()), value);
+}
+
+void reverse(Array& list) {
+    // Not every library has what the algorithm for ranges needs of `std::vector<bool>`.
+    list.visit([](auto& items) { std::reverse(items.begin(), items.end()); }); // NOLINT(modernize-use-ranges)
 }
 
 auto removeElement(Array& list, const std::int64_t index) -> OrError<void> {
@@ -46,7 +52,7 @@ auto removeElement(Array& list, const std::int64_t index) -> OrError<void> {
     if (!place) {
         return std::unexpected(outOfBounds(list, index));
     }
-    list.items.erase(list.items.begin() + static_cast<std::ptrdiff_t>(*place));
+    list.visit([&](auto& items) { items.erase(items.begin() + static_cast<std::ptrdiff_t>(*place)); });
     return {};
 }
 
@@ -58,30 +64,30 @@ struct Before {
 };
 
 template<typename T>
-void sort(std::vector<T>& list) {
-    std::ranges::stable_sort(list, Before {});
+void sort(ArrayEdit<T>& list) {
+    std::ranges::stable_sort(list.items(), Before {}, &ArrayEdit<T>::valueOf);
 }
 
 /// Sort `keys`, and bring `others` into the same order.
 template<typename T>
-auto sortWith(std::vector<T>& keys, Array& others) -> OrError<void> {
-    if (keys.size() != others.items.size()) {
-        return std::unexpected(Raised { .message = "Both arrays need the same number of elements, not " + std::to_string(keys.size()) + " and " + std::to_string(others.items.size()) });
+auto sortWith(ArrayEdit<T>& keys, Array& others) -> OrError<void> {
+    if (keys.items().size() != others.size()) {
+        return std::unexpected(Raised { .message = "Both arrays need the same number of elements, not " + std::to_string(keys.items().size()) + " and " + std::to_string(others.size()) });
     }
-    std::vector<std::size_t> order(keys.size());
-    std::ranges::copy(std::views::iota(std::size_t { 0 }, keys.size()), order.begin());
-    std::ranges::stable_sort(order, Before {}, [&](const std::size_t index) -> const T& { return keys[index]; });
+    std::vector<std::size_t> order(others.size());
+    std::ranges::copy(std::views::iota(std::size_t { 0 }, order.size()), order.begin());
+    std::ranges::stable_sort(order, Before {}, [&](const std::size_t index) -> decltype(auto) { return ArrayEdit<T>::valueOf(keys.items()[index]); });
 
-    std::vector<T> sortedKeys;
-    std::vector<Value> sortedOthers;
-    sortedKeys.reserve(order.size());
-    sortedOthers.reserve(order.size());
-    for (const auto index : order) {
-        sortedKeys.push_back(std::move(keys[index]));
-        sortedOthers.push_back(std::move(others.items[index]));
-    }
-    keys = std::move(sortedKeys);
-    others.items = std::move(sortedOthers);
+    const auto rearrange = [&](auto& items) {
+        std::remove_cvref_t<decltype(items)> sorted;
+        sorted.reserve(items.size());
+        for (const auto index : order) {
+            sorted.push_back(std::move(items[index]));
+        }
+        items = std::move(sorted);
+    };
+    rearrange(keys.items());
+    others.visit(rearrange);
     return {};
 }
 
@@ -106,12 +112,12 @@ void addComparing(Environment& env) {
 
 void fbide::script::addCollections(Environment& environment) {
     auto& env = environment;
-    env.function("ArrayLen", { "list" }, [](const Array& list) { return static_cast<std::int64_t>(list.items.size()); });
-    env.function("ArrayAdd", { "list", "value" }, [](Array& list, const Value& value) { return insertAt(list, list.items.size(), value); });
+    env.function("ArrayLen", { "list" }, [](const Array& list) { return static_cast<std::int64_t>(list.size()); });
+    env.function("ArrayAdd", { "list", "value" }, [](const Call& call, Array& list, const Value& value) { return insertAt(call, list, list.size(), value); });
     env.function("ArrayInsert", { "list", "index", "value" }, &insertElement);
     env.function("ArrayRemove", { "list", "index" }, &removeElement);
     env.function("ArrayCopy", { "source", "target" }, [](const Array& source, Array& target) { target = source; });
-    env.function("ArrayReverse", { "list" }, [](Array& list) { std::ranges::reverse(list.items); });
+    env.function("ArrayReverse", { "list" }, &reverse);
     addComparing<std::int64_t>(env);
     addComparing<double>(env);
     addComparing<std::string>(env);
@@ -119,9 +125,10 @@ void fbide::script::addCollections(Environment& environment) {
     env.function("ArrayLen", { "entries" }, [](const Dictionary& entries) { return static_cast<std::int64_t>(entries.entries.size()); });
     env.function("ArrayCopy", { "source", "target" }, [](const Dictionary& source, Dictionary& target) { target = source; });
     env.function("KeyExists", { "entries", "key" }, [](const Dictionary& entries, const std::string& key) { return entries.entries.contains(key); });
-    env.function("ArrayKeys", { "entries", "keys" }, [](const Dictionary& entries, std::vector<std::string>& keys) {
-        keys.clear();
-        std::ranges::copy(entries.entries | std::views::keys, std::back_inserter(keys));
-        return static_cast<std::int64_t>(keys.size());
+    env.function("ArrayKeys", { "entries", "keys" }, [](const Call& call, const Dictionary& entries, ArrayEdit<std::string>& keys) {
+        call.reserve(entries.entries.size() * (sizeof(Value) + kBoxMemory<std::string>));
+        keys.items().clear();
+        std::ranges::copy(entries.entries | std::views::keys, std::back_inserter(keys.items()));
+        return static_cast<std::int64_t>(keys.items().size());
     });
 }

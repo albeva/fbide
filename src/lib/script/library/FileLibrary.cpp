@@ -132,9 +132,7 @@ auto readText(const Call& call, const std::string& path) -> std::expected<std::s
     std::vector<char> buffer(std::size_t { 64 } * 1024);
     while (stream) {
         stream.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-        const auto count = static_cast<std::size_t>(stream.gcount());
-        call.reserve(text.size() + count);
-        text.append(buffer.data(), count);
+        call.append(text, { buffer.data(), static_cast<std::size_t>(stream.gcount()) });
     }
     if (stream.bad()) {
         return fail(streamError());

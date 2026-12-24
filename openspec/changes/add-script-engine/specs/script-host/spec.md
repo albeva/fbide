@@ -202,11 +202,15 @@ The host SHALL be able to cancel a running script from another thread. The scrip
 - **THEN** the script stops within 100 ms and is reported as cancelled, not as failed
 
 ### Requirement: Limits protect the host
-A script SHALL NOT be able to crash the host with deep recursion or nesting, on any thread. A script can have at least 5,000 nested calls. Calls, expressions, blocks or records nested beyond the limits are reported as an error of the script.
+A script SHALL NOT be able to crash the host with deep recursion or nesting, on any thread with a stack of 256 KB. A script can have at least 5,000 nested calls. Calls, expressions, blocks or records nested beyond the limits are reported as an error of the script.
 
 #### Scenario: Endless recursion
 - **WHEN** a script calls a procedure that always calls itself
 - **THEN** the script stops with an error about too many nested calls, and the host keeps running
+
+#### Scenario: Endless recursion with many variables
+- **WHEN** a procedure with 2,000 variables always calls itself
+- **THEN** the script stops with the same error, before it needs 50 MB
 
 #### Scenario: Extreme nesting
 - **WHEN** a script contains an expression with 100,000 opening parentheses
@@ -222,6 +226,28 @@ The host SHALL be able to limit how long a script runs, and how much memory its 
 #### Scenario: Growing text
 - **WHEN** a script runs `Dim s As String = "x" : Do : s &= s : Loop` with a limit of 64 MB
 - **THEN** it stops with an error about the memory, and the process never uses much more
+
+### Requirement: Memory is always limited
+A script SHALL have a limit for its memory of 512 MB when the host doesn't set one. Without enough memory in the computer, compiling and running give an error and no exception.
+
+#### Scenario: Constants made of each other
+- **WHEN** a script has 40 constants, each made of the one before twice, such as `Const a2 = a1 & a1`
+- **THEN** it is refused with an error at the constant that makes them too long
+
+#### Scenario: Function of the library that makes many values
+- **WHEN** a script splits a text of a million commas with a limit of 8 MB
+- **THEN** it stops with an error about the memory, and the process never uses much more
+
+### Requirement: Many scripts at the same time
+The host SHALL be able to run any number of scripts at the same time, each on its own thread, also the same compiled script. They have nothing in common but the environment. Programs that they start don't get anything of another script. Using one loaded script from two threads at once is refused with an exception.
+
+#### Scenario: One script on several threads
+- **WHEN** eight threads run the same compiled script
+- **THEN** each run has its own variables, and prints the same as alone
+
+#### Scenario: Two threads use one loaded script
+- **WHEN** a second thread calls a loaded script while it runs
+- **THEN** the second thread gets `std::invalid_argument`, and the script goes on
 
 ### Requirement: A script can stay loaded
 The host SHALL be able to keep a script after its main program has ended, and to call its procedures. Variables of the main program keep their values between calls, and files stay open. A call can have arguments, which the script can change when they are passed by reference, and gives the result of a function. The script is over when it uses `End`, when an error or the host stops its main program, or when the host ends it.

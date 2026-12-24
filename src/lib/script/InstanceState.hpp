@@ -37,7 +37,7 @@ struct Instance::State {
     std::string origin;
     Machine machine;
     bool isStarted = false;
-    bool isRunning = false;
+    std::atomic<bool> isRunning = false;
 };
 
 } // namespace fbide::script

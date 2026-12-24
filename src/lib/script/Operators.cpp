@@ -48,37 +48,6 @@ auto infoOf(const BinaryOperator op) -> const BinaryInfo& {
     return *findInfo([&](const BinaryInfo& info) { return info.op == op; });
 }
 
-/// FreeBASIC's number for true and false.
-auto truth(const bool value) -> std::int64_t {
-    return value ? -1 : 0;
-}
-
-/// Integer arithmetic wraps around, which only unsigned numbers do in C++.
-template<typename Operation>
-auto wrapping(const std::int64_t left, const std::int64_t right, const Operation& operation) -> std::int64_t {
-    return static_cast<std::int64_t>(operation(static_cast<std::uint64_t>(left), static_cast<std::uint64_t>(right)));
-}
-
-template<typename T>
-auto compare(const BinaryOperator op, const T& left, const T& right) -> std::optional<bool> {
-    switch (op) {
-    case BinaryOperator::Equal:
-        return left == right;
-    case BinaryOperator::NotEqual:
-        return left != right;
-    case BinaryOperator::Less:
-        return left < right;
-    case BinaryOperator::Greater:
-        return left > right;
-    case BinaryOperator::LessEqual:
-        return left <= right;
-    case BinaryOperator::GreaterEqual:
-        return left >= right;
-    default:
-        return std::nullopt;
-    }
-}
-
 auto applyToBooleans(const BinaryOperator op, const bool left, const bool right) -> bool {
     switch (op) {
     case BinaryOperator::Equal:
@@ -97,61 +66,6 @@ auto applyToBooleans(const BinaryOperator op, const bool left, const bool right)
         return !left || right;
     default:
         return false;
-    }
-}
-
-auto applyToDoubles(const BinaryOperator op, const double left, const double right) -> double {
-    switch (op) {
-    case BinaryOperator::Power:
-        return std::pow(left, right);
-    case BinaryOperator::Multiply:
-        return left * right;
-    case BinaryOperator::Divide:
-        return left / right;
-    case BinaryOperator::Add:
-        return left + right;
-    case BinaryOperator::Subtract:
-        return left - right;
-    default:
-        return 0;
-    }
-}
-
-auto applyToIntegers(const BinaryOperator op, const std::int64_t left, const std::int64_t right) -> std::expected<std::int64_t, ErrorCode> {
-    constexpr std::uint64_t kShiftMask = 63;
-    switch (op) {
-    case BinaryOperator::Multiply:
-        return wrapping(left, right, std::multiplies {});
-    case BinaryOperator::Add:
-        return wrapping(left, right, std::plus {});
-    case BinaryOperator::Subtract:
-        return wrapping(left, right, std::minus {});
-    case BinaryOperator::IntegerDivide:
-    case BinaryOperator::Modulo:
-        if (right == 0) {
-            return std::unexpected(ErrorCode::DivisionByZero);
-        }
-        if (right == -1) {
-            // The processor fails for the smallest number.
-            return op == BinaryOperator::Modulo ? std::int64_t { 0 } : wrapping(0, left, std::minus {});
-        }
-        return op == BinaryOperator::Modulo ? left % right : left / right;
-    case BinaryOperator::ShiftLeft:
-        return wrapping(left, right, [](const std::uint64_t value, const std::uint64_t count) { return value << (count & kShiftMask); });
-    case BinaryOperator::ShiftRight:
-        return left >> (static_cast<std::uint64_t>(right) & kShiftMask);
-    case BinaryOperator::And:
-        return wrapping(left, right, std::bit_and {});
-    case BinaryOperator::Or:
-        return wrapping(left, right, std::bit_or {});
-    case BinaryOperator::Xor:
-        return wrapping(left, right, std::bit_xor {});
-    case BinaryOperator::Eqv:
-        return wrapping(left, right, [](const std::uint64_t one, const std::uint64_t two) { return ~(one ^ two); });
-    case BinaryOperator::Imp:
-        return wrapping(left, right, [](const std::uint64_t one, const std::uint64_t two) { return ~one | two; });
-    default:
-        return std::int64_t { 0 };
     }
 }
 
@@ -239,25 +153,72 @@ auto fbide::script::apply(const BinaryOperator op, const Value& left, const Valu
         return applyToBooleans(op, left.as<bool>(), right.as<bool>());
     }
     if (left.is<std::string>()) {
-        if (const auto result = compare(op, left.as<std::string>(), right.as<std::string>())) {
-            return truth(*result);
-        }
-        return left.as<std::string>() + right.as<std::string>();
+        const auto& one = left.as<std::string>();
+        const auto& two = right.as<std::string>();
+        return isComparison(op) ? Value { truth(compare(op, one, two)) } : Value { one + two };
     }
-    if (left.is<double>()) {
-        if (const auto result = compare(op, left.as<double>(), right.as<double>())) {
-            return truth(*result);
+    const auto both = [&]<typename T>(std::type_identity<T> /* type */) -> std::expected<Value, ErrorCode> {
+        if (isComparison(op)) {
+            return truth(compare(op, left.as<T>(), right.as<T>()));
         }
-        return applyToDoubles(op, left.as<double>(), right.as<double>());
-    }
-    return apply(op, left.as<std::int64_t>(), right.as<std::int64_t>());
+        return calculate(op, left.as<T>(), right.as<T>());
+    };
+    return left.is<double>() ? both(std::type_identity<double> {}) : both(std::type_identity<std::int64_t> {});
 }
 
-auto fbide::script::apply(const BinaryOperator op, const std::int64_t left, const std::int64_t right) -> std::expected<std::int64_t, ErrorCode> {
-    if (const auto result = compare(op, left, right)) {
-        return truth(*result);
+auto fbide::script::calculate(const BinaryOperator op, const std::int64_t left, const std::int64_t right) -> std::expected<std::int64_t, ErrorCode> {
+    constexpr std::uint64_t kShiftMask = 63;
+    switch (op) {
+    case BinaryOperator::Multiply:
+        return wrapping(left, right, std::multiplies {});
+    case BinaryOperator::Add:
+        return wrapping(left, right, std::plus {});
+    case BinaryOperator::Subtract:
+        return wrapping(left, right, std::minus {});
+    case BinaryOperator::IntegerDivide:
+    case BinaryOperator::Modulo:
+        if (right == 0) {
+            return std::unexpected(ErrorCode::DivisionByZero);
+        }
+        if (right == -1) {
+            // The processor fails for the smallest number.
+            return op == BinaryOperator::Modulo ? std::int64_t { 0 } : wrapping(0, left, std::minus {});
+        }
+        return op == BinaryOperator::Modulo ? left % right : left / right;
+    case BinaryOperator::ShiftLeft:
+        return wrapping(left, right, [](const std::uint64_t value, const std::uint64_t count) { return value << (count & kShiftMask); });
+    case BinaryOperator::ShiftRight:
+        return left >> (static_cast<std::uint64_t>(right) & kShiftMask);
+    case BinaryOperator::And:
+        return wrapping(left, right, std::bit_and {});
+    case BinaryOperator::Or:
+        return wrapping(left, right, std::bit_or {});
+    case BinaryOperator::Xor:
+        return wrapping(left, right, std::bit_xor {});
+    case BinaryOperator::Eqv:
+        return wrapping(left, right, [](const std::uint64_t one, const std::uint64_t two) { return ~(one ^ two); });
+    case BinaryOperator::Imp:
+        return wrapping(left, right, [](const std::uint64_t one, const std::uint64_t two) { return ~one | two; });
+    default:
+        return std::int64_t { 0 };
     }
-    return applyToIntegers(op, left, right);
+}
+
+auto fbide::script::calculate(const BinaryOperator op, const double left, const double right) -> double {
+    switch (op) {
+    case BinaryOperator::Power:
+        return std::pow(left, right);
+    case BinaryOperator::Multiply:
+        return left * right;
+    case BinaryOperator::Divide:
+        return left / right;
+    case BinaryOperator::Add:
+        return left + right;
+    case BinaryOperator::Subtract:
+        return left - right;
+    default:
+        return 0;
+    }
 }
 
 auto fbide::script::convert(const Value& value, const BaseType target) -> std::expected<Value, ErrorCode> {

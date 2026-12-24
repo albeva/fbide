@@ -34,7 +34,7 @@ Script::Script(Script&&) noexcept = default;
 auto Script::operator=(Script&&) noexcept -> Script& = default;
 Script::~Script() = default;
 
-auto Script::compile(const Source& source, std::shared_ptr<const Environment> environment) -> std::expected<Script, std::vector<Diagnostic>> {
+auto Script::compile(const Source& source, std::shared_ptr<const Environment> environment) -> std::expected<Script, std::vector<Diagnostic>> try {
     std::vector<Diagnostic> diagnostics;
     auto tokens = Lexer { source.text, diagnostics }.tokenize();
     auto program = Parser { std::move(tokens), diagnostics }.parse();
@@ -45,6 +45,8 @@ auto Script::compile(const Source& source, std::shared_ptr<const Environment> en
         return std::unexpected(std::move(diagnostics));
     }
     return Script { std::move(environment), std::make_shared<const Bytecode>(Generator { program }.generate()), hashOf(source.text), source.origin };
+} catch (const std::bad_alloc&) {
+    return std::unexpected(std::vector { Diagnostic { .code = ErrorCode::OutOfMemory, .position = {}, .message = "Out of memory", .origin = source.origin } });
 }
 
 auto Script::load(const std::string_view bytes, const Source& source, std::shared_ptr<const Environment> environment) -> std::expected<Script, LoadError> {

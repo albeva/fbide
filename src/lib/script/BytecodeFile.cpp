@@ -15,7 +15,7 @@ constexpr std::string_view kMark = "FBSC";
 
 /// Raise this when the format, the instructions or what the generator makes of
 /// a script changes. Releases of FBIde differ in any case.
-constexpr std::string_view kBytecodeVersion = "5";
+constexpr std::string_view kBytecodeVersion = "6";
 
 auto version() -> std::string {
     return std::string { fbide::cmake::project.version } + "/" + std::string { kBytecodeVersion };
@@ -77,8 +77,6 @@ private:
 
     void save(const RecordType& record) {
         m_writer.text(record.name);
-        saveInteger(record.weight);
-        saveInteger(record.depth);
         saveAll(record.fields, [&](const Field& field) {
             m_writer.text(field.name);
             save(field.type);
@@ -103,6 +101,7 @@ private:
         m_writer.number(procedure.values);
         m_writer.number(procedure.references);
         m_writer.number(procedure.slots);
+        m_writer.number(procedure.depth);
         m_writer.byte(procedure.isFunction ? 1 : 0);
         saveAll(procedure.instructions, [&](const Instruction& instruction) {
             m_writer.byte(static_cast<std::uint8_t>(instruction.opcode));
@@ -186,15 +185,13 @@ private:
 
     [[nodiscard]] auto loadRecord() -> RecordType {
         RecordType record { .name = m_reader.text() };
-        record.weight = loadInteger();
-        record.depth = static_cast<int>(loadInteger());
-        loadAll(record.fields, [&] {
+        for (auto count = m_reader.count(); count > 0; count--) {
             Field field { .name = m_reader.text() };
             field.type = loadType();
             field.lower = loadInteger();
             field.upper = loadInteger();
-            return field;
-        });
+            record.add(std::move(field));
+        }
         return record;
     }
 
@@ -228,6 +225,7 @@ private:
         procedure.values = m_reader.number<std::size_t>();
         procedure.references = m_reader.number<std::size_t>();
         procedure.slots = m_reader.number<std::size_t>();
+        procedure.depth = m_reader.number<std::size_t>();
         procedure.isFunction = m_reader.byte() != 0;
         loadAll(procedure.instructions, [&] {
             Instruction instruction { .opcode = static_cast<Opcode>(m_reader.byte()) };

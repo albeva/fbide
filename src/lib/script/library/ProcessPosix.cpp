@@ -72,9 +72,23 @@ struct Pipe {
     Descriptor writer;
 };
 
+/// Held while a pipe isn't private yet, and while a program starts, as another
+/// thread can do that at any time.
+auto startMutex() -> std::mutex& {
+    static std::mutex mutex;
+    return mutex;
+}
+
+/// Nobody else may get an end. A program that has the one to write would keep
+/// the pipe open, and who reads from it would wait until that program ends.
 auto makePipe() -> Pipe {
     std::array<int, 2> ends {};
+#ifdef __linux__
+    require(pipe2(ends.data(), O_CLOEXEC));
+#else
+    const std::scoped_lock lock { startMutex() };
     require(pipe(ends.data()));
+#endif
     const Descriptor reader { ends[0] };
     const Descriptor writer { ends[1] };
     return { .reader = keepPrivate(reader.get()), .writer = keepPrivate(writer.get()) };
@@ -137,7 +151,7 @@ public:
         const auto folder = options.folder.string();
         auto report = makePipe();
 
-        m_id = require(fork());
+        m_id = require(startChild());
         if (m_id == 0) {
             setpgid(0, 0);
             std::signal(SIGPIPE, SIG_DFL);
@@ -194,6 +208,11 @@ public:
     }
 
 private:
+    [[nodiscard]] static auto startChild() -> pid_t {
+        const std::scoped_lock lock { startMutex() };
+        return fork();
+    }
+
     pid_t m_id = 0;
     std::optional<int> m_status;
 };

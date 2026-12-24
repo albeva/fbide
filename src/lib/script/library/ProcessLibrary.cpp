@@ -63,7 +63,7 @@ auto openPipe(Call& call, const std::string& command, const std::string& mode, c
     }
     std::string text;
     auto options = makeOptions(call);
-    options.output = [&text](const std::string_view part) { text += part; };
+    options.output = [&](const std::string_view part) { call.append(text, part); };
     if (const auto status = toStatus(runCommand(command, options), command); status.isFailure) {
         return status;
     }

@@ -34,12 +34,20 @@ private:
         std::vector<std::size_t> continues = {};
     };
 
+    /// Way to a part of a variable, whose indexes are on the stack.
+    struct Path {
+        std::size_t indexes = 0;
+        std::size_t slot = 0; ///< For the start, when that isn't a variable.
+    };
+
     [[nodiscard]] auto generate(const Procedure& procedure) -> CompiledProcedure;
 
     // Instructions
     auto emit(Opcode opcode, Position position, std::size_t a = 0, std::size_t b = 0) -> std::size_t;
     void emitConstant(Value value, Position position);
     void emitConvert(BaseType from, BaseType to, Position position);
+    /// Calculate with the last two values, which have the type `operand`.
+    void emitBinary(BinaryOperator op, BaseType operand, Position position);
     [[nodiscard]] auto here() const -> std::size_t { return m_code.instructions.size(); }
     /// Let a jump that was emitted go to the next instruction.
     void land(std::size_t jump);
@@ -56,6 +64,8 @@ private:
     void generateNamespaces(const Block& block);
     void generate(const DimStatement& statement);
     void generate(const AssignStatement& statement);
+    /// `+=` and similar.
+    void generateChange(const AssignStatement& statement);
     void generate(const CallStatement& statement);
     void generate(const IfStatement& statement);
     void generate(const SelectStatement& statement);
@@ -96,7 +106,7 @@ private:
     void generate(const Expression& expression, const BoundExpression& node);
     void generate(const Expression& expression, const ConvertExpression& node);
     void generate(const Expression& expression, const VariableExpression& node);
-    void generate(const Expression& expression, const ElementExpression& /* node */) { generatePart(expression); }
+    void generate(const Expression& expression, const ElementExpression& node);
     void generate(const Expression& expression, const FieldExpression& /* node */) { generatePart(expression); }
     void generatePart(const Expression& expression);
     void generate(const Expression& expression, const CallExpression& node);
@@ -105,6 +115,19 @@ private:
     /// The value of `expression`, or `missing` when there is none.
     void generateOr(const ExpressionPtr& expression, Value missing, Position position);
     void generateHostCall(const Expression& expression, const HostCallExpression& node, bool ignoresResult);
+    /// Jump when a condition is `when`. Leaves out what doesn't matter any more,
+    /// so there can be several jumps.
+    [[nodiscard]] auto branch(const Expression& condition, bool when) -> std::vector<std::size_t>;
+    /// Whether it doesn't matter if this is calculated earlier or later.
+    [[nodiscard]] static auto isPure(const Expression& expression) -> bool;
+
+    // Places
+    /// Put the indexes on the stack.
+    [[nodiscard]] auto generatePath(const Expression& expression) -> Path;
+    /// Go to the place. `above` other values are on the stack after the indexes.
+    void go(const Expression& expression, const Path& path, bool isChange, std::size_t above = 0);
+    /// The variable when an expression is an element of one that is an array.
+    [[nodiscard]] auto asArraySlot(const Expression& expression) const -> const VariableExpression*;
 
     // Variables and references
     [[nodiscard]] auto locate(const VariableExpression& variable) const -> Location;
@@ -129,6 +152,7 @@ private:
     CompiledProcedure m_code;
     std::vector<Location> m_locations; ///< For each slot of the checker.
     std::vector<Exits> m_exits;
+    std::size_t m_start = 0;                               ///< First instruction of the current statement.
     std::unordered_map<std::string, std::size_t> m_labels; ///< In lower case.
     std::vector<std::pair<std::size_t, std::string>> m_labelUses;
     Position m_position; ///< Of the current statement.

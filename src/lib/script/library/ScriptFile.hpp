@@ -9,6 +9,7 @@
 #include <expected>
 
 namespace fbide::script {
+class Call;
 
 /**
  * An open file of a script, or a text that takes the place of one. Works with
@@ -41,10 +42,10 @@ public:
     /// Up to `count` bytes. Less at the end.
     [[nodiscard]] auto read(std::int64_t count) -> std::string;
     /// The rest of the line, without its end. Accepts LF and CRLF.
-    [[nodiscard]] auto readLine() -> std::string;
+    [[nodiscard]] auto readLine(const Call& call) -> std::string;
     /// The next value for `Input #`: up to a comma or the end of the line. A
     /// text can be in quotes. A number ends at a space as well.
-    [[nodiscard]] auto readField(bool isText) -> std::string;
+    [[nodiscard]] auto readField(const Call& call, bool isText) -> std::string;
 
     /// False when it can't be written.
     [[nodiscard]] auto write(std::string_view text) -> bool;

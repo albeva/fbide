@@ -266,7 +266,7 @@ void Checker::declareEnum(EnumStatement& statement, const Position position) {
             }
         }
         declare(member.name, Value { number }, member.position);
-        number = apply(BinaryOperator::Add, number, 1).value_or(0);
+        number = wrapping(number, 1, std::plus {});
     }
 }
 
@@ -1435,6 +1435,15 @@ auto Checker::replace(Expression& expression, std::expected<Value, ErrorCode> va
     if (!value) {
         error(value.error(), expression.position, describe(value.error()));
         return {};
+    }
+    if (value->is<std::string>()) {
+        // A few constants made of each other would be enough to fill the memory.
+        constexpr std::size_t kMost = std::size_t { 16 } * 1024 * 1024;
+        m_calculatedText += value->as<std::string>().size();
+        if (m_calculatedText > kMost) {
+            error(ErrorCode::OutOfMemory, expression.position, "The constant texts of the script are too long");
+            return {};
+        }
     }
     const auto type = value->type();
     expression.node = LiteralExpression { .value = *std::move(value) };

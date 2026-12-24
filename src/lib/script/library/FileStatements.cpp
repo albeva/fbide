@@ -133,12 +133,12 @@ auto findReadable(Call& call, const std::string_view statement, const std::int64
     return entry->file.canRead() ? OrError<ScriptFile*> { &entry->file } : fail(quote(entry->name) + " is open for writing");
 }
 
-void readValue(ScriptFile& file, std::string& value) {
-    value = file.readField(true);
+void readValue(const Call& call, ScriptFile& file, std::string& value) {
+    value = file.readField(call, true);
 }
 
-void readValue(ScriptFile& file, std::int64_t& value) {
-    const auto field = file.readField(false);
+void readValue(const Call& call, ScriptFile& file, std::int64_t& value) {
+    const auto field = file.readField(call, false);
     const auto isInteger = field.starts_with('&') || field.find_first_of(".eEdD") == std::string::npos;
     if (isInteger) {
         value = readInteger(field);
@@ -148,12 +148,12 @@ void readValue(ScriptFile& file, std::int64_t& value) {
     }
 }
 
-void readValue(ScriptFile& file, double& value) {
-    value = readDouble(file.readField(false));
+void readValue(const Call& call, ScriptFile& file, double& value) {
+    value = readDouble(file.readField(call, false));
 }
 
-void readValue(ScriptFile& file, bool& value) {
-    value = readBoolean(file.readField(false));
+void readValue(const Call& call, ScriptFile& file, bool& value) {
+    value = readBoolean(file.readField(call, false));
 }
 
 template<typename T>
@@ -163,7 +163,7 @@ void addInput(Environment& env) {
         if (!file) {
             return std::unexpected(file.error());
         }
-        readValue(**file, value);
+        readValue(call, **file, value);
         return {};
     });
 }
@@ -173,7 +173,7 @@ auto readLine(Call& call, const std::int64_t number, std::string& line) -> OrErr
     if (!file) {
         return std::unexpected(file.error());
     }
-    line = (*file)->readLine();
+    line = (*file)->readLine(call);
     return {};
 }
 

@@ -516,4 +516,10 @@ TEST(ScriptParserTests, LimitsNesting) {
     EXPECT_EQ(code(sum), ErrorCode::NestedTooDeeply);
     EXPECT_EQ(code(members), ErrorCode::NestedTooDeeply);
     EXPECT_EQ(parse(blocks).errors.at(0).code, ErrorCode::NestedTooDeeply);
+
+    // What only gets longer can have more than what is nested.
+    const auto parentheses = [](const std::size_t count) { return "Print " + std::string(count, '(') + "1" + std::string(count, ')'); };
+    EXPECT_TRUE(parse(parentheses(98)).errors.empty());
+    EXPECT_EQ(code(parentheses(100)), ErrorCode::NestedTooDeeply);
+    EXPECT_TRUE(parse(sum.substr(0, sizeof("Print 1") - 1 + (std::size_t { 2 } * 190))).errors.empty());
 }

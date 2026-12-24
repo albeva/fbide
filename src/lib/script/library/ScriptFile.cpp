@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <sstream>
 #include "script/Columns.hpp"
+#include "script/HostTypes.hpp"
 #include "script/library/System.hpp"
 using namespace fbide::script;
 
@@ -92,14 +93,14 @@ void ScriptFile::skip(const char ch) {
     }
 }
 
-auto ScriptFile::readLine() -> std::string {
+auto ScriptFile::readLine(const Call& call) -> std::string {
     prepare(false);
     std::string line;
     while (const auto ch = next()) {
         if (*ch == '\n') {
             break;
         }
-        line += *ch;
+        call.append(line, { &*ch, 1 });
     }
     if (line.ends_with('\r')) {
         line.pop_back();
@@ -107,7 +108,7 @@ auto ScriptFile::readLine() -> std::string {
     return line;
 }
 
-auto ScriptFile::readField(const bool isText) -> std::string {
+auto ScriptFile::readField(const Call& call, const bool isText) -> std::string {
     prepare(false);
     const auto isBlank = [](const std::optional<char> character) { return character == ' ' || character == '\t'; };
     const auto isEnd = [&](const std::optional<char> character) {
@@ -137,7 +138,7 @@ auto ScriptFile::readField(const bool isText) -> std::string {
         } else if (isBlank(ch) && !isText && !isQuoted) {
             break;
         } else {
-            field += *ch;
+            call.append(field, { &*ch, 1 });
         }
         ch = next();
     }

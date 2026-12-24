@@ -153,7 +153,7 @@ TEST(ScriptHostTypeTests, FunctionsForAnyType) {
     std::string seen;
     const auto environment = makeEnvironment([&](Environment& env) {
         env.function("Show", { "value" }, [&](const Value& value) { seen += value.type().name() + ";"; });
-        env.function("First", { "list", "value" }, [](Array& list, const Value& value) { list.items.front() = value; });
+        env.function("First", { "list", "value" }, [](Array& list, const Value& value) { list.set(0, value); });
         env.function("Both", { "a", "b" }, [](const Value& /* a */, const Value& /* b */) {});
     });
     EXPECT_EQ(run("Dim t As String, d(String) As Integer, a() As Double\nShow(t) : Show(5) : Show(0.5) : Show(True)", environment), "");
