@@ -138,12 +138,13 @@ The types come from the C++ function, so they can't differ from it:
 | `bool`, `std::int64_t`, `double`, `std::string` | `Boolean`, `Integer`, `Double`, `String` |
 | an enumeration | `Integer` |
 | a type with a `HostRecord` | record |
-| `std::vector` of these, as a parameter or variable | array |
-| `std::map` from `std::string` to these, as a parameter or variable | dictionary |
+| `std::vector` of any of these, also of another one | array |
+| `std::map` to any of these, with a simple type or an enumeration as the key | dictionary. Not with `double`, as the map couldn't have `nan` as a key |
 | parameter `T&` | `ByRef` |
 | `Array&`, `Dictionary&`, `const Value&` | array, dictionary and value of any type |
 | `ArrayView<T>` | array of `T` that the function only reads, without a copy |
 | `ArrayEdit<T>&` | array of `T` that the function changes in place |
+| `DictionaryView<T>` | dictionary with keys of the type `T` and any values, without a copy |
 | `void` | `Sub` |
 | `Status` | `Integer`, the code. A failure stops the script when it ignores the result |
 | `std::expected<T, std::string>` | `T`. An error stops the script with that message |
@@ -151,7 +152,8 @@ The types come from the C++ function, so they can't differ from it:
 
 Take texts that don't change as `const std::string&`, which doesn't copy
 them. Arrays, dictionaries and records are copied, except for `ArrayView`,
-`ArrayEdit` and the three for any type.
+`ArrayEdit`, `DictionaryView` and the three for any type. Results are moved, so
+returning a large `std::vector` costs nothing extra.
 
 In a call, everything of any type has the same type. The checker takes it from
 the first array or dictionary, so a script can't add a `String` to an array of
@@ -239,7 +241,7 @@ Dim mode As Build.Mode = Build.Mode.Release
   have their default values after a script gives a record back.
 - A variable of the host is read each time a script uses it, also in a loop. For
   a list that takes long to make, suggest `Dim files() As Project.File` and
-  `ArrayCopy(Project.Files(), files())` in your documentation.
+  `files = Project.Files` in your documentation.
 
 ## Calling a script {#scripting_calls}
 
@@ -353,9 +355,18 @@ call, the one to go back to. After an error it drops all calls down to the
 procedure of the handler and what they had on the stacks, and goes on at the
 label.
 
-Copies of a `Value` share texts, arrays and records until one of them
-changes. Read with `as`, and use `change` only to write: it makes a copy when
-others have the same.
+Copies of a `Value` share texts, arrays, dictionaries and records until one of
+them changes. Read with `as`, and use `change` only to write: it makes a copy when
+others have the same. That copy is one level deep, as its elements are shared
+again.
+
+So the fewer owners a value has, the better. `Return list` uses `TakeLocal`,
+which moves the variable out as the procedure ends. The result is then moved on
+to the variable that gets it, which owns the array alone and changes it without
+a copy.
+
+A `Type` has a base and a list of containers around it, packed into one number.
+`element` takes the outermost one away, and `in` adds one.
 
 A `Value` has 16 bytes. An array of numbers stores only the numbers: 8 bytes for
 an `Integer` or `Double`, and one bit for a `Boolean`. So its elements have no

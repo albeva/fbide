@@ -23,6 +23,22 @@ auto isWord(const Token& token) -> bool {
     return token.kind != TokenKind::String && !token.text.empty();
 }
 
+/// The type that a word stands for, or `Invalid`.
+auto simpleTypeOf(const TokenKind word) -> BaseType {
+    switch (word) {
+    case TokenKind::TypeBoolean:
+        return BaseType::Boolean;
+    case TokenKind::TypeInteger:
+        return BaseType::Integer;
+    case TokenKind::TypeDouble:
+        return BaseType::Double;
+    case TokenKind::TypeString:
+        return BaseType::String;
+    default:
+        return BaseType::Invalid;
+    }
+}
+
 auto refusal(const std::string_view word) -> std::string {
     return "Scripts don't support " + quote(word) + ": " + std::string { findReservedWord(word)->hint };
 }
@@ -452,10 +468,7 @@ auto Parser::parseDim() -> DimStatement {
             continue;
         }
         if (at(TokenKind::BraceOpen)) {
-            const auto position = advance().position;
-            if (!variable.bounds) {
-                fail(ErrorCode::SyntaxError, position, quote(variable.name) + " isn't an array, write " + quote(variable.name + "(...)"));
-            }
+            advance();
             variable.list = parseList();
             expect(TokenKind::BraceClose, "'}'");
         } else {
@@ -930,11 +943,11 @@ auto Parser::parseReDim() -> ReDimStatement {
             failExpected("the bounds of the array");
         }
         auto bounds = parseBounds();
+        if (at(TokenKind::Dot) || at(TokenKind::ParenOpen)) {
+            fail(ErrorCode::SyntaxError, position, "'ReDim' needs parentheses around an array that is found with an index, as in " + quote("ReDim (a(1).b)(5)"));
+        }
         if (!bounds->upper) {
             fail(ErrorCode::SyntaxError, position, "'ReDim' needs the bounds of the array");
-        }
-        if (at(TokenKind::Dot)) {
-            fail(ErrorCode::SyntaxError, position, "'ReDim' needs parentheses around an array that is found with an index, as in " + quote("ReDim (a(1).b)(5)"));
         }
         item.bounds = std::move(*bounds);
         item.typeName = parseOptionalType();
@@ -1008,9 +1021,6 @@ auto Parser::parseProcedure() -> ProcedureStatement {
         }
         expect(TokenKind::As, "'As' and the type of the result");
         procedure->resultName = parseTypeName();
-        if (at(TokenKind::ParenOpen)) {
-            fail(ErrorCode::Unsupported, peek().position, "A Function can't return an array. Fill one that is a parameter, such as 'result() As String'");
-        }
     });
     // Its jumps have nothing to do with those around it.
     auto outer = std::exchange(m_targets, {});
@@ -1035,9 +1045,8 @@ auto Parser::parseParameters() -> std::vector<ParameterDeclaration> {
         }
         auto& parameter = parameters.emplace_back(ParameterDeclaration { .position = peek().position, .name = expectName("the name of a parameter") });
         parameter.isByRef = isByRef;
-        if (accept(TokenKind::ParenOpen)) {
-            parameter.container = accept(TokenKind::TypeString) ? Container::Dictionary : Container::Array;
-            expect(TokenKind::ParenClose, "')'");
+        if (at(TokenKind::ParenOpen)) {
+            parameter.container = parseContainer();
         }
         parameter.typeName = parseTypeAfterAs();
         if (accept(TokenKind::Equal)) {
@@ -1081,11 +1090,31 @@ auto Parser::parseUsing() -> UsingStatement {
 // ---------------------------------------------------------------------------
 
 auto Parser::parseTypeName() -> TypeName {
+    auto type = parseTypeWithoutContainers();
+    while (at(TokenKind::ParenOpen)) {
+        type.containers.push_back(parseContainer());
+    }
+    if (type.base == BaseType::String && at(TokenKind::Star)) {
+        fail(ErrorCode::Unsupported, peek().position, "A String has any length, leave out '*' and the number");
+    }
+    return type;
+}
+
+auto Parser::parseContainer() -> TypeName {
+    const auto position = advance().position;
+    TypeName key { .position = position, .base = BaseType::None };
+    if (!at(TokenKind::ParenClose)) {
+        key = parseTypeWithoutContainers();
+    }
+    expect(TokenKind::ParenClose, "')'");
+    return key;
+}
+
+auto Parser::parseTypeWithoutContainers() -> TypeName {
     const auto position = peek().position;
-    for (const auto& [word, type] : { std::pair { TokenKind::TypeBoolean, BaseType::Boolean }, std::pair { TokenKind::TypeInteger, BaseType::Integer }, std::pair { TokenKind::TypeDouble, BaseType::Double }, std::pair { TokenKind::TypeString, BaseType::String } }) {
-        if (accept(word)) {
-            return { .position = position, .base = type, .record = {} };
-        }
+    if (const auto base = simpleTypeOf(peek().kind); base != BaseType::Invalid) {
+        advance();
+        return { .position = position, .base = base };
     }
     if (!atReference()) {
         failExpected("a type");
@@ -1112,9 +1141,8 @@ auto Parser::parseBounds() -> std::optional<Bounds> {
     }
     if (accept(TokenKind::Ellipsis)) {
         bounds.fromList = true;
-    } else if (at(TokenKind::TypeString) && peek(1).kind == TokenKind::ParenClose) {
-        advance();
-        bounds.container = Container::Dictionary;
+    } else if (simpleTypeOf(peek().kind) != BaseType::Invalid && peek(1).kind == TokenKind::ParenClose) {
+        bounds.key = parseTypeWithoutContainers();
     } else if (atWord("any") && peek(1).kind == TokenKind::ParenClose) {
         advance();
     } else {
@@ -1259,13 +1287,20 @@ auto Parser::parseReference() -> ExpressionPtr {
         if (accept(TokenKind::Dot)) {
             reference = parseMember(std::move(reference));
             hasArguments = false;
-        } else if (!hasArguments && accept(TokenKind::ParenOpen)) {
-            setArguments(*reference, at(TokenKind::ParenClose) ? std::vector<ExpressionPtr> {} : parseArguments());
-            expect(TokenKind::ParenClose, "')'");
-            hasArguments = true;
-        } else {
+            continue;
+        }
+        if (!accept(TokenKind::ParenOpen)) {
             return reference;
         }
+        auto arguments = at(TokenKind::ParenClose) ? std::vector<ExpressionPtr> {} : parseArguments();
+        expect(TokenKind::ParenClose, "')'");
+        if (hasArguments) {
+            const auto depth = std::max(reference->depth, depthOf(arguments));
+            reference = make(position, IndexExpression { .base = std::move(reference), .arguments = std::move(arguments) }, depth);
+        } else {
+            setArguments(*reference, std::move(arguments));
+        }
+        hasArguments = true;
     }
 }
 

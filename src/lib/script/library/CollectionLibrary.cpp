@@ -4,7 +4,6 @@
 // Licensed under the MIT License. See LICENSE file for details.
 // https://github.com/albeva/fbide
 //
-#include <cmath>
 #include "script/Environment.hpp"
 #include "script/library/CoreParts.hpp"
 using namespace fbide::script;
@@ -56,13 +55,6 @@ auto removeElement(Array& list, const std::int64_t index) -> OrError<void> {
     return {};
 }
 
-/// The order of a sorted array. What isn't a number comes last.
-struct Before {
-    [[nodiscard]] auto operator()(const double left, const double right) const -> bool { return left < right || (std::isnan(right) && !std::isnan(left)); }
-    [[nodiscard]] auto operator()(const std::int64_t left, const std::int64_t right) const -> bool { return left < right; }
-    [[nodiscard]] auto operator()(const std::string& left, const std::string& right) const -> bool { return left < right; }
-};
-
 template<typename T>
 void sort(ArrayEdit<T>& list) {
     std::ranges::stable_sort(list.items(), Before {}, &ArrayEdit<T>::valueOf);
@@ -108,6 +100,31 @@ void addComparing(Environment& env) {
     env.function("ArraySort", { "keys", "others" }, &sortWith<T>);
 }
 
+/// Put all keys into an array. Gives their number.
+template<typename T>
+auto getKeys(const Call& call, const DictionaryView<T>& dictionary, ArrayEdit<T>& keys) -> std::int64_t {
+    const auto& entries = dictionary.entries();
+    auto& items = keys.items();
+    call.reserve(entries.size() * sizeof(Value));
+    items.clear();
+    items.reserve(entries.size());
+    for (const auto& [key, entry] : entries) {
+        if constexpr (std::is_arithmetic_v<T>) {
+            items.push_back(key.template as<T>());
+        } else {
+            items.push_back(key);
+        }
+    }
+    return static_cast<std::int64_t>(items.size());
+}
+
+/// What works with dictionaries that have these keys.
+template<typename T>
+void addKeyed(Environment& env) {
+    env.function("KeyExists", { "entries", "key" }, [](const DictionaryView<T>& dictionary, const T& key) { return dictionary.entries().contains(key); });
+    env.function("ArrayKeys", { "entries", "keys" }, &getKeys<T>);
+}
+
 } // namespace
 
 void fbide::script::addCollections(Environment& environment) {
@@ -124,11 +141,8 @@ void fbide::script::addCollections(Environment& environment) {
 
     env.function("ArrayLen", { "entries" }, [](const Dictionary& entries) { return static_cast<std::int64_t>(entries.entries.size()); });
     env.function("ArrayCopy", { "source", "target" }, [](const Dictionary& source, Dictionary& target) { target = source; });
-    env.function("KeyExists", { "entries", "key" }, [](const Dictionary& entries, const std::string& key) { return entries.entries.contains(key); });
-    env.function("ArrayKeys", { "entries", "keys" }, [](const Call& call, const Dictionary& entries, ArrayEdit<std::string>& keys) {
-        call.reserve(entries.entries.size() * (sizeof(Value) + kBoxMemory<std::string>));
-        keys.items().clear();
-        std::ranges::copy(entries.entries | std::views::keys, std::back_inserter(keys.items()));
-        return static_cast<std::int64_t>(keys.items().size());
-    });
+    addKeyed<bool>(env);
+    addKeyed<std::int64_t>(env);
+    addKeyed<double>(env);
+    addKeyed<std::string>(env);
 }

@@ -85,7 +85,7 @@ env.function("ReadText", { "path" },
   | C++ | Script |
   |---|---|
   | `bool`, `std::int64_t`, `double`, `std::string` | `Boolean`, `Integer`, `Double`, `String` |
-  | `std::vector<T>` of these, as a parameter or variable | array |
+  | `std::vector<T>`, `std::map<Key, T>` of these | array, dictionary, see D29 |
   | parameter `T&` | `ByRef`; `T` and `const T&` are `ByVal` |
   | result `void` | `Sub` |
   | result `Status` | `Integer`, see D4 |
@@ -148,7 +148,7 @@ Two passes: the first collects the namespaces, constants, types and procedures o
 - `\`, `Mod`, `Shl`, `Shr` and the bitwise operators round `Double` operands first.
 - Operators on literals are calculated here. That is all `Const` needs: its value must be a literal afterwards. The same functions calculate for the machine. After an error in a literal its value isn't used any more.
 - Each variable has its own slot in its procedure. `Dim` sets it again each time it runs, also in a loop.
-- An array is not a value. The checker accepts one only as an argument, where it has to be written with `()`, as the operand of `LBound` and `UBound`, and in `ReDim` and `Erase`.
+- An array or dictionary is a value like a record, see D29. Only operators and `Print` refuse it, and an array with an index gives its element.
 
 ### D7: Bytecode and machine
 
@@ -325,14 +325,15 @@ FreeBASIC crashes when a procedure without a handler has an error and its caller
 
 ### D22: Dictionaries and functions for collections
 
-FreeBASIC has no dictionary, so this is the one place where scripts have syntax of their own. `Dim ages(String) As Integer` says that the index is a `String` where an array says what its bounds are. fbc refuses this line, so nothing changes its meaning. Everything else is what arrays already have: `ages("Ann")` for an entry, `ages()` as an argument, `Erase`.
+FreeBASIC has no dictionary, so this is the one place where scripts have syntax of their own. `Dim ages(String) As Integer` says that the index is a `String` where an array says what its bounds are. fbc refuses this line, so nothing changes its meaning. Everything else is what arrays already have: `ages("Ann")` for an entry, `ages()` as an argument, `Erase`. Types of whole arrays came later, see D29.
 
-- `Type::container` tells whether a type is one value, an array or a dictionary. A `Dictionary` is a `std::map` from text to `Value`, shared until it changes like an array.
+- A `Dictionary` is a `std::map` from `Value` to `Value`, shared until it changes like an array. Its keys are simple values of one type, so `Before` compares them without a conversion. A key shares its text with the variable that it came from.
 - A reference gets a third kind of step, to an entry. Its key is in a list of its own, so that steps to elements and fields stay small.
-- Reading a missing entry is an error, as an index outside of the bounds is, and doesn't create anything. Writing goes through `Machine::change`, which creates it. For `count(word) += 1`, `PeekReference` does that too. An argument by reference needs an entry that is there, as an element of an array has to be. The alternative, zero for a missing entry, hides wrong keys.
-- The order of keys is that of their bytes, so results are the same everywhere. The order in which they were added would need a second structure, and a script can keep an array for that.
+- Reading a missing entry is an error, as an index outside of the bounds is, and doesn't create anything. Writing goes through `Machine::change`, which creates it. For `count(word) += 1`, `PeekReference` does that too. An argument by reference of a procedure needs an entry that is there, as an element of an array has to be. Only functions of the host create one, as they say in C++ which arguments they change, and `ArrayAdd groups(key), value` would otherwise need a test before it. The alternative, zero for a missing entry, hides wrong keys.
+- The order of keys is that of the numbers, or of the bytes of texts, so results are the same everywhere. The order in which they were added would need a second structure, and a script can keep an array for that.
 - `ArrayKeys` fills an array, as `Split` and `Glob` do. A loop over a dictionary is then a loop over an array, without new syntax.
-- Integers as index aren't offered. `Str(n)` does it.
+- Any simple type can be a key, and so can an enumeration, which is an `Integer`. `Double` is possible as well: `nan` is ordered after all numbers and equal to itself, so it can't break the order. A `std::map<double, T>` of the host has no such rule, so it doesn't compile there.
+- `Dim a(Name)` can be a bound or the type of the keys. The parser keeps it as a bound, and the checker decides: a constant or variable wins over a type.
 
 Functions for collections have to accept arrays of every type, also records of the script. The type `Any`, which exists only in signatures of the host, stands for one type in each call. The checker takes it from the first array or dictionary among the arguments, or from the first value when there is none, and then checks the call as if the signature had this type. In C++ these are parameters of the types `Array&`, `Dictionary&` and `const Value&`.
 
@@ -398,10 +399,22 @@ Simple loops are between two and ten times as fast as before.
 - An array of numbers is a `std::vector` of numbers, so an `Integer` takes 8 bytes and a `Boolean` one bit. An element is then no `Value` in memory, so a place is either a pointer to a `Value`, or an array and the number of an element.
 - There are no pools. Measured with the best that a pool could do, compiling 170 lines would take 0.21 instead of 0.27 ms, and running gains nothing: numbers need no memory of their own, and texts belong to `std::string`.
 
+### D29: Arrays and dictionaries as values
+
+Arrays could only be used through their elements first, as in FreeBASIC. That made two common things awkward: a function had to fill a parameter instead of returning its result, and an array of arrays needed a record in between. FreeBASIC has no syntax for either, so scripts add some. It only allows what fbc refuses.
+
+- **Types.** `Integer()` is an array and `Integer(String)` a dictionary, also in each other. The parentheses are in the order of the indexes, as in C: with `Dim d As Integer(String)()`, `d("x")` is an array and `d("x")(0)` a number. Those after a name are the first indexes, so `Dim d(String) As Integer()` is the same.
+- **`Type` stays small.** The containers are 4 bits each in one number, the outermost in the lowest bits. So a `Type` is compared and copied like before, needs no memory of its own, and there can be 8 levels.
+- **Copy on write** was already there for texts, records and arrays (D7), so assigning an array needed no new instruction: it is one more owner. The first change by one of several owners copies one level, whose elements are shared again. Counting owners is enough, as no value can contain itself.
+- **Results are moved.** The result of a function already moved from its slot to the caller. But `Return list` first copied the variable into this slot, so two had it until the function ended. `TakeLocal` moves the variable instead, as nothing can use it any more. It is only used for variables of the procedure itself: not for shared ones, not for parameters by reference, and not for `Function = list`, after which the function goes on. There the second owner ends with the function, so nothing is copied either.
+- **Arrays are always passed by reference**, as before. A result or another value that isn't a variable gets a slot of its own first.
+- **`ReDim` stays.** Growing with `ArrayAdd` is often enough, but `ReDim` sets a size or a lower bound at once, and it is what FreeBASIC has.
+- **Not added:** list values such as `{1, 2}` outside of `Dim`, comparing arrays, and forms of `Split` or `Glob` that return the array. Nothing here stands in their way.
+
 ## Risks / Trade-offs
 
 - [Reading like FreeBASIC raises the expectation of all of FreeBASIC] → Refused features have their own message, and `docs/scripting.md` starts with what is missing.
-- [Looping over files needs an index, as there is no `For Each`] → `Glob` fills an array and returns the count, and `Dir` works as in FreeBASIC. No syntax is invented, so scripts and FreeBASIC can't drift apart.
+- [Looping over files needs an index, as there is no `For Each`] → `Glob` fills an array and returns the count, and `Dir` works as in FreeBASIC. No syntax is invented for it.
 - [A command that never ends blocks `Open Pipe`] → The host can cancel, and the guide says it.
 - [The POSIX part of `runProcess` can't be tested on Windows] → It is small and kept in a file of its own. The unit tests run on all platforms in CI.
 - [Scripts can delete files] → Checking before running, stopping at ignored failures, and the guard of `DeleteFolder` prevent accidents. They are no protection against a harmful script. The host has to ask the user before it runs scripts of others.

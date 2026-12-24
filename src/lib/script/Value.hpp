@@ -7,6 +7,7 @@
 #pragma once
 #include "pch.hpp"
 #include <cassert>
+#include <cmath>
 #include <expected>
 #include "script/Diagnostic.hpp"
 #include "script/Shared.hpp"
@@ -27,37 +28,58 @@ enum class BaseType : std::uint8_t {
     Any, ///< In functions of the host only: a type that each call chooses.
 };
 
-/// Whether a type is one value, or many of its base.
+/// Whether a type is one value, or many. A dictionary has a type for its keys.
 enum class Container : std::uint8_t {
     None,
     Array,
-    Dictionary, ///< Has texts as its index.
+    BooleanKeys,
+    IntegerKeys,
+    DoubleKeys,
+    StringKeys,
+    AnyKeys, ///< In functions of the host only, as `BaseType::Any`.
 };
 
-/// Type of a value, variable or expression.
+/// Type of a value, variable or expression. Has a base, and any number of
+/// containers around it, such as an array of dictionaries of `Integer`.
 struct Type {
+    static constexpr unsigned kContainerBits = 4;
+    /// Most containers in each other.
+    static constexpr std::size_t kMaxContainers = 8;
+
     BaseType base = BaseType::Invalid;
-    Container container = Container::None;
+    std::uint32_t containers = 0;       ///< `kContainerBits` for each `Container`, the outermost in the lowest.
     const RecordType* record = nullptr; ///< For `BaseType::Record`.
 
     [[nodiscard]] auto operator==(const Type&) const -> bool = default;
     [[nodiscard]] auto isValid() const -> bool { return base != BaseType::Invalid; }
-    [[nodiscard]] constexpr auto isArray() const -> bool { return container == Container::Array; }
-    [[nodiscard]] constexpr auto isDictionary() const -> bool { return container == Container::Dictionary; }
-    [[nodiscard]] constexpr auto isContainer() const -> bool { return container != Container::None; }
+    /// The outermost one.
+    [[nodiscard]] constexpr auto container() const -> Container { return static_cast<Container>(containers & ((1U << kContainerBits) - 1)); }
+    [[nodiscard]] constexpr auto isArray() const -> bool { return container() == Container::Array; }
+    [[nodiscard]] constexpr auto isDictionary() const -> bool { return container() >= Container::BooleanKeys; }
+    [[nodiscard]] constexpr auto isContainer() const -> bool { return containers != 0; }
+    [[nodiscard]] auto countContainers() const -> std::size_t;
     /// `Boolean`, `Integer`, `Double` or `String`.
     [[nodiscard]] auto isSimple() const -> bool;
     /// `Boolean`, `Integer` or `Double`, which convert to each other.
     [[nodiscard]] auto isNumber() const -> bool { return isSimple() && base != BaseType::String; }
-    /// The same base in a container, or without one.
-    [[nodiscard]] constexpr auto in(const Container other) const -> Type { return { .base = base, .container = other, .record = record }; }
-    /// Type of the elements or entries.
-    [[nodiscard]] constexpr auto element() const -> Type { return in(Container::None); }
+    /// An array or dictionary of this type, which has less than `kMaxContainers`.
+    [[nodiscard]] constexpr auto in(const Container outer) const -> Type { return { .base = base, .containers = (containers << kContainerBits) | static_cast<std::uint32_t>(outer), .record = record }; }
     [[nodiscard]] constexpr auto arrayOf() const -> Type { return in(Container::Array); }
-    [[nodiscard]] constexpr auto dictionaryOf() const -> Type { return in(Container::Dictionary); }
+    /// Type of the elements or entries.
+    [[nodiscard]] constexpr auto element() const -> Type { return { .base = base, .containers = containers >> kContainerBits, .record = record }; }
+    /// Type of the index: `Integer`, or that of the keys of a dictionary.
+    [[nodiscard]] auto index() const -> Type;
+    /// Bytes that a new value of this type allocates.
+    [[nodiscard]] auto memory() const -> std::size_t;
     /// As a script writes it, such as `String`, `Asset()` or `Integer(String)`.
+    /// The outermost container is the first, as with the indexes for an element.
     [[nodiscard]] auto name() const -> std::string;
 };
+
+/// The dictionary that has keys of a simple type, or `None` for other types.
+[[nodiscard]] auto keysOf(const Type& key) -> Container;
+/// `()` or `(String)`, as a script writes it.
+[[nodiscard]] auto textOf(Container container) -> std::string;
 
 /// Field of a record. The bounds are for arrays.
 struct Field {
@@ -72,7 +94,7 @@ struct RecordType {
     std::string name;
     std::vector<Field> fields {};
     std::int64_t weight = 1; ///< Number of values in it and itself, see `kMaxArrayValues`.
-    int depth = 1;           ///< Levels of records in it.
+    int depth = 1;           ///< Levels of records and containers in it.
     std::size_t memory = 0;  ///< Bytes of a new record.
 
     /// Add a field, and count its values, levels and bytes.
@@ -315,18 +337,35 @@ private:
     std::variant<std::vector<Value>, std::vector<std::int64_t>, std::vector<double>, std::vector<bool>> m_items;
 };
 
-/// Values with texts as their index, in the order of the bytes.
+/// The order of simple values. Texts are compared by their bytes, and what isn't
+/// a number comes last.
+struct Before {
+    using is_transparent = void;
+    [[nodiscard]] auto operator()(const bool left, const bool right) const -> bool { return !left && right; }
+    [[nodiscard]] auto operator()(const std::int64_t left, const std::int64_t right) const -> bool { return left < right; }
+    [[nodiscard]] auto operator()(const double left, const double right) const -> bool { return left < right || (std::isnan(right) && !std::isnan(left)); }
+    [[nodiscard]] auto operator()(const std::string& left, const std::string& right) const -> bool { return left < right; }
+    // Both have the same type.
+    [[nodiscard]] auto operator()(const Value& left, const Value& right) const -> bool;
+    template<ValueType T>
+    [[nodiscard]] auto operator()(const Value& left, const T& right) const -> bool { return (*this)(left.as<T>(), right); }
+    template<ValueType T>
+    [[nodiscard]] auto operator()(const T& left, const Value& right) const -> bool { return (*this)(left, right.as<T>()); }
+};
+
+/// Values with simple values as their index, in the order of these.
 struct Dictionary {
-    Type element;
-    std::map<std::string, Value, std::less<>> entries {};
+    Type type; ///< Of the dictionary itself.
+    std::map<Value, Value, Before> entries {};
 };
 
 /// Most values that an array can have, including those in its records. Finds
 /// wrong bounds before they use up the memory.
 inline constexpr std::int64_t kMaxArrayValues = 16'000'000;
 
-/// Most levels of records in each other. Values are copied recursively.
-inline constexpr int kMaxRecordDepth = 50;
+/// Most levels of records and containers in each other. Values are freed and
+/// counted recursively.
+inline constexpr int kMaxRecordDepth = 100;
 
 /// Whether an array of `element` can have these bounds. Otherwise the reason.
 [[nodiscard]] auto checkBounds(const Type& element, std::int64_t lower, std::int64_t upper) -> std::expected<void, std::string>;

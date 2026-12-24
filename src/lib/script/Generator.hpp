@@ -100,6 +100,7 @@ private:
     void generate(const Expression& expression, const LiteralExpression& node);
     void generate(const Expression& /* expression */, const NameExpression& /* node */) {} // Replaced by the checker.
     void generate(const Expression& /* expression */, const MemberExpression& /* node */) {}
+    void generate(const Expression& /* expression */, const IndexExpression& /* node */) {}
     void generate(const Expression& expression, const UnaryExpression& node);
     void generate(const Expression& expression, const BinaryExpression& node);
     void generate(const Expression& expression, const IIfExpression& node);

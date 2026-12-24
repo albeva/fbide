@@ -431,11 +431,12 @@ Print 1)");
     const auto& foo = *parsed.program.procedures[0];
     ASSERT_EQ(foo.parameters.size(), 3U);
     EXPECT_FALSE(foo.parameters[0].isByRef);
-    EXPECT_TRUE(foo.parameters[1].container == Container::Array);
+    ASSERT_TRUE(foo.parameters[1].container);
+    EXPECT_EQ(foo.parameters[1].container->base, BaseType::None);
     EXPECT_EQ(foo.parameters[1].isByRef, true);
     EXPECT_EQ(show(foo.parameters[2].defaultValue), "\"x\"");
     const auto& bar = *parsed.program.procedures[1];
-    EXPECT_FALSE(errors("Function Bar As String()\nEnd Function").empty());
+    EXPECT_TRUE(errors("Function Bar As String()\nEnd Function").empty());
     EXPECT_EQ(std::get<ReturnStatement>(bar.body[0]->node).form, ReturnStatement::Form::SetResult);
     EXPECT_EQ(parsed.program.main.body.size(), 3U);
 }

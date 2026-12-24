@@ -160,11 +160,16 @@ private:
     [[nodiscard]] auto makeText(Position position, std::string text) -> ExpressionPtr;
 
     // Parts of statements
+    /// A type with all that is in parentheses after it.
     [[nodiscard]] auto parseTypeName() -> TypeName;
+    [[nodiscard]] auto parseTypeWithoutContainers() -> TypeName;
+    /// `()` or `(String)` after the name of a type or a parameter.
+    [[nodiscard]] auto parseContainer() -> TypeName;
     /// The type after `As`, if there is one.
     [[nodiscard]] auto parseOptionalType() -> std::optional<TypeName>;
     [[nodiscard]] auto parseTypeAfterAs() -> TypeName;
     /// `(3)`, `(1 To 3)`, `()`, `(Any)`, `(...)` or `(String)`, if there is one.
+    /// `(Name)` can be a bound or an enumeration, which the checker finds out.
     [[nodiscard]] auto parseBounds() -> std::optional<Bounds>;
     [[nodiscard]] auto parseList() -> std::vector<ExpressionPtr>;
     /// Arguments of a call, each of which can have `Any` in front.

@@ -52,6 +52,13 @@ struct MemberExpression {
     std::optional<std::vector<ExpressionPtr>> arguments;
 };
 
+/// `base(arguments)`, where `base` has arguments itself, as in `list(1)(2)`.
+/// Replaced by the checker.
+struct IndexExpression {
+    ExpressionPtr base;
+    std::vector<ExpressionPtr> arguments;
+};
+
 struct UnaryExpression {
     UnaryOperator op;
     ExpressionPtr operand;
@@ -112,16 +119,15 @@ struct HostVariableExpression {
 
 struct Expression {
     using Node = std::variant<
-        LiteralExpression, NameExpression, MemberExpression, UnaryExpression, BinaryExpression, IIfExpression, BoundExpression,
+        LiteralExpression, NameExpression, MemberExpression, IndexExpression, UnaryExpression, BinaryExpression, IIfExpression, BoundExpression,
         ConvertExpression, VariableExpression, ElementExpression, FieldExpression, CallExpression, HostCallExpression, HostVariableExpression
     >;
 
     Position position;
     Node node;
     Type type = {};
-    int depth = 1;             ///< Levels of expressions in it. Limited, as they are walked recursively.
-    bool isWholeArray = false; ///< An array or dictionary written as `name()`. Set by the checker.
-    bool isAny = false;        ///< An argument after `Any`, as in `Trim(text, Any " ")`.
+    int depth = 1;      ///< Levels of expressions in it. Limited, as they are walked recursively.
+    bool isAny = false; ///< An argument after `Any`, as in `Trim(text, Any " ")`.
 
     template<typename T>
     [[nodiscard]] auto as() -> T* { return std::get_if<T>(&node); }
@@ -136,17 +142,20 @@ struct Expression {
 // Statements
 // ---------------------------------------------------------------------------
 
-/// A type as written: `Integer`, or the name of a record.
+/// A type as written: `Integer`, or the name of a record or an enumeration.
 struct TypeName {
     Position position;
     BaseType base = BaseType::Invalid;
     std::string record {}; ///< Can have a namespace in front, see `Names`.
+    /// What follows it in parentheses, the outermost first: the type of the
+    /// keys, or `BaseType::None` for an array.
+    std::vector<TypeName> containers {};
 };
 
 /// Bounds of an array as written. Both are empty for `()`.
 struct Bounds {
-    Container container = Container::Array; ///< `Dictionary` for `(String)`
-    ExpressionPtr lower {};                 ///< Missing means 0.
+    std::optional<TypeName> key {}; ///< For a dictionary, such as `(String)`.
+    ExpressionPtr lower {};         ///< Missing means 0.
     ExpressionPtr upper {};
     bool fromList = false; ///< `(...)`
 };
@@ -395,8 +404,8 @@ struct ParameterDeclaration {
     Position position;
     std::string name;
     TypeName typeName {};
-    Container container = Container::None;
-    std::optional<bool> isByRef {}; ///< Missing: depends on the type.
+    std::optional<TypeName> container {}; ///< In parentheses after the name, see `TypeName::containers`.
+    std::optional<bool> isByRef {};       ///< Missing: depends on the type.
     ExpressionPtr defaultValue {};
 };
 

@@ -48,7 +48,7 @@ public:
             });
         } else if (value.is<Dictionary>()) {
             for (const auto& [key, entry] : value.as<Dictionary>().entries) {
-                m_bytes += memoryOfText(key);
+                add(key);
                 add(entry);
             }
         } else if (value.is<Record>()) {
@@ -88,8 +88,7 @@ void Memory::reserveArray(const Array& array, const std::int64_t lower, const st
     }
     const auto count = static_cast<std::size_t>(upper - lower) + 1;
     const auto added = count - std::min(count, array.size());
-    const auto* record = array.element().record;
-    reserve(array.memoryToHold(count) + (record == nullptr || added == 0 ? 0 : record->memory));
+    reserve(array.memoryToHold(count) + (added == 0 ? 0 : array.element().memory()));
 }
 
 void Memory::noteBefore(const std::span<const Value> values) {

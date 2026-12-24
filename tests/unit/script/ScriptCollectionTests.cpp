@@ -43,7 +43,7 @@ TEST(ScriptCollectionTests, AnyType) {
 TEST(ScriptCollectionTests, WrongTypes) {
     EXPECT_EQ(check("Dim a() As Integer\nArrayAdd(a(), \"x\")"), "2,15: Argument 'value' of 'ArrayAdd' has to be Integer, not String\n");
     EXPECT_EQ(check("Type Item\nname As String\nEnd Type\nDim items() As Item\nArrayAdd(items(), 5)"), "5,19: Argument 'value' of 'ArrayAdd' has to be Item, not Integer\n");
-    EXPECT_EQ(check("Dim a() As Integer\nArrayAdd(a, 5)"), "2,10: Argument 'list' of 'ArrayAdd' is an array, write it with '()' after its name\n");
+    EXPECT_EQ(check("Dim n As Integer\nArrayAdd(n, 5)"), "2,10: Argument 'list' of 'ArrayAdd' has to be Integer(), not Integer\n");
     EXPECT_EQ(check("Dim a() As Integer, b() As String\nArrayCopy(a(), b())"), "2,1: No form of 'ArrayCopy' fits the arguments (Integer(), String())\n");
     EXPECT_EQ(check("Type Item\nname As String\nEnd Type\nDim items() As Item\nArraySort(items())"), "5,1: No form of 'ArraySort' fits the arguments (Item())\n");
 }

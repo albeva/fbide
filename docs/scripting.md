@@ -15,7 +15,7 @@ A script is checked completely before it runs. An error in the last line is repo
 
 ## Differences to FreeBASIC
 
-Scripts have no syntax of their own, except for [dictionaries](#dictionaries). What they share with FreeBASIC means the same in both (64-bit FreeBASIC, `-lang fb`).
+Scripts have no syntax of their own, except for [dictionaries](#dictionaries) and for [arrays as values](#arrays-as-values). What they share with FreeBASIC means the same in both (64-bit FreeBASIC, `-lang fb`).
 
 **Not in scripts:** classes, methods, inheritance, operators for types, `Union`, pointers, the preprocessor (`#include`, `#define`, ...), `Gosub`, `Resume`, `Static`, `With`, `Asm`, input from the keyboard, `Random` files, `Lock`, and all number and string types except the four below. A script that uses one of these is refused with a message that names it.
 
@@ -38,7 +38,7 @@ Scripts have no syntax of their own, except for [dictionaries](#dictionaries). W
 - `Dir` returns names in sorted order.
 - Procedures need no `Declare`, and those of a namespace are written inside of it. A script can use names of functions such as `Name` for its own variables.
 
-**Added:** dictionaries, and functions such as `Split`, `Glob` and `ArraySort`. The tables below mark them with **+**.
+**Added:** dictionaries, arrays that can be assigned and returned, and functions such as `Split`, `Glob` and `ArraySort`. The tables below mark them with **+**.
 
 **Functions that aren't there:** those for the screen and the console (`Locate`, `Color`, `Tab`, `Spc`, `Beep`, ...), for bits and memory (`Bit`, `Peek`, `Allocate`, ...), for threads, and `FileAttr`, `FileFlush`, `FileSetEof`, `ExePath`, `SetDate` and `SetTime`.
 
@@ -97,7 +97,7 @@ Print UBound(names)
 -1
 ```
 
-An array is used through its elements. As in FreeBASIC, a procedure gets a whole array with `()` after its name, and can fill it. A function can't return one.
+A procedure gets a whole array with `()` after its name, and can fill it.
 
 ```freebasic
 Dim parts() As String
@@ -114,9 +114,53 @@ Print
 
 Functions such as `ArrayAdd` and `ArraySort` work with arrays of any type. See [Arrays and dictionaries](#arrays-and-dictionaries).
 
+### Arrays as values
+
+FreeBASIC doesn't have this: an array can be assigned, and a function can return one. The type of an array of `Integer` is `Integer()`, so `Dim a As Integer()` is the same as `Dim a() As Integer`. The `()` after the name of a whole array can be left out.
+
+```freebasic
+Function Squares(count As Integer) As Integer()
+    Dim result As Integer()
+    For i As Integer = 1 To count
+        ArrayAdd result, i * i
+    Next
+    Return result
+End Function
+
+Dim a As Integer() = Squares(4)
+Dim b As Integer() = a                ' a copy
+b(0) = 100
+Print a(0); b(0); UBound(a); Squares(3)(2)
+```
+```text
+ 1 100 3 9
+```
+
+A copy costs nearly nothing, however long the array is. Both share the elements, and only when one of them changes, it gets its own. The same is true for texts, records and dictionaries. What a function returns isn't copied at all.
+
+Arrays can be in arrays. Each has its own size:
+
+```freebasic
+Dim rows As String()(), row As String()
+Split("a b c", " ", row)
+ArrayAdd rows, row
+Split("d e", " ", row)
+ArrayAdd rows, row
+rows(1)(0) = "D"
+ReDim Preserve (rows(1))(2)           ' parentheses, as the array has an index before it
+
+For i As Integer = 0 To UBound(rows)
+    Print Join(rows(i), "-"); UBound(rows(i))
+Next
+```
+```text
+a-b-c 2
+D-e- 2
+```
+
 ### Records
 
-`Type` declares a record. Its fields can have any type, also other records and arrays. Records are values: assigning one copies everything in it.
+`Type` declares a record. Its fields can have any type, also other records, arrays and dictionaries. An array without elements is `tags(Any) As String`, as in FreeBASIC, or `tags As String()`. Records are values: assigning one copies everything in it.
 
 ```freebasic
 Type Asset
@@ -146,24 +190,24 @@ a.png b.png image
 
 ### Dictionaries
 
-A dictionary is like an array, but its index is a text. It is declared with `String` in place of the bounds. FreeBASIC doesn't have this.
+A dictionary is like an array, but its index is a text or another key. The type of the keys is in place of the bounds. FreeBASIC doesn't have this.
 
 ```freebasic
 Dim ages(String) As Integer
 ages("Bob") = 41
 ages("Ann") = 30
 ages("Ann") += 1
-Print ages("Ann"); ages("Bob"); ArrayLen(ages())
+Print ages("Ann"); ages("Bob"); ArrayLen(ages)
 
-If KeyExists(ages(), "Eve") = False Then Print "no Eve"
+If KeyExists(ages, "Eve") = False Then Print "no Eve"
 
 Dim names() As String
-For i As Integer = 0 To ArrayKeys(ages(), names()) - 1
+For i As Integer = 0 To ArrayKeys(ages, names) - 1
     Print names(i); ages(names(i))
 Next
 
 Erase ages("Ann")
-Print KeyExists(ages(), "Ann")
+Print KeyExists(ages, "Ann")
 ```
 ```text
  31 41 2
@@ -176,8 +220,29 @@ false
 - Assigning to an entry creates it, also with `+=`. A new one starts with 0 or an empty text, so counting needs no preparation.
 - Reading an entry that doesn't exist stops the script, like an index outside of an array. `KeyExists` tells whether it is there.
 - `Erase ages("Ann")` removes an entry, and `Erase ages` all of them.
-- Values can have any type, also a record. Fields and parameters can be dictionaries, as in `Sub Count(words() As String, result(String) As Integer)`.
-- `A` and `a` are different texts.
+- Functions such as `ArrayAdd` that change an entry create it as well. For a procedure of the script it has to be there.
+- Keys are `String`, `Integer`, `Double`, `Boolean` or an [enumeration](#enumerations), as in `Dim names(Level) As String`. `A` and `a` are different texts.
+- Values can have any type, also a record or an array.
+- The type of a whole dictionary is written with its base first: `Integer(String)`. It can be a field, a parameter and the result of a function.
+
+```freebasic
+Function Group(words As String()) As String(Integer)()
+    Dim result As String(Integer)()   ' for each number an array of texts
+    For i As Integer = 0 To UBound(words)
+        ArrayAdd result(Len(words(i))), words(i)
+    Next
+    Return result
+End Function
+
+Dim words(...) As String = {"red", "blue", "tan", "grey"}
+Dim groups As String(Integer)() = Group(words)
+Print Join(groups(3), ","); " "; groups(4)(1); " "; KeyExists(groups, 5)
+```
+```text
+red,tan grey false
+```
+
+The parentheses of a type are in the order of the indexes. `String(Integer)()` is a dictionary of arrays, and `String()(Integer)` an array of dictionaries.
 
 ### Enumerations
 
@@ -333,7 +398,7 @@ xx 6
  10 30 3
 ```
 
-As in FreeBASIC, text, records and arrays are passed by reference, and numbers by value. `ByRef` and `ByVal` choose another way.
+As in FreeBASIC, text, records and arrays are passed by reference, and numbers by value. `ByRef` and `ByVal` choose another way, except for arrays and dictionaries.
 
 ### Namespaces
 
@@ -477,6 +542,7 @@ A script that never ends by itself, or that needs more and more memory, stops wi
 - 512 MB for all values. An array needs 8 bytes for each `Integer` or `Double`, one bit for each `Boolean`, and 16 bytes for each `String` and its text.
 - 10,000 calls inside each other, fewer when their procedures have hundreds of variables.
 - 16 million values in one array.
+- 8 arrays or dictionaries inside each other, as in `Integer()()`.
 - 100 blocks, calls or parentheses inside each other, and 200 operators in a row, such as `a & b & c`.
 
 ## Functions
@@ -540,7 +606,7 @@ Without `Randomize`, each run of a script gets the same random numbers.
 
 ### Arrays and dictionaries
 
-These are all **+**. They take arrays of any type, also of your own records.
+These are all **+**. They take arrays of any type, also of your own records. The `()` can be left out.
 
 | Function | |
 |---|---|

@@ -37,7 +37,7 @@ Everything that the host provides SHALL have types of the script language, and u
 - **THEN** the array has these three elements, and keeps its lower bound
 
 ### Requirement: Types of the host
-The host SHALL be able to provide records and enumerations. A record is described by the fields of a type in the host, and a script uses it like its own: in variables, arrays, dictionaries and records. Functions and variables of the host can take and give records, also in arrays and in fields of other records. An enumeration gives names to numbers, as `Enum … Explicit` does, and is a type name for `Integer`.
+The host SHALL be able to provide records and enumerations. A record is described by the fields of a type in the host, and a script uses it like its own: in variables, arrays, dictionaries and records. Functions and variables of the host can take and give records, arrays and dictionaries, also in each other. An enumeration gives names to numbers, as `Enum … Explicit` does, and is a type name for `Integer`.
 
 #### Scenario: Array of records
 - **WHEN** the host provides the variable `Project.Files`, an array of `Project.File` with the fields `path` and `size`, and a script runs `Print Project.Files(0).path`
@@ -46,6 +46,10 @@ The host SHALL be able to provide records and enumerations. A record is describe
 #### Scenario: Record for the host
 - **WHEN** a script runs `Dim f As Project.File : f.path = "a.bas" : Add(f)` and the host's `Add` takes this record
 - **THEN** the host gets a record with the path `a.bas`
+
+#### Scenario: Result of a function
+- **WHEN** the host provides the function `Rows`, which returns a `std::vector` of `std::vector<double>`, and a script runs `Print Rows()(1)(0)`
+- **THEN** it prints the first number of the second row
 
 #### Scenario: Unknown field
 - **WHEN** a script uses `Project.Files(0).name` and the record has no such field

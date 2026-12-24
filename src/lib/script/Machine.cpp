@@ -43,11 +43,6 @@ auto startFolder(const std::filesystem::path& folder) -> std::filesystem::path {
 /// Not enough memory for anything else, so this is short enough to need none itself.
 constexpr auto kOutOfMemory = "Out of memory";
 
-/// Bytes of the first value of a variable.
-auto memoryOfDefault(const Type& type) -> std::size_t {
-    return type.record == nullptr || type.isContainer() ? 0 : type.record->memory;
-}
-
 /// Below a procedure that the host calls. Its variables are the arguments by reference.
 auto hostFrame(const std::size_t slots) -> CompiledProcedure {
     return { .name = {}, .instructions = { { .opcode = Opcode::Finish } }, .positions = { Position {} }, .slots = slots };
@@ -302,7 +297,7 @@ auto Machine::execute() -> std::optional<int> {
             push(std::int64_t { std::bit_cast<std::int32_t>(instruction.a) });
             break;
         case Opcode::PushDefault:
-            m_memory.reserve(memoryOfDefault(m_bytecode.types[a]));
+            m_memory.reserve(m_bytecode.types[a].memory());
             push(Value::defaultOf(m_bytecode.types[a]));
             break;
         case Opcode::Pop:
@@ -314,6 +309,9 @@ auto Machine::execute() -> std::optional<int> {
 
         case Opcode::LoadLocal:
             pushCopy(locals[a]);
+            break;
+        case Opcode::TakeLocal:
+            push(std::move(locals[a]));
             break;
         case Opcode::StoreLocal:
             locals[a] = std::move(top());
@@ -361,10 +359,10 @@ auto Machine::execute() -> std::optional<int> {
             }
             break;
         case Opcode::PlaceEntry:
-            if (const auto& key = top(a).as<std::string>(); b == 0) {
-                m_source = { .value = &entryOf(*m_source.value, key) };
+            if (b == 0) {
+                m_source = { .value = &entryOf(*m_source.value, top(a)) };
             } else {
-                m_target = { .value = &changeEntry(*m_target.value, key) };
+                m_target = { .value = &changeEntry(*m_target.value, top(a)) };
             }
             break;
         case Opcode::PlaceField:
@@ -432,7 +430,7 @@ auto Machine::execute() -> std::optional<int> {
             std::ignore = look(m_references.back());
             break;
         case Opcode::PeekReference:
-            push(read(look(m_references.back())));
+            push(read(change(m_references.back())));
             break;
         case Opcode::ReDimReference: {
             const auto upper = pop<std::int64_t>();
@@ -770,11 +768,11 @@ auto Machine::elementOf(const Value& array, const std::int64_t index) -> Source 
     return { .value = items.valueAt(place), .array = &items, .item = place };
 }
 
-auto Machine::entryOf(const Value& dictionary, const std::string& key) -> const Value& {
+auto Machine::entryOf(const Value& dictionary, const Value& key) -> const Value& {
     const auto& entries = dictionary.as<Dictionary>().entries;
     const auto it = entries.find(key);
     if (it == entries.end()) {
-        fail(ErrorCode::IndexOutOfBounds, "The dictionary has no " + quote(key));
+        fail(ErrorCode::IndexOutOfBounds, "The dictionary has no " + (key.is<std::string>() ? quote(key.as<std::string>()) : key.toText()));
     }
     return it->second;
 }
@@ -786,12 +784,13 @@ auto Machine::changeElement(Value& array, const std::int64_t index) -> Target {
     return { .value = items.valueAt(place), .array = &items, .item = place };
 }
 
-auto Machine::changeEntry(Value& dictionary, const std::string& key) -> Value& {
+auto Machine::changeEntry(Value& dictionary, const Value& key) -> Value& {
     m_memory.reserveCopy(dictionary);
-    auto& [element, entries] = dictionary.change<Dictionary>();
+    auto& [type, entries] = dictionary.change<Dictionary>();
     auto it = entries.find(key);
     if (it == entries.end()) {
-        m_memory.reserve(kEntryMemory + key.size() + memoryOfDefault(element));
+        const auto element = type.element();
+        m_memory.reserve(kEntryMemory + element.memory());
         it = entries.emplace(key, Value::defaultOf(element)).first;
     }
     return it->second;
@@ -845,7 +844,7 @@ auto Machine::look(const Reference& reference) const -> Source {
             place = elementOf(*place.value, step.index);
             break;
         case StepKind::Entry:
-            place = { .value = &entryOf(*place.value, m_keys[static_cast<std::size_t>(step.index)].as<std::string>()) };
+            place = { .value = &entryOf(*place.value, m_keys[static_cast<std::size_t>(step.index)]) };
             break;
         }
     }
@@ -863,7 +862,7 @@ auto Machine::change(const Reference& reference) -> Target {
             place = changeElement(*place.value, step.index);
             break;
         case StepKind::Entry:
-            place = { .value = &changeEntry(*place.value, m_keys[static_cast<std::size_t>(step.index)].as<std::string>()) };
+            place = { .value = &changeEntry(*place.value, m_keys[static_cast<std::size_t>(step.index)]) };
             break;
         }
     }
@@ -887,11 +886,10 @@ void Machine::removeReferences(const std::size_t count) {
 }
 
 void Machine::eraseEntry(const Value& key) {
-    const auto& name = key.as<std::string>();
-    if (look(m_references.back()).value->as<Dictionary>().entries.contains(name)) {
+    if (look(m_references.back()).value->as<Dictionary>().entries.contains(key)) {
         auto& dictionary = *change(m_references.back()).value;
         m_memory.reserveCopy(dictionary);
-        dictionary.change<Dictionary>().entries.erase(name);
+        dictionary.change<Dictionary>().entries.erase(key);
     }
     removeReferences(1);
     m_call.lastError().number = 0;

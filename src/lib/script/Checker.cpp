@@ -12,7 +12,6 @@ namespace {
 
 constexpr Type kBoolean { .base = BaseType::Boolean };
 constexpr Type kInteger { .base = BaseType::Integer };
-constexpr Type kString { .base = BaseType::String };
 
 /// Value of a literal, or nullptr for others and after an error in it.
 auto valueOf(const Expression& expression) -> const Value* {
@@ -40,19 +39,30 @@ auto conversionCost(const Type& from, const Type& to) -> std::optional<int> {
 /// first array or dictionary among the arguments that can be one, or of the
 /// first value when there is none.
 auto withTypes(Signature signature, const std::vector<ExpressionPtr>& arguments) -> Signature {
-    std::optional<Type> chosen;
-    bool isElement = false;
-    for (std::size_t index = 0; index < std::min(arguments.size(), signature.parameters.size()) && !isElement; index++) {
+    std::optional<Type> value;
+    std::optional<Type> container;
+    for (std::size_t index = 0; index < std::min(arguments.size(), signature.parameters.size()) && !container; index++) {
         const auto& target = signature.parameters[index].type;
         const auto& type = arguments[index]->type;
-        if (target.base == BaseType::Any && target.container == type.container && (target.isContainer() || !chosen)) {
-            chosen = type.element();
-            isElement = target.isContainer();
+        if (target.base != BaseType::Any) {
+            continue;
+        }
+        if (!target.isContainer()) {
+            value = value.value_or(type);
+        } else if (target.container() == type.container() || (target.container() == Container::AnyKeys && type.isDictionary())) {
+            value = type.element();
+            container = type;
         }
     }
     for (auto& parameter : signature.parameters) {
-        if (chosen && parameter.type.base == BaseType::Any) {
-            parameter.type = chosen->in(parameter.type.container);
+        auto& type = parameter.type;
+        if (type.base != BaseType::Any || !value) {
+            continue;
+        }
+        if (type.container() != Container::AnyKeys) {
+            type = type.isContainer() ? value->in(type.container()) : *value;
+        } else if (container && container->isDictionary()) {
+            type = *container;
         }
     }
     return signature;
@@ -80,7 +90,7 @@ auto declarationOf(const HostProcedure& procedure) -> std::string {
     for (const auto& parameter : procedure.signature.parameters) {
         const auto& type = parameter.type;
         text += (&parameter == &procedure.signature.parameters.front() ? "" : ", ") + std::string { parameter.isByRef && !type.isContainer() ? "ByRef " : "" } + parameter.name;
-        text += type.isContainer() ? type.name().substr(type.element().name().size()) : "";
+        text += type.isContainer() ? textOf(type.container()) : "";
         text += " As " + type.element().name();
     }
     return text + ")" + (isFunction ? " As " + procedure.signature.result.name() : "");
@@ -291,7 +301,7 @@ void Checker::declareType(TypeStatement& statement, const Position position) {
         }
         if (declaration.bounds) {
             const auto element = field.type;
-            field.type = element.in(declaration.bounds->container);
+            field.type = nest(element, containerOf(*declaration.bounds), declaration.position);
             checkBounds(*declaration.bounds);
             if (declaration.bounds->fromList) {
                 error(ErrorCode::SyntaxError, declaration.position, "A field needs bounds, or (Any)");
@@ -318,10 +328,10 @@ void Checker::declareType(TypeStatement& statement, const Position position) {
         }
     }
     if (type.depth > kMaxRecordDepth) {
-        error(ErrorCode::NestedTooDeeply, position, "Too many types in each other");
+        error(ErrorCode::NestedTooDeeply, position, "Too many types, arrays and dictionaries in each other");
         type.depth = 1;
     }
-    if (!m_names.declareType(statement.name, { .base = BaseType::Record, .container = Container::None, .record = &type })) {
+    if (!m_names.declareType(statement.name, { .base = BaseType::Record, .containers = 0, .record = &type })) {
         error(ErrorCode::DuplicateName, position, "The name " + quote(statement.name) + " is already used");
     }
 }
@@ -330,11 +340,11 @@ void Checker::declareProcedure(Procedure& procedure) {
     bool hasDefault = false;
     for (auto& declaration : procedure.parameters) {
         Parameter parameter { .name = declaration.name, .type = resolve(declaration.typeName) };
-        if (declaration.container != Container::None) {
-            parameter.type = parameter.type.in(declaration.container);
-            if (declaration.isByRef == false) {
-                error(ErrorCode::Unsupported, declaration.position, "Arrays and dictionaries are always passed by reference");
-            }
+        if (declaration.container) {
+            parameter.type = nest(parameter.type, containerOf(*declaration.container), declaration.position);
+        }
+        if (parameter.type.isContainer() && declaration.isByRef == false) {
+            error(ErrorCode::Unsupported, declaration.position, "Arrays and dictionaries are always passed by reference");
         }
         const auto isByRef = parameter.type.isContainer() || parameter.type.base == BaseType::String || parameter.type.base == BaseType::Record;
         parameter.isByRef = declaration.isByRef.value_or(isByRef);
@@ -415,15 +425,56 @@ auto Checker::addSlot(const Type& type) -> std::size_t {
 }
 
 auto Checker::resolve(const TypeName& name) -> Type {
-    if (name.base != BaseType::Record) {
-        return { .base = name.base };
+    Type type { .base = name.base };
+    if (name.base == BaseType::Record) {
+        const auto meaning = m_names.findType(name.record);
+        const auto* found = std::get_if<Type>(&meaning);
+        if (found == nullptr) {
+            std::ignore = isFound(meaning, name.record, name.position, "Unknown type " + quote(name.record));
+        }
+        type = found == nullptr ? Type {} : *found;
     }
-    const auto meaning = m_names.findType(name.record);
-    if (const auto* type = std::get_if<Type>(&meaning)) {
-        return *type;
+    for (const auto& key : name.containers | std::views::reverse) {
+        type = nest(type, containerOf(key), key.position);
     }
-    std::ignore = isFound(meaning, name.record, name.position, "Unknown type " + quote(name.record));
-    return {};
+    return type;
+}
+
+auto Checker::nest(const Type& type, const Container container, const Position position) -> Type {
+    if (!type.isValid() || container == Container::None) {
+        return {};
+    }
+    if (type.countContainers() == Type::kMaxContainers) {
+        error(ErrorCode::NestedTooDeeply, position, "Too many arrays and dictionaries in each other");
+        return {};
+    }
+    return type.in(container);
+}
+
+auto Checker::containerOf(const TypeName& key) -> Container {
+    if (key.base == BaseType::None) {
+        return Container::Array;
+    }
+    const auto type = resolve(key);
+    const auto container = keysOf(type);
+    if (container == Container::None && type.isValid()) {
+        error(ErrorCode::TypeMismatch, key.position, "The index of a dictionary has to be Boolean, Integer, Double, String or an Enum, not " + type.name());
+    }
+    return container;
+}
+
+auto Checker::containerOf(Bounds& bounds) -> Container {
+    if (!bounds.key && bounds.lower == nullptr && bounds.upper != nullptr && !hasArguments(*bounds.upper)) {
+        if (auto path = pathOf(*bounds.upper)) {
+            const auto meaning = m_names.find(*path);
+            const auto isValue = std::holds_alternative<const Names::Symbol*>(meaning) || std::holds_alternative<const Environment::Entry*>(meaning);
+            if (!isValue && std::holds_alternative<Type>(m_names.findType(*path))) {
+                bounds.key = TypeName { .position = bounds.upper->position, .base = BaseType::Record, .record = *std::move(path) };
+                bounds.upper = nullptr;
+            }
+        }
+    }
+    return bounds.key ? containerOf(*bounds.key) : Container::Array;
 }
 
 // ---------------------------------------------------------------------------
@@ -477,39 +528,44 @@ void Checker::checkConstant(const VariableDeclaration& variable) {
 }
 
 void Checker::checkVariable(VariableDeclaration& variable, const bool isShared) {
-    const auto where = "The value of " + quote(variable.name);
     if (!variable.typeName) {
-        variable.type = checkValue(variable.value);
+        variable.type = checkOperand(variable.value);
     } else {
-        const auto element = resolve(*variable.typeName);
-        variable.type = variable.bounds ? element.in(variable.bounds->container) : element;
-        if (variable.type.isDictionary()) {
-            if (variable.list || variable.value != nullptr) {
-                error(ErrorCode::SyntaxError, variable.position, "A dictionary starts empty. Assign its entries one by one");
-                variable.value = nullptr;
-            }
-        } else if (variable.bounds) {
-            const auto isEmpty = !variable.bounds->fromList && variable.bounds->upper == nullptr;
-            checkBounds(*variable.bounds);
-            if (variable.bounds->fromList && !variable.list) {
-                error(ErrorCode::SyntaxError, variable.position, "'(...)' needs a list of values");
-            } else if (isEmpty && variable.list) {
-                error(ErrorCode::SyntaxError, variable.position, "Write " + quote(variable.name + "(...)") + " for an array with a list of values");
-            } else if (variable.value != nullptr) {
-                error(ErrorCode::SyntaxError, variable.value->position, "The values of an array have to be a list such as '{1, 2, 3}'");
-                variable.value = nullptr;
-            }
+        variable.type = resolve(*variable.typeName);
+        if (variable.bounds) {
+            variable.type = nest(variable.type, containerOf(*variable.bounds), variable.position);
         }
-        if (variable.list) {
-            for (auto& value : *variable.list) {
-                checkAs(value, element, where);
-            }
-        }
-        if (variable.value != nullptr) {
-            checkAs(variable.value, variable.type, where);
-        }
+        checkStart(variable);
     }
     variable.slot = declareVariable(variable.name, variable.type, variable.position, isShared);
+}
+
+void Checker::checkStart(VariableDeclaration& variable) {
+    const auto& type = variable.type;
+    if (variable.bounds) {
+        checkBounds(*variable.bounds);
+        if (variable.bounds->fromList && !variable.list) {
+            error(ErrorCode::SyntaxError, variable.position, "'(...)' needs a list of values");
+            variable.value = nullptr;
+        } else if (variable.bounds->upper != nullptr && variable.value != nullptr) {
+            error(ErrorCode::SyntaxError, variable.value->position, "An array with bounds can only start with a list such as '{1, 2, 3}'. Leave out the bounds to copy another array");
+            variable.value = nullptr;
+        }
+    }
+    const auto where = "The value of " + quote(variable.name);
+    if (variable.list) {
+        if (type.isDictionary()) {
+            error(ErrorCode::SyntaxError, variable.position, "A dictionary can't start with a list. Assign its entries one by one");
+        } else if (type.isValid() && !type.isArray()) {
+            error(ErrorCode::SyntaxError, variable.position, quote(variable.name) + " isn't an array, write " + quote(variable.name + "(...)"));
+        }
+        for (auto& value : *variable.list) {
+            checkAs(value, type.isArray() ? type.element() : Type {}, where);
+        }
+    }
+    if (variable.value != nullptr) {
+        checkAs(variable.value, type, where);
+    }
 }
 
 void Checker::check(ConstStatement& statement) {
@@ -557,12 +613,7 @@ void Checker::check(AssignStatement& statement) {
 
     const auto text = nameOf(*statement.target);
     const auto target = check(statement.target);
-    if (target.isContainer()) {
-        error(ErrorCode::NotAssignable, statement.target->position, text + " is " + kindOf(target) + ". Assign its " + (target.isArray() ? "elements" : "entries") + " one by one");
-        checkOperand(statement.value);
-        return;
-    }
-    const auto value = checkValue(statement.value);
+    const auto value = target.isContainer() ? checkOperand(statement.value) : checkValue(statement.value);
     if (!target.isValid()) {
         return;
     }
@@ -907,7 +958,7 @@ void Checker::check(EraseStatement& statement) {
 void Checker::check(SwapStatement& statement) {
     for (auto* side : { &statement.left, &statement.right }) {
         const auto text = nameOf(**side);
-        if (checkValue(*side).isValid() && !(*side)->isVariable()) {
+        if (checkOperand(*side).isValid() && !(*side)->isVariable()) {
             error(ErrorCode::NotAssignable, (*side)->position, text + " isn't a variable and can't be changed");
             (*side)->type = {};
         }
@@ -980,9 +1031,6 @@ auto Checker::checkArrayVariable(ExpressionPtr& expression, const bool isDiction
         error(ErrorCode::WrongUse, expression->position, text + " can't be changed");
         return {};
     }
-    if (expression->isWholeArray) {
-        error(ErrorCode::SyntaxError, expression->position, "Write " + text + " without '()' here");
-    }
     return type;
 }
 
@@ -1019,7 +1067,11 @@ auto Checker::checkValue(ExpressionPtr& expression) -> Type {
 }
 
 void Checker::checkAs(ExpressionPtr& expression, const Type& target, const std::string_view where) {
-    checkValue(expression);
+    if (target.isContainer()) {
+        checkOperand(expression);
+    } else {
+        checkValue(expression);
+    }
     convertTo(expression, target, where);
 }
 
@@ -1082,7 +1134,20 @@ auto Checker::checkNode(Expression& expression, MemberExpression& node) -> Type 
     }
     expression.node = FieldExpression { .record = std::move(base), .field = static_cast<std::size_t>(std::distance(fields.begin(), it)) };
     expression.type = it->type;
-    return applyIndex(expression, name, std::move(arguments));
+    return applyIndex(expression, quote(name), std::move(arguments));
+}
+
+auto Checker::checkNode(Expression& expression, IndexExpression& node) -> Type {
+    const auto text = nameOf(*node.base);
+    auto arguments = std::move(node.arguments);
+    auto base = std::move(node.base);
+    expression.type = checkOperand(base);
+    if (expression.type.isValid() && !expression.type.isContainer()) {
+        error(ErrorCode::WrongUse, expression.position, text + " gives " + expression.type.name() + " here, not an array");
+        expression.type = {};
+    }
+    expression.node = std::move(base->node);
+    return applyIndex(expression, text, std::move(arguments));
 }
 
 auto Checker::checkNode(Expression& expression, UnaryExpression& node) -> Type {
@@ -1133,8 +1198,8 @@ auto Checker::checkNode(Expression& expression, BinaryExpression& node) -> Type 
 
 auto Checker::checkNode(Expression& expression, IIfExpression& node) -> Type {
     checkCondition(node.condition);
-    const auto whenTrue = checkValue(node.whenTrue);
-    const auto whenFalse = checkValue(node.whenFalse);
+    const auto whenTrue = checkOperand(node.whenTrue);
+    const auto whenFalse = checkOperand(node.whenFalse);
     if (!whenTrue.isValid() || !whenFalse.isValid()) {
         return {};
     }
@@ -1157,14 +1222,10 @@ auto Checker::checkNode(Expression& expression, IIfExpression& node) -> Type {
 }
 
 auto Checker::checkNode(Expression& expression, BoundExpression& node) -> Type {
-    const auto text = nameOf(*node.array);
     const auto type = checkOperand(node.array);
     if (type.isValid() && !type.isArray()) {
         error(ErrorCode::TypeMismatch, expression.position, quote(node.isUpper ? "UBound" : "LBound") + " needs an array, not " + type.name());
         return {};
-    }
-    if (node.array->isWholeArray) {
-        error(ErrorCode::SyntaxError, node.array->position, "Write " + text + " without '()' here");
     }
     return kInteger;
 }
@@ -1173,20 +1234,19 @@ auto Checker::checkNode(Expression& expression, BoundExpression& node) -> Type {
 // Names in expressions
 // ---------------------------------------------------------------------------
 
-auto Checker::applyIndex(Expression& expression, const std::string& name, Arguments arguments) -> Type {
+auto Checker::applyIndex(Expression& expression, const std::string& text, Arguments arguments) -> Type {
     const auto type = expression.type;
     if (!arguments || !type.isValid()) {
         checkAll(arguments);
         return type;
     }
     if (!type.isContainer()) {
-        error(ErrorCode::WrongUse, expression.position, quote(name) + " isn't an array or a function");
+        error(ErrorCode::WrongUse, expression.position, text + " isn't an array or a function");
         checkAll(arguments);
         return {};
     }
     if (arguments->empty()) {
-        expression.isWholeArray = true;
-        return type;
+        return type; // `list()` is the same as `list`.
     }
     if (arguments->size() > 1) {
         error(ErrorCode::Unsupported, expression.position, "Arrays have one dimension");
@@ -1197,7 +1257,7 @@ auto Checker::applyIndex(Expression& expression, const std::string& name, Argume
     if (index->isAny) {
         error(ErrorCode::SyntaxError, index->position, "'Any' can't be used here");
     }
-    checkAs(index, type.isDictionary() ? kString : kInteger, "The index of " + quote(name));
+    checkAs(index, type.index(), "The index of " + text);
     auto array = std::make_unique<Expression>(expression.position, std::move(expression.node), type);
     expression.node = ElementExpression { .array = std::move(array), .index = std::move(index) };
     return type.element();
@@ -1232,7 +1292,7 @@ auto Checker::checkSymbol(Expression& expression, const std::string& name, const
         expression.node = VariableExpression { .slot = variable.slot, .isShared = variable.isShared };
         expression.type = variable.type;
     }
-    return applyIndex(expression, name, std::move(arguments));
+    return applyIndex(expression, quote(name), std::move(arguments));
 }
 
 auto Checker::checkHostName(Expression& expression, const std::string& name, const Environment::Entry& entry, Arguments arguments) -> Type {
@@ -1247,7 +1307,7 @@ auto Checker::checkHostName(Expression& expression, const std::string& name, con
         expression.node = LiteralExpression { .value = constant };
         expression.type = constant.type();
     }
-    return applyIndex(expression, name, std::move(arguments));
+    return applyIndex(expression, quote(name), std::move(arguments));
 }
 
 auto Checker::checkCall(Expression& expression, const Procedure& procedure, Arguments arguments) -> Type {
@@ -1303,12 +1363,14 @@ auto Checker::checkHostCall(Expression& expression, const std::string& name, con
             function = &candidate;
         }
         // The most likely mistake when nothing fits.
-        const auto wrong = std::ranges::find_if(list, [](const auto& argument) { return (argument->type.isContainer() && !argument->isWholeArray) || (argument->type.base == BaseType::Record && !argument->type.isContainer()); });
-        if (!best && wrong != list.end()) {
-            if ((*wrong)->type.isContainer()) {
-                error(ErrorCode::WrongUse, (*wrong)->position, (*wrong)->type.isArray() ? "An array needs an index here, or '()' after its name" : "A dictionary needs an index here, or '()' after its name");
+        const auto wrong = std::ranges::find_if(list, [](const auto& argument) { return !argument->type.isSimple(); });
+        const auto takesAny = std::ranges::any_of(overloads, [](const HostFunction& candidate) { return std::ranges::any_of(candidate.signature.parameters, [](const Parameter& parameter) { return !parameter.type.isSimple(); }); });
+        if (!best && wrong != list.end() && !takesAny) {
+            const auto& type = (*wrong)->type;
+            if (type.isContainer()) {
+                error(ErrorCode::WrongUse, (*wrong)->position, type.isArray() ? "An array needs an index here" : "A dictionary needs an index here");
             } else {
-                error(ErrorCode::TypeMismatch, (*wrong)->position, quote(name) + " can't use " + (*wrong)->type.name());
+                error(ErrorCode::TypeMismatch, (*wrong)->position, quote(name) + " can't use " + type.name());
             }
             return {};
         }
@@ -1369,10 +1431,6 @@ void Checker::fitArguments(const std::string& name, const Signature& signature, 
         const auto where = "Argument " + quote(parameter.name) + " of " + quote(name);
         if (argument->isAny != parameter.isAny) {
             error(ErrorCode::SyntaxError, argument->position, argument->isAny ? "'Any' can't be used here" : where + " needs 'Any' in front");
-            continue;
-        }
-        if (parameter.type.isContainer() && argument->type == parameter.type && !argument->isWholeArray) {
-            error(ErrorCode::SyntaxError, argument->position, where + " is " + kindOf(parameter.type) + ", write it with '()' after its name");
             continue;
         }
         if (parameter.isByRef && argument->type.isNumber() && parameter.type.isNumber() && argument->type != parameter.type && argument->isVariable()) {
@@ -1467,6 +1525,9 @@ auto Checker::nameOf(const Expression& expression) -> std::string {
     }
     if (const auto* member = expression.as<MemberExpression>()) {
         return quote(member->name);
+    }
+    if (const auto* element = expression.as<IndexExpression>()) {
+        return nameOf(*element->base);
     }
     return "This expression";
 }

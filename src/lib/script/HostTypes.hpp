@@ -171,7 +171,7 @@ namespace detail {
     /// How a result becomes one of a script.
     template<typename T>
     struct Result {
-        static_assert(SingleType<T>, "Not a type for a result. To give an array, fill one that is passed as `std::vector<T>&`");
+        static_assert(HostType<T>, "Not a type for a result");
         static auto type() -> Type { return typeOf<T>(); }
         static auto make(T result) -> HostResult { return { .value = toValue<T>(std::move(result)) }; }
     };
@@ -239,7 +239,7 @@ namespace detail {
             if (source.value.content() != nullptr) {
                 source.call.reserve(memoryOf(std::span { &source.value, 1 }));
             }
-            return fromValue<std::remove_cvref_t<T>>(source.value);
+            return fromValue<std::remove_cvref_t<T>>(std::as_const(source.value));
         }
 
         Value& m_source;
@@ -280,6 +280,8 @@ namespace detail {
                 return std::as_const(m_source);
             } else if constexpr (IsArrayView<Content>::value) {
                 return Content { m_source.as<Array>() };
+            } else if constexpr (IsDictionaryView<Content>::value) {
+                return Content { m_source.as<Dictionary>() };
             } else if constexpr (isByRef<T>) {
                 return m_source.change<Content>();
             } else {

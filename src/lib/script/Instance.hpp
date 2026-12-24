@@ -104,7 +104,7 @@ class ScriptProcedure;
  */
 template<typename R, typename... Parameters>
 class ScriptProcedure<R(Parameters...)> final {
-    static_assert(std::is_void_v<R> || detail::SingleType<R>, "Not a type for a result");
+    static_assert(std::is_void_v<R> || detail::HostType<R>, "Not a type for a result");
     static_assert((detail::HostType<std::remove_cvref_t<Parameters>> && ...), "Not a type for a parameter");
 
 public:

@@ -153,3 +153,12 @@ Tests use a temporary folder of their own and delete only that.
 - [x] 20.4 Limit the variables of all calls, constants made of each other, and nesting. Verify the scenarios of *Limits protect the host* with `ScriptRunTests` and `ScriptParserTests`, and on threads with a small stack.
 - [x] 20.5 Refuse to use an instance from two threads, and keep the pipes of a program from others that start at the same time. Verify the scenarios of *Many scripts at the same time* with `ScriptInstanceTests` and `ScriptProcessTests`.
 - [x] 20.6 Describe the limits and the use on several threads in `docs/scripting.md` and `doxygen/scripting.md`.
+
+## 21. Arrays and dictionaries as values (design D22 and D29)
+
+- [x] 21.1 Let types have several containers, and dictionaries keys of any simple type. Verify the scenarios of *Keys of a dictionary* with `ScriptDictionaryTests`.
+- [x] 21.2 Read and check types such as `Integer(String)()`, and several indexes in a row. Verify the scenarios of *Arrays are values* and *Arrays and dictionaries in each other* with `ScriptContainerTests` and `ScriptCheckerTests`.
+- [x] 21.3 Return arrays and dictionaries without copying their elements. Verify the scenarios of *Functions return arrays* with `ScriptContainerTests`, in memory that has only room for one array.
+- [x] 21.4 Let functions, variables and procedures of the host use nested types and return them. Verify the scenarios of *Types of the host* with `ScriptContainerTests`.
+- [x] 21.5 Compare random programs that nest, copy, return and exchange containers with a model that always copies, and the output of random scripts with that of the earlier version. Measure that loops, calls and dictionaries stay as fast.
+- [x] 21.6 Describe it in `docs/scripting.md` and `doxygen/scripting.md`.

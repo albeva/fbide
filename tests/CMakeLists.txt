@@ -56,6 +56,7 @@ add_executable(tests
     unit/script/ScriptBytecodeText.cpp
     unit/script/ScriptCheckerTests.cpp
     unit/script/ScriptCollectionTests.cpp
+    unit/script/ScriptContainerTests.cpp
     unit/script/ScriptDateTests.cpp
     unit/script/ScriptDiagnosticTests.cpp
     unit/script/ScriptDictionaryTests.cpp

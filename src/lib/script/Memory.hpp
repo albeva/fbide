@@ -14,7 +14,7 @@ namespace fbide::script {
 [[nodiscard]] auto memoryOf(std::span<const Value> values) -> std::size_t;
 
 /// Bytes that an entry of a dictionary uses, with the links of the map.
-inline constexpr std::size_t kEntryMemory = 32 + sizeof(std::pair<const std::string, Value>) + kBlockMemory;
+inline constexpr std::size_t kEntryMemory = 32 + sizeof(std::pair<const Value, Value>) + kBlockMemory;
 
 /// Thrown by `Memory` to stop the script. Only the machine catches it.
 struct OverMemoryLimit {};

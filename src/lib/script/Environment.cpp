@@ -32,7 +32,7 @@ auto haveSameTypes(const Signature& left, const Signature& right) -> bool {
 
 void addTo(ByteWriter& writer, const Type& type) {
     writer.byte(static_cast<std::uint8_t>(type.base));
-    writer.byte(static_cast<std::uint8_t>(type.container));
+    writer.number(type.containers);
     if (type.record != nullptr) {
         writer.text(type.record->name);
         writer.number(type.record->fields.size());
@@ -252,7 +252,7 @@ void Environment::addTypesOf(const Type& type) {
     if (const auto* known = findType(record.name); known != nullptr && known->record == &record) {
         return;
     }
-    addType(record.name, type.element());
+    addType(record.name, { .base = BaseType::Record, .containers = 0, .record = &record });
     std::set<std::string> names;
     for (const auto& field : record.fields) {
         if (!isValidName(field.name) || !names.insert(toLower(field.name)).second) {

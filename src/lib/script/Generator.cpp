@@ -199,7 +199,7 @@ void Generator::generate(const DimStatement& statement) {
     for (const auto& variable : statement.variables) {
         if (variable.value != nullptr) {
             generate(*variable.value);
-        } else if (variable.type.isArray()) {
+        } else if (variable.list || (variable.bounds && variable.bounds->upper != nullptr)) {
             generateArray(variable);
         } else {
             emit(Opcode::PushDefault, variable.position, addType(variable.type));
@@ -211,8 +211,10 @@ void Generator::generate(const DimStatement& statement) {
 void Generator::generateArray(const VariableDeclaration& variable) {
     const auto position = variable.position;
     const auto count = variable.list ? variable.list->size() : 0;
-    generateOr(variable.bounds->lower, 0, position);
-    generateOr(variable.bounds->upper, static_cast<std::int64_t>(count) - 1, position);
+    const Bounds missing;
+    const auto& bounds = variable.bounds ? *variable.bounds : missing;
+    generateOr(bounds.lower, 0, position);
+    generateOr(bounds.upper, static_cast<std::int64_t>(count) - 1, position);
     emit(Opcode::MakeArray, position, addType(variable.type.element()), count);
     for (std::size_t index = 0; index < count; index++) {
         generate(*(*variable.list)[index]);
@@ -415,11 +417,16 @@ void Generator::addLabelUse(const std::size_t instruction, const std::string& la
 }
 
 void Generator::generate(const ReturnStatement& statement) {
+    const auto isEnd = statement.form != ReturnStatement::Form::SetResult;
     if (statement.value != nullptr) {
-        generate(*statement.value);
+        if (const auto* variable = asSlot(*statement.value); isEnd && variable != nullptr && !variable->isShared) {
+            emit(Opcode::TakeLocal, statement.value->position, locate(*variable).index);
+        } else {
+            generate(*statement.value);
+        }
         emit(Opcode::StoreLocal, m_position, m_code.values);
     }
-    if (statement.form != ReturnStatement::Form::SetResult) {
+    if (isEnd) {
         emit(Opcode::Return, m_position);
     }
 }
@@ -464,7 +471,7 @@ void Generator::generate(const ReDimStatement& statement) {
 
 void Generator::generate(const EraseStatement& statement) {
     for (const auto& array : statement.arrays) {
-        if (const auto* entry = array->as<ElementExpression>()) {
+        if (const auto* entry = array->as<ElementExpression>(); entry != nullptr && entry->array->type.isDictionary()) {
             refer(*entry->array);
             generate(*entry->index);
             emit(Opcode::EraseEntry, array->position);
@@ -694,7 +701,7 @@ void Generator::generateHostCall(const Expression& expression, const HostCallExp
         const auto& argument = *node.arguments[index];
         if (parameters[index].isByRef) {
             // The function works on a copy, which is then stored.
-            referArgument(argument);
+            refer(argument);
             emit(Opcode::PeekReference, argument.position);
         } else {
             generate(argument);

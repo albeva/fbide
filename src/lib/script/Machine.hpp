@@ -162,10 +162,10 @@ private:
     static void write(const Target& place, Value value);
     /// Part of a value, to look at. Stops the script when it isn't there.
     [[nodiscard]] static auto elementOf(const Value& array, std::int64_t index) -> Source;
-    [[nodiscard]] static auto entryOf(const Value& dictionary, const std::string& key) -> const Value&;
+    [[nodiscard]] static auto entryOf(const Value& dictionary, const Value& key) -> const Value&;
     /// The same to change it. Creates a missing entry.
     [[nodiscard]] auto changeElement(Value& array, std::int64_t index) -> Target;
-    [[nodiscard]] auto changeEntry(Value& dictionary, const std::string& key) -> Value&;
+    [[nodiscard]] auto changeEntry(Value& dictionary, const Value& key) -> Value&;
     [[nodiscard]] auto changeField(Value& record, std::size_t field) -> Value&;
     /// Place of an element in the items of an array.
     [[nodiscard]] static auto placeOf(const Array& array, std::int64_t index) -> std::size_t;

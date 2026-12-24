@@ -31,6 +31,8 @@ auto describeOpcode(const Opcode opcode) -> Description {
         return { .name = "Swap" };
     case Opcode::LoadLocal:
         return { .name = "LoadLocal", .hasA = true };
+    case Opcode::TakeLocal:
+        return { .name = "TakeLocal", .hasA = true };
     case Opcode::StoreLocal:
         return { .name = "StoreLocal", .hasA = true };
     case Opcode::LoadShared:

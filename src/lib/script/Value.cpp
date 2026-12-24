@@ -5,7 +5,7 @@
 // https://github.com/albeva/fbide
 //
 #include "script/Value.hpp"
-#include <cmath>
+#include <bit>
 #include <cstdio>
 #include <locale>
 #include <sstream>
@@ -15,12 +15,57 @@ auto Type::isSimple() const -> bool {
     return !isContainer() && (base == BaseType::Boolean || base == BaseType::Integer || base == BaseType::Double || base == BaseType::String);
 }
 
-auto Type::name() const -> std::string {
-    if (base == BaseType::Any) {
-        constexpr std::array<std::string_view, 3> kNames { "a value", "an array", "a dictionary" };
-        return std::string { kNames[static_cast<std::size_t>(container)] };
+auto Type::countContainers() const -> std::size_t {
+    return (static_cast<std::size_t>(std::bit_width(containers)) + kContainerBits - 1) / kContainerBits;
+}
+
+auto Type::index() const -> Type {
+    switch (container()) {
+    case Container::None:
+        return {};
+    case Container::Array:
+    case Container::IntegerKeys:
+        return { .base = BaseType::Integer };
+    case Container::BooleanKeys:
+        return { .base = BaseType::Boolean };
+    case Container::DoubleKeys:
+        return { .base = BaseType::Double };
+    case Container::StringKeys:
+        return { .base = BaseType::String };
+    case Container::AnyKeys:
+        return { .base = BaseType::Any };
     }
-    const auto text = [&]() -> std::string {
+    return {};
+}
+
+auto Type::memory() const -> std::size_t {
+    if (isArray()) {
+        return kBoxMemory<Array>;
+    }
+    if (isDictionary()) {
+        return kBoxMemory<Dictionary>;
+    }
+    return record == nullptr ? 0 : record->memory;
+}
+
+auto fbide::script::keysOf(const Type& key) -> Container {
+    constexpr std::array kAll { Container::BooleanKeys, Container::IntegerKeys, Container::DoubleKeys, Container::StringKeys };
+    const auto it = std::ranges::find_if(kAll, [&](const Container container) { return Type {}.in(container).index() == key; });
+    return it == kAll.end() ? Container::None : *it;
+}
+
+auto fbide::script::textOf(const Container container) -> std::string {
+    return container == Container::Array ? "()" : "(" + Type {}.in(container).index().name() + ")";
+}
+
+auto Type::name() const -> std::string {
+    if (base == BaseType::Any && containers == 0) {
+        return "a value";
+    }
+    if (base == BaseType::Any) {
+        return isArray() ? "an array" : "a dictionary";
+    }
+    auto text = [&]() -> std::string {
         switch (base) {
         case BaseType::Invalid:
         case BaseType::Any:
@@ -40,13 +85,8 @@ auto Type::name() const -> std::string {
         }
         return "?";
     }();
-    switch (container) {
-    case Container::Array:
-        return text + "()";
-    case Container::Dictionary:
-        return text + "(String)";
-    case Container::None:
-        break;
+    for (auto type = *this; type.isContainer(); type = type.element()) {
+        text += textOf(type.container());
     }
     return text;
 }
@@ -54,27 +94,25 @@ auto Type::name() const -> std::string {
 void RecordType::add(Field field) {
     const auto& type = field.type;
     const auto count = type.isArray() ? field.upper - field.lower + 1 : 1;
+    // An array starts with elements. All of them share their first value.
+    const auto single = type.isArray() ? type.element() : type;
     if (fields.empty()) {
         memory = kBoxMemory<Record> + kBlockMemory;
     }
-    memory += sizeof(Value);
-    if (type.isArray()) {
-        memory += kBoxMemory<Array> + Array { type.element() }.memoryToHold(static_cast<std::size_t>(count));
-    } else if (type.isDictionary()) {
-        memory += kBoxMemory<Dictionary>;
+    memory += sizeof(Value) + type.memory();
+    if (type.isArray() && count > 0) {
+        memory += Array { single }.memoryToHold(static_cast<std::size_t>(count)) + single.memory();
     }
-    if (type.record != nullptr && !type.isDictionary()) {
-        weight += count * type.record->weight;
-        depth = std::max(depth, type.record->depth + 1);
-        memory += static_cast<std::size_t>(count) * type.record->memory;
-    } else {
-        weight += count;
-    }
+    weight += single.isContainer() || single.record == nullptr ? count : count * single.record->weight;
+    depth = std::max(depth, 1 + static_cast<int>(type.countContainers()) + (type.record == nullptr ? 0 : type.record->depth));
     fields.push_back(std::move(field));
 }
 
 Array::Array(const Type& element)
 : m_element(element) {
+    if (element.isContainer()) {
+        return;
+    }
     switch (element.base) {
     case BaseType::Boolean:
         m_items = std::vector<bool> {};
@@ -134,7 +172,7 @@ auto Value::defaultOf(const Type& type) -> Value {
         return Array { type.element() };
     }
     if (type.isDictionary()) {
-        return Dictionary { .element = type.element() };
+        return Dictionary { .type = type };
     }
     switch (type.base) {
     case BaseType::Boolean:
@@ -204,11 +242,21 @@ auto Value::type() const -> Type {
     case Kind::Array:
         return as<script::Array>().element().arrayOf();
     case Kind::Dictionary:
-        return as<script::Dictionary>().element.dictionaryOf();
+        return as<script::Dictionary>().type;
     case Kind::Record:
-        return { .base = BaseType::Record, .container = Container::None, .record = as<script::Record>().type };
+        return { .base = BaseType::Record, .containers = 0, .record = as<script::Record>().type };
     }
     return {};
+}
+
+auto Before::operator()(const Value& left, const Value& right) const -> bool {
+    if (left.is<std::string>()) {
+        return (*this)(left.as<std::string>(), right.as<std::string>());
+    }
+    if (left.is<std::int64_t>()) {
+        return (*this)(left.as<std::int64_t>(), right.as<std::int64_t>());
+    }
+    return left.is<double>() ? (*this)(left.as<double>(), right.as<double>()) : (*this)(left.as<bool>(), right.as<bool>());
 }
 
 auto Value::toText() const -> std::string {
@@ -251,7 +299,7 @@ auto fbide::script::checkBounds(const Type& element, const std::int64_t lower, c
         return {};
     }
     const auto count = static_cast<std::uint64_t>(upper) - static_cast<std::uint64_t>(lower);
-    const auto weight = element.record == nullptr ? 1 : element.record->weight;
+    const auto weight = element.record == nullptr || element.isContainer() ? 1 : element.record->weight;
     if (count >= static_cast<std::uint64_t>(kMaxArrayValues / weight)) {
         return std::unexpected("An array with the bounds " + bounds() + " is too large");
     }

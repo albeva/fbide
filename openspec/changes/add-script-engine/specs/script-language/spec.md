@@ -22,11 +22,18 @@ A construct that is valid both in a script and in FreeBASIC (64-bit, `-lang fb`)
 - **THEN** it prints `-1 0true`, because comparing two `Boolean` values gives a `Boolean`
 
 ### Requirement: The syntax is that of FreeBASIC
-A script SHALL use only syntax that FreeBASIC (64-bit, `-lang fb`) has, with one addition: dictionaries, which are written like arrays. A few rules are relaxed: a procedure can be called before its definition without `Declare`, a name can be a word that only some FreeBASIC statements reserve, such as `Output`, and names in a namespace, types and constants can be used before their declaration. What the host provides are ordinary functions, constants and variables.
+A script SHALL use only syntax that FreeBASIC (64-bit, `-lang fb`) has, with two additions: dictionaries, which are written like arrays, and arrays as values, with types such as `Integer()` and several indexes in a row.
 
 #### Scenario: Syntax of other dialects
 - **WHEN** a script contains `For Each file In files`
 - **THEN** it is refused with a syntax error in that line
+
+### Requirement: Relaxed rules
+A procedure SHALL be callable before its definition without `Declare`. A name can be a word that only some FreeBASIC statements reserve, such as `Output`. Names in a namespace, types and constants can be used before their declaration. What the host provides are ordinary functions, constants and variables.
+
+#### Scenario: Call before the definition
+- **WHEN** a script runs `Greet : Sub Greet : Print "hello" : End Sub`
+- **THEN** it prints `hello`
 
 ### Requirement: Unsupported FreeBASIC features are refused by name
 A script that uses a FreeBASIC feature which the language lacks SHALL be refused before it runs, with a message that names the feature. This covers `Class`, `Union`, methods, inheritance and default values in a `Type`, type aliases, pointers, preprocessor directives, `Gosub`, `Resume`, `On … Goto` with a number, line numbers, `Static`, `With`, `Asm`, `Input` from the keyboard, `Random` files, `Lock`, `Open Com`, `Cons`, `Err`, `Lpt` and `Scrn`, and other numeric and string types.
@@ -70,7 +77,7 @@ The language SHALL accept decimal, `&H`, `&O` and `&B` integers, decimal numbers
 - **THEN** it is refused at that number
 
 ### Requirement: Types
-The language SHALL have the types `Boolean`, `Integer` (64-bit signed on every platform), `Double` and `String` (a sequence of bytes, holding UTF-8), records declared with `Type`, and one-dimensional arrays of all of these. Every expression has a type that is known before the script runs.
+The language SHALL have the types `Boolean`, `Integer` (64-bit signed on every platform), `Double` and `String` (a sequence of bytes, holding UTF-8), records declared with `Type`, and arrays and dictionaries of all of these, also of each other. A `String` has any length, and `String * 10` is refused. Every expression has a type that is known before the script runs.
 
 #### Scenario: Integer size
 - **WHEN** a script runs `Print 9223372036854775807` on any platform
@@ -96,7 +103,7 @@ The language SHALL have the types `Boolean`, `Integer` (64-bit signed on every p
 - **THEN** it prints `yes`
 
 ### Requirement: Records
-`Type Name … End Type` SHALL declare a record with fields of any type, including `String`, records declared above it, and arrays, written as `tags(Any) As String` or with bounds. Records are values: assigning or returning one copies all of it, also its arrays. `=` and `Print` don't accept records. Types are declared outside of procedures, and can have the name of a variable.
+`Type Name … End Type` SHALL declare a record with fields of any type, including `String`, records declared above it, arrays, written as `tags(Any) As String`, `tags As String()` or with bounds, and dictionaries. Records are values: assigning or returning one copies all of it, also its arrays. `=` and `Print` don't accept records. Types are declared outside of procedures, and can have the name of a variable.
 
 #### Scenario: Copy of a record
 - **WHEN** a record `a` has the field `tags(Any) As String`, and a script runs `b = a` and then changes `b.tags(0)`
@@ -267,19 +274,49 @@ Every array SHALL be dynamic. It can be declared with an upper bound, with `lowe
 - **WHEN** a script runs `Dim names(...) As String = {"a", "b"} : Print UBound(names)`
 - **THEN** it prints ` 1`
 
-### Requirement: Arrays are used through their elements
-An array SHALL NOT be a value: it can't be assigned as a whole, except as part of a record, and a function can't return one. As an argument it is written with `()`, as in `Sort names()`.
+### Requirement: Arrays are values
+A whole array or dictionary SHALL be a value: a script can assign it, start a variable with it, pass it and exchange it with `Swap`. Afterwards both are independent. The type of an array is written with `()` after that of its elements, so `Dim a As Integer()` is the same as `Dim a() As Integer`. The whole array is `a` or `a()`. `=` as a comparison and `Print` don't accept arrays.
 
 #### Scenario: Assigning an array
-- **WHEN** a script assigns the array `a` to the array `b` with `b = a`
-- **THEN** it is refused at that line
+- **WHEN** a script runs `Dim a(1 To 3) As Integer = {1, 2, 3}, b() As Integer : b = a : b(2) = 7 : Print a(2); b(2); LBound(b)`
+- **THEN** it prints ` 2 7 1`
 
 #### Scenario: Array as an argument
 - **WHEN** a script calls `Sort names` where `Sort` has the parameter `list() As String` and `names` is an array
-- **THEN** it is refused, and the message suggests `names()`
+- **THEN** `Sort` gets the array by reference, as with `Sort names()`
+
+#### Scenario: Array of another type
+- **WHEN** a script assigns an array of `Integer` to an array of `String`
+- **THEN** it is refused, and the message names both types
+
+### Requirement: Arrays and dictionaries in each other
+Elements and entries SHALL be able to be arrays and dictionaries, up to 8 levels. The parentheses of a type are in the order of the indexes: `Integer(String)()` is a dictionary of arrays, whose elements are written as `d("x")(0)`. Those after a name come before those of the type. Each inner array has its own bounds.
+
+#### Scenario: Array of arrays
+- **WHEN** a script runs `Dim m As Integer()(), row As Integer() = {1, 2, 3} : ArrayAdd m, row : ArrayAdd m, row : m(1)(2) = 9 : Print m(0)(2); m(1)(2); UBound(m)`
+- **THEN** it prints ` 3 9 1`
+
+#### Scenario: Too many indexes
+- **WHEN** a script contains `a(0)(1)` and `a` is an array of `Integer`
+- **THEN** it is refused, and the message says that `a` gives an `Integer` there
+
+### Requirement: Functions return arrays
+A `Function` SHALL be able to return an array or dictionary, and the result can be used directly, as in `Files()(1)`. Its elements aren't copied when the function returns a variable of its own, and also not when the caller changes them afterwards.
+
+#### Scenario: Result with an index
+- **WHEN** the function `Files() As String()` returns an array with `a` and `b`, and a script runs `Print Files()(1); UBound(Files())`
+- **THEN** it prints `b 1`
+
+#### Scenario: Large result
+- **WHEN** a function returns an array that needs more than half of the memory that the script can have, and the caller changes an element of it
+- **THEN** the script goes on, as there is only one array
+
+#### Scenario: Shared variable
+- **WHEN** a function returns an array that is declared with `Dim Shared`, and the caller changes the result
+- **THEN** the shared array keeps its elements
 
 ### Requirement: Dictionaries
-A variable, parameter or field SHALL be able to have texts as its index, declared with `String` in place of the bounds, as in `Dim ages(String) As Integer`. Such a dictionary has one value for each text, of any type that an array can have. It is written like an array: `ages("Ann")` is an entry, `ages()` the whole dictionary as an argument. Texts are different when a byte differs, also in the case of letters. Copies of a record have their own dictionaries.
+A variable, parameter or field SHALL be able to have keys as its index, declared with their type in place of the bounds, as in `Dim ages(String) As Integer`. Such a dictionary has one value for each key, of any type that an array can have. It is written like an array: `ages("Ann")` is an entry. Texts are different when a byte differs, also in the case of letters. Copies of a record have their own dictionaries.
 
 #### Scenario: Entries
 - **WHEN** a script runs `Dim ages(String) As Integer : ages("Ann") = 30 : ages("Bob") = 41 : ages("Ann") += 1 : Print ages("Ann"); ages("Bob"); ArrayLen(ages())`
@@ -293,8 +330,23 @@ A variable, parameter or field SHALL be able to have texts as its index, declare
 - **WHEN** a script changes `b.options("x")` after `Dim b As Config = a`, where `options` is a dictionary in `Config`
 - **THEN** `a.options("x")` keeps its value
 
+### Requirement: Keys of a dictionary
+The keys SHALL have the type `String`, `Integer`, `Double`, `Boolean` or an enumeration. The type can be written after that of the values, as in `Dim ages As Integer(String)`. In `Dim a(Name)`, `Name` is the type of the keys when it is an enumeration, and a bound when it is a constant or variable. As keys, `0.0` and `-0.0` are the same, and so are all results that aren't a number.
+
+#### Scenario: Numbers
+- **WHEN** a script runs `Dim d(Integer) As String : d(3) = "c" : d(-1) = "a" : Dim k() As Integer : Print ArrayKeys(d, k); k(0); d(k(1))`
+- **THEN** it prints ` 2-1c`
+
+#### Scenario: Enumeration
+- **WHEN** a script runs `Dim names(Color) As String : names(Color.Green) = "g" : Print names(1)`, where `Green` is 1
+- **THEN** it prints `g`
+
+#### Scenario: Record as a key
+- **WHEN** a script contains `Dim d(Item) As Integer`, where `Item` is a record
+- **THEN** it is refused, and the message lists the types that are possible
+
 ### Requirement: Missing entries of a dictionary
-Assigning to an entry that doesn't exist SHALL create it, also with `+=` and other operators, and by assigning to a part of it. It starts with the value that a variable of its type starts with. Reading an entry that doesn't exist is an error, like an index outside of the bounds of an array. `Erase ages("Ann")` removes an entry, and `Erase ages` all of them.
+Assigning to an entry that doesn't exist SHALL create it, also with `+=` and other operators, by assigning to a part of it, and with functions such as `ArrayAdd` that change it. It starts with the value that a variable of its type starts with. Reading an entry that doesn't exist is an error, like an index outside of the bounds of an array. `Erase ages("Ann")` removes an entry, and `Erase ages` all of them.
 
 #### Scenario: Counting
 - **WHEN** a script runs `Dim count(String) As Integer : count("a") += 1 : count("b") += 1 : count("a") += 1 : Print count("a"); count("b")`
@@ -309,7 +361,7 @@ Assigning to an entry that doesn't exist SHALL create it, also with `+=` and oth
 - **THEN** it prints `false`, whether there was an entry or not
 
 ### Requirement: Swap
-`Swap a, b` SHALL exchange the values of two variables, elements, entries or fields of the same type, also records.
+`Swap a, b` SHALL exchange the values of two variables, elements, entries or fields of the same type, also records and arrays.
 
 #### Scenario: Elements
 - **WHEN** a script runs `Dim a(1) As String = {"x", "y"} : Swap a(0), a(1) : Print a(0); a(1)`
@@ -394,7 +446,7 @@ A name without a prefix SHALL be looked up first in the blocks of the procedure,
 - **THEN** `x` is the global variable, and `A.x` the other one
 
 ### Requirement: Passing arguments
-Without `ByVal` or `ByRef`, numbers and `Boolean` SHALL be passed by value, and `String`, records and arrays by reference, as in FreeBASIC. A variable passed by reference must have exactly the type of the parameter. Other expressions passed by reference are passed as a temporary copy.
+Without `ByVal` or `ByRef`, numbers and `Boolean` SHALL be passed by value, and `String`, records, arrays and dictionaries by reference, as in FreeBASIC. Arrays and dictionaries can't be passed by value. A variable passed by reference must have exactly the type of the parameter. Other expressions passed by reference are passed as a temporary copy.
 
 #### Scenario: String parameter
 - **WHEN** a `Sub` assigns to its parameter `s As String`, and is called with a variable

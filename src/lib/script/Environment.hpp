@@ -20,8 +20,8 @@ namespace fbide::script {
  *     const auto onSave = env.procedure<void(const std::string&)>("OnSave", { "path" });
  *
  * Types come from the C++ code: `bool`, `std::int64_t`, `double`, `std::string`,
- * enumerations, and records that `HostRecord` describes. For parameters and
- * variables also `std::vector` of these, and `std::map` from `std::string`.
+ * enumerations, and records that `HostRecord` describes. Also `std::vector` of
+ * all types, and `std::map` with simple types other than `double` as keys.
  * Dots put a name in a namespace, as in `App.Version` or `App.Editor.Open`. A
  * record can have the name of a variable, as types are only found after `As`.
  * Wrong use, such as a name that is taken, throws `std::invalid_argument`,

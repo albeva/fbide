@@ -38,6 +38,7 @@ enum class Opcode : std::uint8_t {
 
     // Variables of the current procedure and of the main program
     LoadLocal,    ///< a: slot. () -> value
+    TakeLocal,    ///< The same for a variable that ends now. Moves its value, so nobody shares it. () -> value
     StoreLocal,   ///< a: slot. value -> ()
     LoadShared,   ///< a: slot. () -> value
     StoreShared,  ///< a: slot. value -> ()
@@ -70,7 +71,7 @@ enum class Opcode : std::uint8_t {
     CheckReference, ///< Error when the last reference has an index outside the bounds, or a key that isn't there.
 
     // Using the last reference. All but the first remove it.
-    PeekReference,  ///< () -> value
+    PeekReference,  ///< Creates missing entries of dictionaries. () -> value
     ReDimReference, ///< a: 1 to keep the values. lower, upper -> ()
     EraseReference, ///< () -> ()
     EraseEntry,     ///< key -> ()

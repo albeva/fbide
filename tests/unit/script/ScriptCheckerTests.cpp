@@ -86,8 +86,8 @@ TEST(ScriptCheckerTests, Assignments) {
     EXPECT_EQ(codes("Dim n As Integer\nn &= 5"), Codes { ErrorCode::TypeMismatch });
     EXPECT_EQ(codes("5 = 6"), Codes { ErrorCode::SyntaxError });
     EXPECT_EQ(codes("Len(\"x\") = 6"), Codes { ErrorCode::NotAssignable });
-    EXPECT_EQ(codes("Dim a(2) As Integer\nDim b(2) As Integer\na = b"), Codes { ErrorCode::NotAssignable });
-    EXPECT_EQ(codes("Dim a(2) As Integer\na = 5"), Codes { ErrorCode::NotAssignable });
+    EXPECT_EQ(codes("Dim a(2) As Integer\nDim b(2) As Integer\na = b"), kNone);
+    EXPECT_EQ(check("Dim a(2) As Integer\na = 5"), "2,5: The value of 'a' has to be Integer(), not Integer\n");
     EXPECT_EQ(codes("Var x = 5\nx = \"a\""), Codes { ErrorCode::TypeMismatch });
     EXPECT_EQ(codes("Dim x() As String\nSplit \"a\", \",\", x()\nx(0) = \"b\"\nReDim x(5)"), kNone);
 }
@@ -135,9 +135,9 @@ TEST(ScriptCheckerTests, Arrays) {
     EXPECT_EQ(codes("Erase Left(\"a\", 1)"), Codes { ErrorCode::WrongUse });
     EXPECT_EQ(codes("Dim a(1) As Integer = {1, \"x\"}"), Codes { ErrorCode::TypeMismatch });
     EXPECT_EQ(codes("Dim a(...) As Integer"), Codes { ErrorCode::SyntaxError });
-    EXPECT_EQ(codes("Dim a() As Integer = {1}"), Codes { ErrorCode::SyntaxError });
+    EXPECT_EQ(check("Dim a As Integer = {1}"), "1,5: 'a' isn't an array, write 'a(...)'\n");
     EXPECT_EQ(codes("Dim a(2) As Integer = {1}\nDim b(2) As Integer = a"), Codes { ErrorCode::SyntaxError });
-    EXPECT_EQ(codes("Dim a(2) As Integer = {1}\nDim b() As Integer = a"), Codes { ErrorCode::SyntaxError });
+    EXPECT_EQ(codes("Dim a() As Integer = {1}\nDim b() As Integer = a\nDim c As Integer() = {2}"), kNone);
 }
 
 TEST(ScriptCheckerTests, Jumps) {
@@ -222,19 +222,17 @@ TEST(ScriptCheckerTests, ArgumentsByReference) {
     EXPECT_EQ(codes("Sub B(list() As Integer) : End Sub\nDim x(1) As Integer\nB x()"), kNone);
 }
 
-/// Arrays are used as in FreeBASIC: through their elements, or with `()`.
+/// Arrays are values, also without `()` after their names.
 TEST(ScriptCheckerTests, WholeArrays) {
     const auto withArray = [](const std::string_view source) { return check("Dim a(1) As String, b(1) As String\nSub S(list() As String) : End Sub\n" + std::string { source }); };
-    EXPECT_EQ(withArray("a = b"), "3,1: 'a' is an array. Assign its elements one by one\n");
-    EXPECT_EQ(withArray("a() = b()"), "3,1: 'a' is an array. Assign its elements one by one\n");
+    EXPECT_EQ(withArray("a = b"), "");
+    EXPECT_EQ(withArray("a() = b()"), "");
     EXPECT_EQ(withArray("Print a"), "3,7: 'a' is an array and needs an index here\n");
     EXPECT_EQ(withArray("Print a()"), "3,7: 'a' is an array and needs an index here\n");
-    EXPECT_NE(withArray("S a"), "");
-    EXPECT_NE(withArray("Print Join(a, \"\")"), "");
-    EXPECT_NE(withArray("Print UBound(a())"), "");
-    EXPECT_NE(withArray("Erase a()"), "");
+    EXPECT_EQ(withArray("If a = b Then Print 1"), "3,4: 'a' is an array and needs an index here\n3,8: 'b' is an array and needs an index here\n");
+    EXPECT_EQ(withArray("Print Str(a)"), "3,11: An array needs an index here\n");
+    EXPECT_EQ(withArray("S a : Print Join(a, \"\"); UBound(a()) : Erase a()"), "");
     EXPECT_EQ(withArray("S a() : S(b()) : Print Join(a(), \"\"); UBound(a) : Erase a"), "");
-    EXPECT_EQ(codes("Function F() As String()\nEnd Function").empty(), false);
 }
 
 TEST(ScriptCheckerTests, FileStatements) {

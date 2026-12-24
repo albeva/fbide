@@ -57,6 +57,14 @@ private:
     [[nodiscard]] auto declareVariable(const std::string& name, const Type& type, Position position, bool isShared = false) -> std::size_t;
     [[nodiscard]] auto addSlot(const Type& type) -> std::size_t;
     [[nodiscard]] auto resolve(const TypeName& name) -> Type;
+    /// An array or dictionary with this type inside.
+    [[nodiscard]] auto nest(const Type& type, Container container, Position position) -> Type;
+    /// The container for what is in parentheses after the name of a type or
+    /// parameter. `None` after an error.
+    [[nodiscard]] auto containerOf(const TypeName& key) -> Container;
+    /// The same after the name of a variable or field. The name of a type there
+    /// is moved to `key`.
+    [[nodiscard]] auto containerOf(Bounds& bounds) -> Container;
 
     // Statements
     void checkStatements(Block& block);
@@ -64,6 +72,8 @@ private:
     void checkBlock(Block& block);
     void check(DimStatement& statement);
     void checkVariable(VariableDeclaration& variable, bool isShared);
+    /// Check the bounds and the first values of a variable whose type is known.
+    void checkStart(VariableDeclaration& variable);
     /// Check that a variable of a namespace starts with values that are known.
     void checkConstant(const VariableDeclaration& variable);
     void check(ConstStatement& statement);
@@ -110,6 +120,7 @@ private:
     auto checkNode(Expression& expression, LiteralExpression& node) -> Type;
     auto checkNode(Expression& expression, NameExpression& node) -> Type;
     auto checkNode(Expression& expression, MemberExpression& node) -> Type;
+    auto checkNode(Expression& expression, IndexExpression& node) -> Type;
     auto checkNode(Expression& expression, UnaryExpression& node) -> Type;
     auto checkNode(Expression& expression, BinaryExpression& node) -> Type;
     auto checkNode(Expression& expression, IIfExpression& node) -> Type;
@@ -118,8 +129,9 @@ private:
     auto checkNode(Expression& expression, Node& node) -> Type;
 
     using Arguments = std::optional<std::vector<ExpressionPtr>>;
-    /// Use `arguments` as the index of `expression`, if there are any.
-    auto applyIndex(Expression& expression, const std::string& name, Arguments arguments) -> Type;
+    /// Use `arguments` as the index of `expression`, if there are any. Messages
+    /// call it `text`.
+    auto applyIndex(Expression& expression, const std::string& text, Arguments arguments) -> Type;
     /// Use the name of `expression` for what it stands for.
     auto checkName(Expression& expression, const std::string& name, const Names::Meaning& meaning, Arguments arguments) -> Type;
     auto checkSymbol(Expression& expression, const std::string& name, const Names::Symbol& symbol, Arguments arguments) -> Type;
@@ -136,7 +148,7 @@ private:
     auto checkOperand(ExpressionPtr& expression) -> Type;
     /// The same without arrays.
     auto checkValue(ExpressionPtr& expression) -> Type;
-    /// Check a value, and convert it to `target`. `where` starts the message.
+    /// Check an expression, and convert it to `target`. `where` starts the message.
     void checkAs(ExpressionPtr& expression, const Type& target, std::string_view where);
     void checkCondition(ExpressionPtr& expression);
     void wrongOperands(BinaryOperator op, Position position, const Type& left, const Type& right);

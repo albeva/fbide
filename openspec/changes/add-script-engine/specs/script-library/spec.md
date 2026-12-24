@@ -69,7 +69,7 @@ The core part SHALL provide functions for arrays of any type, also of records: `
 - **THEN** `files()` is in ascending order of the sizes
 
 ### Requirement: Functions for dictionaries
-The core part SHALL provide `KeyExists`, `ArrayLen`, `ArrayCopy` and `ArrayKeys` for dictionaries with any type of value. `ArrayKeys` fills an array with the keys in the order of their bytes, and gives their number.
+The core part SHALL provide `KeyExists`, `ArrayLen`, `ArrayCopy` and `ArrayKeys` for dictionaries with any type of key and value. `ArrayKeys` fills an array of the type of the keys, and gives their number. Numbers are in ascending order, and texts in the order of their bytes.
 
 #### Scenario: Going through a dictionary
 - **WHEN** a script fills `names()` with `ArrayKeys(ages(), names())` after setting `ages("Bob")` and `ages("Ann")`

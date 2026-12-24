@@ -15,7 +15,7 @@ constexpr std::string_view kMark = "FBSC";
 
 /// Raise this when the format, the instructions or what the generator makes of
 /// a script changes. Releases of FBIde differ in any case.
-constexpr std::string_view kBytecodeVersion = "6";
+constexpr std::string_view kBytecodeVersion = "7";
 
 auto version() -> std::string {
     return std::string { fbide::cmake::project.version } + "/" + std::string { kBytecodeVersion };
@@ -63,7 +63,7 @@ private:
 
     void save(const Type& type) {
         m_writer.byte(static_cast<std::uint8_t>(type.base));
-        m_writer.byte(static_cast<std::uint8_t>(type.container));
+        m_writer.number(type.containers);
         if (type.base != BaseType::Record) {
             return;
         }
@@ -166,7 +166,7 @@ private:
 
     [[nodiscard]] auto loadType() -> Type {
         Type type { .base = static_cast<BaseType>(m_reader.byte()) };
-        type.container = static_cast<Container>(m_reader.byte());
+        type.containers = m_reader.number<std::uint32_t>();
         if (type.base == BaseType::Record) {
             const auto number = m_reader.number<std::size_t>();
             if (number > m_bytecode.recordTypes.size()) {
