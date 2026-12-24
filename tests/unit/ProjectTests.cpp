@@ -20,6 +20,7 @@
 #include "config/ConfigManager.hpp"
 #include "config/Version.hpp"
 #include "document/Document.hpp"
+#include "editor/lexilla/FBSciLexer.hpp"
 #include "workspace/EphemeralProject.hpp"
 #include "workspace/Project.hpp"
 #include "workspace/ProjectBase.hpp"
@@ -1455,4 +1456,462 @@ TEST_F(ProjectTest, MutationAutoSavesWhenLoaded) {
     const auto* root = (*reloaded)->getRoot();
     ASSERT_EQ(root->getFolder()->children.size(), 1U);
     EXPECT_EQ(root->getFolder()->children.front()->name(), "lib");
+}
+
+// --- build settings --------------------------------------------------------
+
+/// Every key that the build sections can have, in the order they are written.
+class ProjectBuildFileTest : public ProjectFileTest {
+protected:
+    [[nodiscard]] static auto everyKey() -> wxString {
+        return header()
+             + "[folders]\naZ3kP9q=src\nb7Kt2mX=tests\n"
+               "[files]\n[files/aZ3kP9q]\nd4Rb9nW=main.bas\ne8Tz3kP=old.bas\n"
+               "[build]\n"
+               "main=d4Rb9nW\n"
+               "type=dynamicLibrary\n"
+               "oneCall=yes\n"
+               "name=snake\n"
+               "output=bin/<$profile>\n"
+               "subsystem=console\n"
+               "includes=inc \"third party/inc\"\n"
+               "defines=APP_VERSION=12 \"TITLE=My app\" \"QUOTED=\"\"a b\"\"\"\n"
+               "flags=-mt -w all\n"
+               "libraries=gdi32 user32\n"
+               "libraryPaths=lib/<$target>\n"
+               "linkerFlags=--stack 1000\n"
+               "assemblerFlags=--strip-local-absolute\n"
+               "cFlags=-march=native\n"
+               "runDir=data\n"
+               "before=scripts\\\\gen.cmd \"a b\"\n"
+               "after=echo %PATH% $HOME\n"
+               "publicIncludes=api\n"
+               "publicDefines=USE_SNAKE\n"
+               "[build/debug]\nflags=-g\n"
+               "[build/release]\nflags=-O 3\n"
+               "[build/windows]\nsubsystem=gui\n"
+               "[build/linux]\nlibraries=X11\n"
+               "[build/macos]\nname=Snake\n"
+               "[build/dos]\noutput=dos\n"
+               "[build/freebsd]\ndefines=BSD\n"
+               "[dependencies]\nh3Vn5Qs=../engine/engine.fbp\n"
+               "[options]\n"
+               "[options/e8Tz3kP]\nbuild=no\nencoding=UTF-16-LE\n"
+               "[options/b7Kt2mX]\nbuild=no\n";
+    }
+};
+
+TEST_F(ProjectBuildFileTest, EveryKeySurvives) {
+    const auto project = load(everyKey());
+    ASSERT_TRUE(project.has_value());
+    const auto text = save(**project);
+    EXPECT_EQ(linesOnlyIn(text, everyKey()), std::vector<wxString> {});
+    EXPECT_EQ(text, everyKey());
+
+    const auto& build = (*project)->getBuildSettings();
+    using Strings = std::vector<wxString>;
+    EXPECT_EQ((*project)->getChosenMainFile(), (*project)->findByPath(rootDir() / "src" / "main.bas"));
+    EXPECT_EQ(build.type, BuildSettings::OutputType::DynamicLibrary);
+    EXPECT_TRUE(build.oneCall);
+    EXPECT_EQ(build.all.output, "bin/<$profile>");
+    EXPECT_EQ(build.all.includes, (Strings { "inc", "third party/inc" }));
+    EXPECT_EQ(build.all.defines, (Strings { "APP_VERSION=12", "TITLE=My app", "QUOTED=\"a b\"" }));
+    EXPECT_EQ(build.all.before, "scripts\\gen.cmd \"a b\"");
+    EXPECT_EQ(build.all.after, "echo %PATH% $HOME");
+    EXPECT_EQ(build.all.subsystem, BuildLayer::Subsystem::Console);
+    EXPECT_EQ(build.platforms[std::to_underlying(BuildPlatform::Windows)].subsystem, BuildLayer::Subsystem::Gui);
+    EXPECT_EQ(build.platforms[std::to_underlying(BuildPlatform::FreeBSD)].defines, Strings { "BSD" });
+    EXPECT_EQ(build.profiles[std::to_underlying(BuildProfile::Release)].flags, "-O 3");
+    ASSERT_EQ(build.dependencies.size(), 1U);
+    EXPECT_EQ(build.dependencies[0].path, "../engine/engine.fbp");
+    EXPECT_TRUE((*project)->isExcluded((*project)->findByPath(rootDir() / "tests")));
+    EXPECT_TRUE((*project)->isExcluded((*project)->findByPath(rootDir() / "src" / "old.bas")));
+    EXPECT_FALSE((*project)->isExcluded((*project)->findByPath(rootDir() / "src")));
+}
+
+TEST_F(ProjectBuildFileTest, DefaultsAreNotWritten) {
+    const auto project = load(demo());
+    ASSERT_TRUE(project.has_value());
+    EXPECT_EQ((*project)->getBuildSettings(), BuildSettings {});
+    EXPECT_EQ((*project)->getBuildSettings().profiles[std::to_underlying(BuildProfile::Debug)].flags, "-g -exx");
+
+    // The user may want no flags at all.
+    auto settings = (*project)->getBuildSettings();
+    settings.profiles[std::to_underlying(BuildProfile::Debug)].flags.clear();
+    (*project)->setBuildSettings(settings);
+    EXPECT_TRUE(read().Contains("[build]\n[build/debug]\nflags=\n")) << read();
+    EXPECT_EQ(load(read()).value()->getBuildSettings(), settings);
+
+    (*project)->setBuildSettings({});
+    EXPECT_EQ(read(), demo());
+}
+
+TEST_F(ProjectBuildFileTest, AnyTextSurvives) {
+    const auto project = load(header());
+    ASSERT_TRUE(project.has_value());
+    const wxString umlauts = L"Gr\u00F6\u00DFe \u65E5\u672C";
+    const std::vector<wxString> list { "\"first quoted\"", "", "a\"b", "C:\\dir\\", "with space\\", "tab\there", "\"", "\"\"", umlauts, "$HOME", "x=1" };
+    BuildSettings settings;
+    settings.all.defines = list;
+    settings.all.includes = { "one two" };
+    settings.all.flags = " -leading \"q\" \\ ";
+    settings.all.name = umlauts;
+    settings.all.before = "\"C:\\my tools\\gen.exe\" \"%1\" \\\"x\\\"";
+    settings.all.after = "line 1\nline 2";
+    settings.dependencies = { { .id = BuildDependency::Id::generate(), .path = "../" + umlauts + "/a b.fbp" } };
+    (*project)->setBuildSettings(settings);
+
+    const auto text = read();
+    const auto loaded = load(text);
+    ASSERT_TRUE(loaded.has_value());
+    EXPECT_EQ((*loaded)->getBuildSettings(), settings) << text;
+    EXPECT_EQ(save(**loaded), text);
+}
+
+TEST_F(ProjectBuildFileTest, InvalidValuesHaveTheirDefault) {
+    // As for the options of a file: ignored, and gone with the next save.
+    const auto project = load(
+        demo() + "build=perhaps\n"
+                 "[build]\nmain=not-an-id\ntype=game\noneCall=maybe\nsubsystem=tty\nfuture=1\nname=snake\n[build/amiga]\nflags=-x\n"
+    );
+    ASSERT_TRUE(project.has_value());
+    BuildSettings expected;
+    expected.all.name = "snake";
+    EXPECT_EQ((*project)->getBuildSettings(), expected);
+    EXPECT_EQ((*project)->getChosenMainFile(), nullptr);
+    EXPECT_EQ((*project)->getDocuments().size(), 4U);
+    EXPECT_EQ(linesOnlyIn(save(**project), demo()), (std::vector<wxString> { "[build]", "name=snake" }));
+}
+
+TEST_F(ProjectBuildFileTest, MainFileMustBeAFileOfTheProject) {
+    for (const wxString id : { "zZ3kP9q", "aZ3kP9q" }) { // unknown, and a folder
+        const auto project = load(demo() + "[build]\nmain=" + id + "\n");
+        ASSERT_TRUE(project.has_value());
+        EXPECT_EQ((*project)->getChosenMainFile(), nullptr);
+        EXPECT_EQ(save(**project), demo());
+    }
+}
+
+TEST_F(ProjectBuildFileTest, InvalidDependenciesAreReported) {
+    expectError(header() + "[dependencies]\nnot-an-id=../a.fbp\n", Kind::InvalidEntry, "[dependencies] not-an-id=../a.fbp");
+    expectError(header() + "[dependencies]\nh3Vn5Qs=\n", Kind::InvalidEntry, "[dependencies] h3Vn5Qs=");
+}
+
+TEST_F(ProjectBuildFileTest, DependenciesAreSortedAndListedOnce) {
+    const auto project = load(header() + "[dependencies]\na1Vn5Qs=../z.fbp\nb1Vn5Qs=../a.fbp\nc1Vn5Qs=../lib/../z.fbp\n");
+    ASSERT_TRUE(project.has_value());
+    EXPECT_EQ(save(**project), header() + "[dependencies]\nb1Vn5Qs=../a.fbp\na1Vn5Qs=../z.fbp\n");
+}
+
+TEST_F(ProjectBuildFileTest, ChangesAreSavedAndReportedOnce) {
+    const auto project = load(demo());
+    ASSERT_TRUE(project.has_value());
+    int changes = 0;
+    (*project)->onChange([&] { changes++; });
+    auto* src = (*project)->findByPath(rootDir() / "src");
+    const auto* main = (*project)->findByPath(rootDir() / "src" / "main.bas");
+    BuildSettings settings;
+    settings.all.name = "snake";
+    for (int i = 0; i < 2; i++) {
+        (*project)->setMainFile(main);
+        (*project)->setBuildSettings(settings);
+        (*project)->setExcluded(src, true);
+    }
+    EXPECT_EQ(changes, 3);
+    EXPECT_TRUE(read().Contains("[build]\nmain=d4Rb9nW\nname=snake\n")) << read();
+    EXPECT_TRUE(read().Contains("[options/aZ3kP9q]\nbuild=no\n")) << read();
+    EXPECT_TRUE((*project)->isExcluded(main)); // with the folder
+
+    (*project)->setMainFile(nullptr);
+    (*project)->setBuildSettings({});
+    (*project)->setExcluded(src, false);
+    EXPECT_EQ(read(), demo());
+}
+
+TEST_F(ProjectBuildFileTest, MainFileIsForgottenOnlyWhenItIsRemoved) {
+    fs::create_directories(rootDir() / "src" / "net");
+    std::ofstream { rootDir() / "src" / "main.bas" } << "\n";
+    const auto project = load(demo() + "[build]\nmain=d4Rb9nW\n");
+    ASSERT_TRUE(project.has_value());
+    auto* main = (*project)->findByPath(rootDir() / "src" / "main.bas");
+    ASSERT_TRUE((*project)->renameNode(main, "start.bas").has_value());
+    ASSERT_TRUE((*project)->moveNode(main, (*project)->getRoot()).has_value());
+    EXPECT_EQ((*project)->getMainFile(), main);
+    EXPECT_TRUE(read().Contains("main=d4Rb9nW\n"));
+
+    (*project)->removeNode(main);
+    EXPECT_EQ((*project)->getChosenMainFile(), nullptr);
+    EXPECT_FALSE(read().Contains("[build]")) << read();
+}
+
+// --- options.ini and the folder it is in -----------------------------------
+
+TEST_F(ProjectBuildFileTest, OptionsAreStoredNextToTheSession) {
+    auto text = demo();
+    text.Replace(".fbide/session.ini", ".fbide/demo/session.ini");
+    const auto project = load(text);
+    ASSERT_TRUE(project.has_value());
+    const auto options = rootDir() / ".fbide" / "demo" / "options.ini";
+    EXPECT_EQ((*project)->getStateFolder(), options.parent_path());
+    EXPECT_EQ((*project)->getOptions(), ProjectOptions {});
+    int changes = 0;
+    (*project)->onChange([&] { changes++; });
+
+    (*project)->setOptions({}); // nothing to write
+    EXPECT_FALSE(fs::exists(rootDir() / ".fbide"));
+    const ProjectOptions chosen { .configuration = "cfg-2", .profile = BuildProfile::Release, .parameters = "\"a b\" c:\\d $HOME %PATH%" };
+    (*project)->setOptions(chosen);
+    EXPECT_TRUE(fs::exists(options));
+    EXPECT_EQ(load(text).value()->getOptions(), chosen);
+
+    fs::remove(options);
+    (*project)->setOptions(chosen); // still the same
+    EXPECT_FALSE(fs::exists(options));
+    EXPECT_EQ(changes, 0);
+    EXPECT_EQ(read(), text);
+}
+
+TEST_F(ProjectBuildFileTest, SessionDirectlyInTheStateFolderWorks) {
+    const auto project = load(demo());
+    ASSERT_TRUE(project.has_value());
+    (*project)->setOptions({ .configuration = "cfg-1" });
+    EXPECT_TRUE(fs::exists(rootDir() / ".fbide" / "options.ini"));
+    EXPECT_EQ(load(demo()).value()->getOptions().configuration, "cfg-1");
+    // The options must not replace the session.
+    expectError("format=1\nsession=.fbide/options.ini\n", Kind::InvalidEntry, "session=.fbide/options.ini");
+}
+
+TEST_F(ProjectBuildFileTest, NewStateFolderIsKeptOutOfVersionControl) {
+    auto text = demo();
+    text.Replace(".fbide/session.ini", ".fbide/demo/session.ini");
+    const auto ignored = rootDir() / ".fbide" / ".gitignore";
+    load(text).value()->session()->save();
+    std::ifstream in(ignored);
+    EXPECT_EQ(std::string(std::istreambuf_iterator(in), {}), "*\n");
+    in.close();
+
+    // Only once: the user may prefer to share something in there.
+    fs::remove(ignored);
+    fs::remove_all(rootDir() / ".fbide" / "demo");
+    load(text).value()->session()->save();
+    EXPECT_TRUE(fs::exists(rootDir() / ".fbide" / "demo" / "session.ini"));
+    EXPECT_FALSE(fs::exists(ignored));
+}
+
+TEST_F(ProjectBuildFileTest, OtherFoldersAreNotIgnored) {
+    auto text = demo();
+    text.Replace(".fbide/session.ini", "local/demo.ini");
+    load(text).value()->session()->save();
+    EXPECT_TRUE(fs::exists(rootDir() / "local" / "demo.ini"));
+    EXPECT_FALSE(fs::exists(rootDir() / "local" / ".gitignore"));
+}
+
+// --- modules and main file -------------------------------------------------
+
+class ProjectModulesTest : public ProjectTest {
+protected:
+    void SetUp() override {
+        ProjectTest::SetUp();
+        m_config->config()["filePatterns"]["freebasic"] = "*.bas;*.bi";
+        // By the order of DEFINE_THEME_KEYWORD_GROUPS; only the directives matter.
+        FBSciLexer::setKeywords({ "", "", "", "", "", "", "if ifdef endif include", "", "" });
+        m_project = std::make_unique<Project>(*m_catalog, *m_config, "demo", rootDir());
+    }
+
+    /// Write `text` to the file at `path`, and add it to the project.
+    auto add(const wxString& path, const std::string& text = "print 1\n") -> Project::Node* {
+        writeFile(path, text);
+        return m_project->addExisting(rootDir() / toFsPath(path)).value();
+    }
+
+    void writeFile(const wxString& path, const std::string& text) const {
+        const auto full = rootDir() / toFsPath(path);
+        fs::create_directories(full.parent_path());
+        std::ofstream(full, std::ios::binary) << text;
+    }
+
+    /// The modules, relative to the root.
+    [[nodiscard]] auto modules() const -> std::string {
+        std::string names;
+        for (const auto* file : m_project->getModules()) {
+            names += (names.empty() ? "" : " ") + toUtf8(file->path.lexically_relative(rootDir()));
+        }
+        return names;
+    }
+
+    void setIncludes(std::vector<wxString> folders) const {
+        BuildSettings settings;
+        settings.all.includes = std::move(folders);
+        m_project->setBuildSettings(settings);
+    }
+
+    std::unique_ptr<Project> m_project;
+};
+
+TEST_F(ProjectModulesTest, EveryBasFileInTreeOrder) {
+    add("b.bas");
+    add("A.BAS");
+    add("src/z.bas");
+    add("util.bi");
+    add("notes.txt");
+    EXPECT_EQ(modules(), "src/z.bas A.BAS b.bas");
+}
+
+TEST_F(ProjectModulesTest, IncludedFilesAreNoModules) {
+    add("main.bas", "#include \"src/impl.bas\"\n  # INCLUDE ONCE \"src\\win.bas\"\n");
+    add("src/impl.bas", "#include \"part.bas\"\n"); // from its own folder
+    add("src/part.bas");
+    add("src/win.bas", "#include \"win.bas\"\n"); // includes itself
+    add("src/other.bas", "' #include \"../free.bas\"\n/' \n#include \"../free.bas\"\n'/ print \"#include\"\n");
+    add("free.bas");
+    EXPECT_EQ(modules(), "src/other.bas free.bas main.bas");
+}
+
+TEST_F(ProjectModulesTest, InactiveBranchesAndHeadersCount) {
+    add("main.bas", "#ifdef NEVER\n#include \"a.bas\"\n#endif\n#include \"all.bi\"\n");
+    add("all.bi", "#include \"b.bas\"\n");
+    add("a.bas");
+    add("b.bas");
+    EXPECT_EQ(modules(), "main.bas");
+    // Text that is no code doesn't count.
+    add("c.bas");
+    add("readme.txt", "#include \"c.bas\"\n");
+    EXPECT_EQ(modules(), "c.bas main.bas");
+}
+
+TEST_F(ProjectModulesTest, IncludesAreSearchedLikeFbcDoes) {
+    add("src/main.bas", "#include \"x.bas\"\n");
+    add("inc/x.bas");
+    EXPECT_EQ(modules(), "inc/x.bas src/main.bas"); // nobody told where to look
+    setIncludes({ "lib", "inc" });
+    EXPECT_EQ(modules(), "src/main.bas");
+    add("x.bas"); // fbc runs in the root, and looks there before the include folders
+    EXPECT_EQ(modules(), "inc/x.bas src/main.bas");
+    add("src/x.bas");
+    EXPECT_EQ(modules(), "inc/x.bas src/main.bas x.bas");
+
+    // A file that is not in the project hides one that is.
+    m_project->removeNode(m_project->findByPath(rootDir() / "src" / "x.bas"));
+    EXPECT_EQ(modules(), "inc/x.bas src/main.bas x.bas");
+}
+
+TEST_F(ProjectModulesTest, IncludeFoldersOfAllLayersCount) {
+    add("main.bas", "#include \"a.bas\"\n#include \"b.bas\"\n");
+    add("linux/a.bas");
+    add("debug/b.bas");
+    BuildSettings settings;
+    settings.platforms[std::to_underlying(BuildPlatform::Linux)].includes = { "linux" };
+    settings.profiles[std::to_underlying(BuildProfile::Debug)].includes = { "debug" };
+    m_project->setBuildSettings(settings);
+    EXPECT_EQ(modules(), "main.bas");
+}
+
+TEST_F(ProjectModulesTest, CaseCountsLikeInFileNames) {
+    add("main.bas", "#include \"IMPL.bas\"\n");
+    add("impl.bas");
+    EXPECT_EQ(modules(), wxFileName::IsCaseSensitive() ? "impl.bas main.bas" : "main.bas");
+}
+
+TEST_F(ProjectModulesTest, ExcludedFilesAndFolders) {
+    auto* old = add("old.bas");
+    add("main.bas", "#include \"tests/used.bas\"\n");
+    add("impl.bas");
+    add("part.bas");
+    auto* tests = add("tests/all.bas", "#include \"../impl.bas\"\n")->parent;
+    add("tests/used.bas", "#include \"../part.bas\"\n");
+    EXPECT_EQ(modules(), "tests/all.bas main.bas old.bas");
+
+    m_project->setExcluded(old, true);
+    m_project->setExcluded(tests, true);
+    // Only excluded files include impl.bas. part.bas is included by main.bas, by
+    // way of an excluded one.
+    EXPECT_EQ(modules(), "impl.bas main.bas");
+}
+
+TEST_F(ProjectModulesTest, OneOfFilesThatIncludeEachOtherIsCompiled) {
+    const auto* a = add("a.bas", "#include \"b.bas\"\n");
+    const auto* b = add("b.bas", "#include \"c.bi\"\n");
+    add("c.bi", "#include \"a.bas\"\n#include \"aa.bas\"\n");
+    add("aa.bas"); // not in the loop, but included by it
+    EXPECT_EQ(modules(), "a.bas");
+    EXPECT_EQ(m_project->getMainFile(), a);
+    m_project->setMainFile(b);
+    EXPECT_EQ(modules(), "b.bas");
+    m_project->setMainFile(nullptr);
+
+    add("z.bas", "#include \"b.bas\"\n"); // from outside
+    EXPECT_EQ(modules(), "z.bas");
+}
+
+TEST_F(ProjectModulesTest, MissingFiles) {
+    add("main.bas", "#include \"gone.bas\"\n");
+    fs::remove(add("gone.bas")->path);
+    fs::remove(add("lost.bas", "#include \"main.bas\"\n")->path);
+    EXPECT_EQ(modules(), "lost.bas main.bas"); // the build reports the missing one
+}
+
+TEST_F(ProjectModulesTest, ChangedFilesAreReadAgain) {
+    add("main.bas", "#include \"a.bas\"\n");
+    add("a.bas");
+    add("b.bas");
+    EXPECT_EQ(modules(), "b.bas main.bas");
+    writeFile("main.bas", "#include \"a.bas\"\n#include \"b.bas\"\n"); // another size
+    EXPECT_EQ(modules(), "main.bas");
+    writeFile("main.bas", "#include \"b.bas\"\n#include \"b.bas\"\n"); // another time
+    fs::last_write_time(rootDir() / "main.bas", fs::file_time_type::clock::now() + std::chrono::seconds(10));
+    EXPECT_EQ(modules(), "a.bas main.bas");
+    fs::remove(rootDir() / "main.bas");
+    EXPECT_EQ(modules(), "a.bas b.bas main.bas");
+}
+
+TEST_F(ProjectModulesTest, MainFile) {
+    EXPECT_EQ(m_project->getMainFile(), nullptr);
+    const auto* util = add("src/util.bas");
+    EXPECT_EQ(m_project->getMainFile(), util); // the only one
+    const auto* inner = add("src/main.bas");
+    EXPECT_EQ(m_project->getMainFile(), nullptr);
+    auto* main = add("main.bas");
+    EXPECT_EQ(m_project->getMainFile(), main);
+    m_project->setMainFile(inner);
+    EXPECT_EQ(m_project->getMainFile(), inner);
+    m_project->setMainFile(nullptr);
+    m_project->setExcluded(main, true);
+    EXPECT_EQ(m_project->getMainFile(), nullptr);
+}
+
+TEST_F(ProjectModulesTest, TheChosenMainFileIsAlwaysCompiled) {
+    auto* test = add("tests/one.bas");
+    add("tests/two.bas");
+    add("impl.bas", "#include \"tests/one.bas\"\n");
+    m_project->setExcluded(test->parent, true);
+    m_project->setMainFile(test);
+    EXPECT_EQ(modules(), "tests/one.bas impl.bas");
+    EXPECT_EQ(m_project->getMainFile(), test);
+
+    // Renamed to something that is no source, it has no use as main file.
+    ASSERT_TRUE(m_project->renameNode(test, "one.txt").has_value());
+    EXPECT_EQ(modules(), "impl.bas");
+    EXPECT_EQ(m_project->getMainFile()->name(), "impl.bas");
+}
+
+TEST_F(ProjectModulesTest, StaticLibraryHasNoMainFile) {
+    const auto* main = add("main.bas");
+    m_project->setMainFile(main);
+    BuildSettings settings;
+    settings.type = BuildSettings::OutputType::StaticLibrary;
+    m_project->setBuildSettings(settings);
+    EXPECT_EQ(m_project->getMainFile(), nullptr);
+    EXPECT_EQ(m_project->getChosenMainFile(), main); // for when the type changes back
+    EXPECT_EQ(modules(), "main.bas");
+}
+
+TEST_F(ProjectModulesTest, EncodingOfTheProjectIsUsed) {
+    // UTF-16 with byte order mark, which fbc reads too.
+    std::string text = "\xFF\xFE";
+    for (const char ch : std::string_view { "#include \"a.bas\"\n" }) {
+        text += { ch, '\0' };
+    }
+    add("main.bas", text);
+    add("a.bas");
+    EXPECT_EQ(modules(), "main.bas");
 }

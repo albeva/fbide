@@ -64,6 +64,8 @@ Time for 16 modules that each include `windows.bi`, on a machine with 32 threads
   when the user builds, and store the answer.
 - Deleting or removing the main file clears it. Renaming and moving keep it, as it
   is stored by id.
+- A chosen main file is always compiled, also when it is in an excluded folder or
+  included by another file.
 - A static library has no main file.
 
 ### Which files are compiled
@@ -74,6 +76,18 @@ Every `.bas` in the project, except
   `#include`, also in inactive branches;
 - files and folders that the user excluded: **Exclude from Build** in the context
   menu. A folder covers everything in it.
+
+Details:
+
+- An `#include` is searched like `fbc` does: the folder of the including file, the
+  project root (where `fbc` runs), then the include folders. Those of all layers count,
+  so the answer doesn't depend on platform and profile.
+- What an excluded file includes doesn't count, unless a file that is built includes the
+  excluded one. So test programs that include the project's sources can be excluded.
+- Of files that include each other, and that no other file includes, one is compiled: the
+  chosen main file, else the first `.bas` in the tree.
+- A file that is missing on disk stays in the list, so the build reports it.
+- Files are scanned as they are on disk, not with unsaved changes.
 
 The tree shows files that are not compiled in grey, so it is visible what goes into
 the program. `.rc` files are compiled too when building for Windows.
@@ -317,9 +331,9 @@ includes=inc "third party/inc"
 defines=APP_VERSION=12 "TITLE=My app"
 flags=-mt
 [build/debug]
-flags=-g -exx
+flags=-g -exx -w all
 [build/release]
-flags=-O 2
+flags=-O 3
 [build/windows]
 subsystem=gui
 libraries=gdi32 user32
@@ -335,10 +349,11 @@ build=no
 ```
 
 - Lists are written as on the command line: separated by spaces, with quotes around
-  items that contain one. `CompileCommand::tokenizeTemplate` already reads this.
+  items that contain one. `CompileCommand::tokenizeTemplate` and `joinTokens` do this.
 - wxFileConfig doubles backslashes in values. That only affects commands, as paths use
   `/`.
-- Only values that differ from the default are written.
+- Only values that differ from the default are written. The flags of the profiles have
+  one: `-g -exx` and `-O 2`.
 - An FBIde that doesn't know a key drops it on the next save. So **`[build]` and
   `[dependencies]` have to be settled before the branch is merged**, and from then on
   FBIde reads and writes all of these keys, also those that nothing uses yet. `format`
@@ -394,7 +409,7 @@ later phase, except that the file format reads and writes all keys from the star
 
 | Unit | Does | wx UI |
 |---|---|---|
-| `BuildSettings` | Struct with the values of `[build]`; a function combines the layers | no |
+| `BuildSettings` | Struct with the values of `[build]` and `[dependencies]`; a function combines the layers. `Project` has the main file, as it follows changes in the tree | no |
 | `ProjectOptions` | Struct with the values of `options.ini`; load and save | no |
 | `FbcOutput` | Functions that turn compiler output into messages and included files | no |
 | `DependencyStore` | Reads and writes `dependencies.ini` | no |

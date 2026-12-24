@@ -6,16 +6,23 @@
 //
 #include "Project.hpp"
 #include "ProjectSession.hpp"
+#include "analyses/lexer/MemoryDocument.hpp"
+#include "analyses/lexer/StyleLexer.hpp"
+#include "analyses/lexer/StyledSource.hpp"
+#include "analyses/symbols/SymbolTable.hpp"
 #include "config/ConfigManager.hpp"
 #include "document/Document.hpp"
+#include "document/DocumentIO.hpp"
 #include "document/DocumentPath.hpp"
 #include "document/DocumentType.hpp"
+#include "editor/lexilla/FBSciLexer.hpp"
 #include "utils/PathConversions.hpp"
 
 using namespace fbide;
 namespace fs = std::filesystem;
 
 namespace {
+constexpr auto kOptionsFile = "options.ini";
 
 // Ordering for a folder's children: folders before files, then
 // case-insensitive by filename. Names differing only by case still get a fixed
@@ -84,6 +91,70 @@ void collectMissing(const Project::Node& folder, std::unordered_set<Project::Nod
     }
 }
 
+auto isBasFile(const Project::Node& node) -> bool {
+    return node.isFile() && toWxString(node.path.extension()).IsSameAs(".bas", false);
+}
+
+// Add the files below `folder` that may hold code, in the order of the tree.
+void collectSources(const Project::Node& folder, std::vector<const Project::Node*>& files) {
+    for (const auto* child : folder.getFolder()->children) {
+        if (child->isFolder()) {
+            collectSources(*child, files);
+        } else if (isBasFile(*child) || child->document()->getType() == DocumentType::FreeBASIC) {
+            files.push_back(child);
+        }
+    }
+}
+
+// The targets of the `#include`s in the file of `doc`; null when it can't be read.
+auto scanIncludes(const Document& doc) -> std::optional<std::vector<wxString>> {
+    const wxLogNull quiet; // the compiler reports files that can't be read
+    const auto loaded = DocumentIO::load(doc.getFilePath(), doc.getEncoding(), doc.getEolMode());
+    if (!loaded) {
+        return std::nullopt;
+    }
+    // Most includes are near the top. What comes after the last one doesn't matter,
+    // and lexing it takes most of the time.
+    constexpr std::string_view include = "include";
+    auto source = loaded->text.utf8_string();
+    const auto last = std::ranges::find_end(source, include, [](const char lhs, const char rhs) { return (lhs | 0x20) == rhs; });
+    if (last.empty()) {
+        return std::vector<wxString> {};
+    }
+    source.erase(std::ranges::find(last.end(), source.end(), '\n'), source.end());
+
+    MemoryDocument text;
+    text.Set(std::move(source));
+    auto* fb = FBSciLexer::Create();
+    fb->Lex(0, text.Length(), +ThemeCategory::Default, &text);
+    fb->Release();
+    lexer::MemoryDocStyledSource styled(text);
+    return findIncludes(lexer::StyleLexer(styled).tokenise());
+}
+
+// For each file the ones it includes, or the ones that include it.
+using FileLinks = std::unordered_map<const Project::Node*, std::vector<const Project::Node*>>;
+
+// All files that `links` lead to from `start`. That has `start` itself only when
+// files include each other.
+auto followLinks(const FileLinks& links, const Project::Node* start) -> std::unordered_set<const Project::Node*> {
+    std::unordered_set<const Project::Node*> found;
+    std::vector pending { start };
+    while (!pending.empty()) {
+        const auto it = links.find(pending.back());
+        pending.pop_back();
+        if (it == links.end()) {
+            continue;
+        }
+        for (const auto* file : it->second) {
+            if (found.insert(file).second) {
+                pending.push_back(file);
+            }
+        }
+    }
+    return found;
+}
+
 } // namespace
 
 Project::Project(CompilerConfigCatalog& catalog, ConfigManager& config, wxString name, fs::path rootDir)
@@ -111,11 +182,25 @@ auto Project::setSessionFile(const wxString& file) -> bool {
         return false; // an INI file escapes these, and other tools don't expect that
     }
     const auto path = toFsPath(file).lexically_normal();
-    if (path.has_root_path() || !path.has_filename() || path == "." || !isUnderRoot(m_root->path / path)) {
+    if (path.has_root_path() || !path.has_filename() || path == "." || !isUnderRoot(m_root->path / path)
+        || samePath(path.filename(), kOptionsFile)) {
         return false;
     }
     m_sessionFile = file;
     return true;
+}
+
+void Project::setOptions(ProjectOptions options) {
+    if (options == m_options) {
+        return;
+    }
+    m_options = std::move(options);
+    if (m_projectFile.empty()) {
+        return;
+    }
+    if (const auto path = getStateFolder() / kOptionsFile; !m_options.save(path)) {
+        wxLogError("Failed to write project options '%s'", toWxString(path));
+    }
 }
 
 auto Project::makeDocument(const fs::path& path) const -> std::unique_ptr<Document> {
@@ -516,7 +601,176 @@ void Project::destroySubtree(Node* node) {
     if (!node->path.empty()) {
         m_pathMap.erase(spellingKey(node->path));
     }
+    if (node == m_mainFile) {
+        m_mainFile = nullptr;
+    }
+    m_includeScans.erase(node->id);
     m_nodes.erase(node->id);
+}
+
+// --- Build settings --------------------------------------------------------
+
+void Project::setBuildSettings(BuildSettings settings) {
+    if (settings != m_buildSettings) {
+        m_buildSettings = std::move(settings);
+        changed();
+    }
+}
+
+void Project::setMainFile(const Node* file) {
+    assert(file == nullptr || file->isFile());
+    if (file != m_mainFile) {
+        m_mainFile = file;
+        changed();
+    }
+}
+
+auto Project::usableMainFile() const -> const Node* {
+    const bool usable = m_mainFile != nullptr && isBasFile(*m_mainFile)
+                     && m_buildSettings.type != BuildSettings::OutputType::StaticLibrary;
+    return usable ? m_mainFile : nullptr;
+}
+
+auto Project::getMainFile() const -> const Node* {
+    if (m_buildSettings.type == BuildSettings::OutputType::StaticLibrary) {
+        return nullptr;
+    }
+    if (const auto* chosen = usableMainFile()) {
+        return chosen;
+    }
+    const auto modules = getModules();
+    if (modules.size() == 1) {
+        return modules.front();
+    }
+    const auto found = std::ranges::find_if(modules, [this](const Node* file) {
+        return samePath(file->path, m_root->path / "main.bas");
+    });
+    return found != modules.end() ? *found : nullptr;
+}
+
+auto Project::isExcluded(const Node* node) const -> bool {
+    for (; node != nullptr; node = node->parent) {
+        if (node->excluded) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Project::setExcluded(Node* node, const bool excluded) {
+    assert(node != nullptr && node != m_root && "the project itself can't be excluded");
+    if (node->excluded != excluded) {
+        node->excluded = excluded;
+        changed();
+    }
+}
+
+auto Project::getModules() const -> std::vector<const Node*> {
+    std::vector<const Node*> files;
+    collectSources(*m_root, files);
+    for (const auto* file : files) {
+        if (updateIncludes(*file)) {
+            m_modules.reset();
+        }
+    }
+    if (!m_modules) {
+        m_modules = findModules(files);
+    }
+    return *m_modules;
+}
+
+auto Project::findModules(const std::vector<const Node*>& files) const -> std::vector<const Node*> {
+    // Where fbc looks after the folder of the including file: the folder it runs
+    // in, and the include folders. Which of these apply depends on the platform
+    // and profile, but the tree shows one answer for all.
+    std::vector<fs::path> folders { {}, m_root->path };
+    const auto addFolders = [&](const BuildLayer& layer) {
+        for (const auto& folder : layer.includes) {
+            folders.push_back(m_root->path / toFsPath(folder));
+        }
+    };
+    addFolders(m_buildSettings.all);
+    std::ranges::for_each(m_buildSettings.platforms, addFolders);
+    std::ranges::for_each(m_buildSettings.profiles, addFolders);
+
+    FileLinks includes;
+    FileLinks includedBy;
+    for (const auto* file : files) {
+        folders.front() = file->path.parent_path();
+        for (const auto& target : m_includeScans[file->id].includes) {
+            if (const auto* included = resolveInclude(target, folders)) {
+                includes[file].push_back(included);
+                includedBy[included].push_back(file);
+            }
+        }
+    }
+
+    const auto* main = usableMainFile();
+    std::vector<const Node*> modules;
+    const auto isIncluded = [&](const Node* file) {
+        const auto above = followLinks(includedBy, file);
+        if (above.empty()) {
+            return false;
+        }
+        const auto below = followLinks(includes, file);
+        return std::ranges::any_of(above, [&](const Node* other) {
+            // What an excluded file includes only counts when a built one uses that.
+            if (other == file || (other != main && isExcluded(other))) {
+                return false;
+            }
+            // Of files that include each other, one has to be compiled.
+            return !below.contains(other) || other == main || std::ranges::find(modules, other) != modules.end();
+        });
+    };
+    for (const auto* file : files) {
+        if (file == main || (isBasFile(*file) && !isExcluded(file) && !isIncluded(file))) {
+            modules.push_back(file);
+        }
+    }
+    return modules;
+}
+
+auto Project::updateIncludes(const Node& file) const -> bool {
+    auto& scan = m_includeScans[file.id];
+    // An entry gets all its values at once on Windows, which is much faster.
+    std::error_code ec;
+    const fs::directory_entry entry(file.path, ec);
+    const auto time = entry.last_write_time(ec);
+    const auto size = entry.is_regular_file(ec) ? entry.file_size(ec) : 0;
+    if (time == scan.time && size == scan.size) {
+        return false;
+    }
+    auto includes = size != 0 ? scanIncludes(*file.document()) : std::vector<wxString> {};
+    if (!includes) {
+        return false; // in use by another program: try again the next time
+    }
+    scan.time = time;
+    scan.size = size;
+    if (*includes == scan.includes) {
+        return false;
+    }
+    scan.includes = std::move(*includes);
+    return true;
+}
+
+auto Project::resolveInclude(const wxString& target, const std::vector<fs::path>& folders) const -> const Node* {
+    auto name = target;
+    name.Replace("\\", "/"); // fbc accepts both on every platform
+    const auto relative = toFsPath(name);
+    std::vector<fs::path> earlier;
+    for (const auto& folder : folders) {
+        auto path = (folder / relative).lexically_normal();
+        if (const auto it = m_pathMap.find(spellingKey(path)); it != m_pathMap.end() && it->second->isFile()) {
+            // fbc takes the first that exists, which may not belong to the project.
+            const bool hidden = std::ranges::any_of(earlier, [](const fs::path& other) {
+                std::error_code ec;
+                return fs::is_regular_file(other, ec);
+            });
+            return hidden ? nullptr : it->second;
+        }
+        earlier.push_back(std::move(path));
+    }
+    return nullptr;
 }
 
 auto Project::supports(const Node* node, const Action action) const -> bool {
@@ -561,10 +815,8 @@ auto Project::getDocuments() const -> std::vector<Document*> {
 auto Project::getSources() const -> std::vector<Document*> {
     std::vector<Document*> result;
     for (const auto& node : m_nodes | std::views::values) {
-        if (const auto* file = node->getFile(); file != nullptr && file->doc != nullptr) {
-            if (toWxString(node->path.extension()).IsSameAs(".bas", false)) {
-                result.push_back(file->doc.get());
-            }
+        if (isBasFile(*node)) {
+            result.push_back(node->document());
         }
     }
     return result;
@@ -592,6 +844,7 @@ auto Project::loadFrom(const fs::path& projectFile, CompilerConfigCatalog& catal
     project->m_unsaved = false;
     project->m_session = std::make_unique<ProjectSession>(project->getSessionPath());
     project->m_session->load();
+    project->m_options = ProjectOptions::load(project->getStateFolder() / kOptionsFile);
     return project;
 }
 
@@ -628,6 +881,7 @@ auto Project::save(const SaveMode mode) -> std::expected<void, Error> {
 
 void Project::changed() {
     m_unsaved = true;
+    m_modules.reset();
     std::ignore = save(); // the listener has it saved again, and reports a failure
     if (m_listener) {
         m_listener();

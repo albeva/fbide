@@ -81,7 +81,7 @@ auto textEqualsLower(const Token& tok, const std::string_view lower) -> bool {
     return true;
 }
 
-auto detectInclude(const std::vector<Token>& tokens) -> std::optional<IncludeMatch> {
+auto detectInclude(const std::span<const Token> tokens) -> std::optional<IncludeMatch> {
     std::size_t i = 0;
     while (i < tokens.size() && isLayoutToken(tokens[i])) {
         i++;
@@ -286,6 +286,18 @@ auto operatorNameAfter(const std::vector<Token>& tokens, std::size_t start) -> w
 
 SymbolTable::SymbolTable(ProgramTree&& tree) {
     populate(std::move(tree));
+}
+
+auto fbide::findIncludes(const std::span<const Token> tokens) -> std::vector<wxString> {
+    std::vector<wxString> includes;
+    for (std::size_t i = 0; i < tokens.size(); i++) {
+        if (tokens[i].keywordKind == KeywordKind::PpInclude) {
+            if (auto match = detectInclude(tokens.subspan(i))) {
+                includes.push_back(std::move(match->path));
+            }
+        }
+    }
+    return includes;
 }
 
 auto fbide::symbolOwner(const Symbol& sym) -> const wxString& {

@@ -8,7 +8,7 @@ its state and adds what the next one needs to know under [Notes](#notes).
 
 | Package | Content | State |
 |---|---|---|
-| [1A](#1a-settings-storage-and-modules) | Settings, storage, modules | open |
+| [1A](#1a-settings-storage-and-modules) | Settings, storage, modules | done |
 | [1B](#1b-compiler-output) | Compiler output parser | open |
 | [1C](#1c-build-and-run-a-project) | Build and run a project | open |
 | [2A](#2a-layers-profile-and-intellisense) | Layers, profile, IntelliSense | open |
@@ -179,6 +179,48 @@ Projects that the open one depends on are shown below it and can be edited there
 of its own project, and the session restores them.
 
 ## Notes
+
+### From 1A: settings, storage and modules
+
+All in `src/lib/workspace/`.
+
+| What | Where |
+|---|---|
+| Values of `[build]` and `[dependencies]`; `BuildProfile`, `BuildPlatform` and their names | `BuildSettings.hpp` |
+| Layers | `BuildSettings::all`, `platforms[std::to_underlying(BuildPlatform)]`, `profiles[std::to_underlying(BuildProfile)]` |
+| Read and change settings | `Project::getBuildSettings`, `setBuildSettings` (assigns a whole copy) |
+| Main file to build with | `Project::getMainFile`; null means ask the user, or a static library |
+| Main file the user chose, for the dialog | `Project::getChosenMainFile`, `setMainFile` |
+| Files to compile, in tree order | `Project::getModules` |
+| Exclude from Build | `Project::isExcluded` (looks at the folders too), `setExcluded`, `Node::excluded` (own value) |
+| Compiler configuration, profile, run parameters | `Project::getOptions`, `setOptions` (`ProjectOptions.hpp`) |
+| Folder for `build/` | `Project::getStateFolder`; create it with `createStateFolder` (`ProjectOptions.hpp`) |
+| Lists as text | `CompileCommand::tokenizeTemplate`, `joinTokens` |
+
+- Changes to settings, main file and exclusion save the `.fbp` and call the listener
+  (`Project::onChange`), which refreshes the tree. `setOptions` writes `options.ini` and
+  doesn't call it. The caller has to update the toolbar.
+- The main file is in `Project`, not in `BuildSettings`: it is a pointer to a node that is
+  cleared when the node goes. A dialog that changes both saves twice.
+- `getMainFile` is always one of `getModules`, so a tree can use both without checks.
+- `getModules` reads files from disk, not from open editors: the tree is redrawn when a
+  file is saved, not while typing, and a build saves first.
+- Cost with 2000 files of 20 KB in a release build: 55 ms per call when nothing changed (it
+  asks for the time stamp of each file), 0.3 s for the first call, and 5 s when the files
+  are new to the system, probably as the virus scanner checks them. Call it once per
+  redraw and keep the result; `getMainFile` calls it too when no main file is chosen.
+- The result of `getModules` is kept until the project or the includes of a file change. A
+  file *outside* the project that appears on disk and hides a member is noticed only then.
+- Files are searched for `#include` when they are `.bas` or their document type is
+  FreeBASIC, which depends on the file patterns in FBIde's settings (`.bas`, `.bi`, `.inc`).
+- Not covered by the scan: include folders with tags such as `inc/<$target>`, and the `-i`
+  folders of the compiler configuration's template.
+- `Project::getSources` still returns every `.bas`. The build stubs are untouched.
+
+### Finding included files
+
+fbc 1.10.1 looks in the folder of the including file, then in the folder it runs in, then
+in the `-i` folders. Tested on Windows.
 
 ### Messages of fbc 1.10.1
 

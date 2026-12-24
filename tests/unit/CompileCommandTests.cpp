@@ -101,3 +101,17 @@ TEST_F(CompileCommandTests, Defines_MultipleInOrderIgnoringOtherFlags) {
 TEST_F(CompileCommandTests, Defines_DanglingFlagIgnored) {
     EXPECT_TRUE(CompileCommand::extractDefines(R"("<$fbc>" "<$file>" -d)").empty());
 }
+
+// --- tokenizeTemplate and joinTokens ---------------------------------------
+
+TEST_F(CompileCommandTests, TokensSurviveJoining) {
+    const std::vector<wxString> tokens { "inc", "third party/inc", "", "a\"b", "\"quoted\"", "\"", "C:\\dir\\", "tab\t" };
+    EXPECT_EQ(CompileCommand::tokenizeTemplate(CompileCommand::joinTokens(tokens)), tokens);
+    EXPECT_EQ(CompileCommand::joinTokens({ "inc", "third party/inc" }), R"(inc "third party/inc")");
+    EXPECT_EQ(CompileCommand::joinTokens({}), "");
+}
+
+TEST_F(CompileCommandTests, QuotesMayStartInsideAToken) {
+    const std::vector<wxString> expected { "TITLE=My app", "EMPTY=", "SAY=\"hi\"" };
+    EXPECT_EQ(CompileCommand::tokenizeTemplate(R"(TITLE="My app" EMPTY="" "SAY=""hi""")"), expected);
+}

@@ -971,8 +971,8 @@ TEST_F(ProjectTreeTests, NewProjectHasItsOwnSession) {
         m_project = workspace.newProject();
     }
     ASSERT_NE(m_project, nullptr);
-    EXPECT_EQ(m_project->getSessionPath(), m_root / ".fbide" / "my game.session.ini");
-    EXPECT_NE(read("my game.fbp").find("session=.fbide/my game.session.ini\n"), std::string::npos);
+    EXPECT_EQ(m_project->getSessionPath(), m_root / ".fbide" / "my game" / "session.ini");
+    EXPECT_NE(read("my game.fbp").find("session=.fbide/my game/session.ini\n"), std::string::npos);
     ASSERT_TRUE(m_project->addExisting(m_root / "src" / "util.bas").has_value());
     workspace.openFile(m_root / "src" / "util.bas");
 

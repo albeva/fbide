@@ -6,8 +6,10 @@
 //
 #pragma once
 #include "pch.hpp"
+#include "BuildSettings.hpp"
 #include "ProjectBase.hpp"
 #include "ProjectFile.hpp"
+#include "ProjectOptions.hpp"
 #include "utils/Identifier.hpp"
 #include "utils/PathConversions.hpp"
 
@@ -73,9 +75,19 @@ public:
     /// Absolute path of the session file.
     [[nodiscard]] auto getSessionPath() const -> std::filesystem::path;
     /// Set the session file while loading or creating a project. False when `file`
-    /// is not a relative path to something inside the project root, or has
-    /// characters that the `.fbp` can't store.
+    /// is not a relative path to something inside the project root, has
+    /// characters that the `.fbp` can't store, or is the name of the options file.
     [[nodiscard]] auto setSessionFile(const wxString& file) -> bool;
+
+    /// The folder for everything that this project keeps per user: the one with
+    /// the session file.
+    [[nodiscard]] auto getStateFolder() const -> std::filesystem::path { return getSessionPath().parent_path(); }
+
+    /// What the user chose for this project on this computer.
+    [[nodiscard]] auto getOptions() const -> const ProjectOptions& { return m_options; }
+    /// Change the options, and write them to `options.ini` when they differ. This
+    /// is no change to the project, so the listener isn't called.
+    void setOptions(ProjectOptions options);
 
     /// Call `listener` after each change to the project itself: its name, or the
     /// files and folders in the tree. Replaces the previous listener.
@@ -157,6 +169,7 @@ public:
         Node* parent = nullptr;     ///< Parent folder, or null for the root.
         std::filesystem::path path; ///< Real on-disk location (non-empty for project nodes).
         Entry entry;                ///< File or Folder payload.
+        bool excluded = false;      ///< Not built, with everything in it. See `Project::isExcluded`.
     };
 
     // --- Tree management ---------------------------------------------------
@@ -243,6 +256,35 @@ public:
     /// Const overload of `getRoot`.
     [[nodiscard]] auto getRoot() const -> const Node* { return m_root; }
 
+    // --- Build settings ----------------------------------------------------
+
+    /// The `[build]` and `[dependencies]` sections of the `.fbp`.
+    [[nodiscard]] auto getBuildSettings() const -> const BuildSettings& { return m_buildSettings; }
+    /// Replace the settings; no change when they are the same.
+    void setBuildSettings(BuildSettings settings);
+
+    /// The file that the user chose as main file, or null. Forgotten when it is
+    /// removed from the project.
+    [[nodiscard]] auto getChosenMainFile() const -> const Node* { return m_mainFile; }
+    /// Choose the main file, or null to have it found.
+    void setMainFile(const Node* file);
+
+    /// The module where the program starts: the chosen one, else the only module,
+    /// else `main.bas` in the project root. Null when there is none, and for a
+    /// static library. It is always one of `getModules`.
+    [[nodiscard]] auto getMainFile() const -> const Node*;
+
+    /// Whether the user excluded `node`, or a folder that it is in, from the build.
+    [[nodiscard]] auto isExcluded(const Node* node) const -> bool;
+    /// Exclude `node`, which is not the root, from the build or include it again.
+    void setExcluded(Node* node, bool excluded);
+
+    /// The `.bas` files to compile, in the order of the tree: those that are not
+    /// excluded, and that no other file of the project includes. The chosen main
+    /// file is always one. Reads files that changed on disk since the last call,
+    /// and looks at the time stamp of the others.
+    [[nodiscard]] auto getModules() const -> std::vector<const Node*>;
+
     /// Whether `action` applies to `node`.
     [[nodiscard]] auto supports(const Node* node, Action action) const -> bool;
 
@@ -269,7 +311,10 @@ public:
 
     /// A document of the project changed what the `.fbp` stores for it: encoding,
     /// line endings or type override. The next `save` writes it.
-    void fileOptionsChanged() { m_unsaved = true; }
+    void fileOptionsChanged() {
+        m_unsaved = true;
+        m_modules.reset(); // the type decides whether a file is searched for includes
+    }
 
     /// Construct a project from a `.fbp`, rebuilding the tree with its stored
     /// node ids, anchored at `projectFile.parent_path()`. Subsequent mutations
@@ -338,6 +383,21 @@ private:
     /// Whether something else than `self` has `path`, on disk or in the project.
     [[nodiscard]] auto isTaken(const std::filesystem::path& path, const Node* self = nullptr) const -> bool;
 
+    /// The chosen main file, unless it has no use: in a static library, or when it
+    /// is no `.bas` file any more.
+    [[nodiscard]] auto usableMainFile() const -> const Node*;
+
+    /// Read the `#include`s of `file` when it changed on disk since the last time.
+    /// Returns whether they are others than before.
+    auto updateIncludes(const Node& file) const -> bool;
+
+    /// Those of `files`, which are all that may hold code, that are modules.
+    [[nodiscard]] auto findModules(const std::vector<const Node*>& files) const -> std::vector<const Node*>;
+
+    /// The file of the project that `target` in an `#include` means, or null.
+    /// `folders` are the ones to search, in order.
+    [[nodiscard]] auto resolveInclude(const wxString& target, const std::vector<std::filesystem::path>& folders) const -> const Node*;
+
     /// Give `node` a new path and parent folder; both may stay as they were.
     void relocate(Node* node, Node* newParent, const std::filesystem::path& newPath);
 
@@ -359,6 +419,13 @@ private:
     /// the `.fbp` always mirrors the model.
     void changed();
 
+    /// The targets of the `#include`s in a file, and which state of it that was.
+    struct IncludeScan final {
+        std::filesystem::file_time_type time {};
+        std::uintmax_t size = 0;
+        std::vector<wxString> includes {};
+    };
+
     ConfigManager& m_config;                       ///< Source of document encoding/EOL/type defaults.
     wxString m_name;                               ///< Project display name (title bar + tree root label).
     std::filesystem::path m_projectFile;           ///< `.fbp` path for auto-save (empty = not persisted).
@@ -367,11 +434,16 @@ private:
     bool m_unsaved = false;                        ///< Something that `m_projectFile` stores may have changed.
     wxString m_sessionFile = ".fbide/session.ini"; ///< Session file, relative to the root.
     std::unique_ptr<ProjectSession> m_session;     ///< Session sidecar (null until loaded from disk).
+    ProjectOptions m_options;                      ///< What `options.ini` holds.
+    BuildSettings m_buildSettings;                 ///< How to build, without the main file.
+    const Node* m_mainFile = nullptr;              ///< Main file that the user chose, or null.
     std::function<void()> m_listener;              ///< Told about changes, see `onChange`.
     /// Owning node arena. The ids are keys in the `.fbp`, which ignores their case.
     std::unordered_map<Node::Id, std::unique_ptr<Node>, HashIgnoringCase, EqualIgnoringCase> m_nodes;
-    std::unordered_map<wxString, Node*> m_pathMap; ///< `spellingKey` of the path → node index (all nodes).
-    Node* m_root = nullptr;                        ///< Tree root (real anchor directory).
+    std::unordered_map<wxString, Node*> m_pathMap;                    ///< `spellingKey` of the path → node index (all nodes).
+    Node* m_root = nullptr;                                           ///< Tree root (real anchor directory).
+    mutable std::unordered_map<Node::Id, IncludeScan> m_includeScans; ///< See `updateIncludes`.
+    mutable std::optional<std::vector<const Node*>> m_modules;        ///< Result of `getModules`, until something changes.
 };
 
 } // namespace fbide

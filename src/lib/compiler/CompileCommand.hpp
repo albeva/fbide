@@ -56,11 +56,15 @@ public:
     };
     [[nodiscard]] static auto extractIncludesAndDefines(const wxString& compileTemplate) -> IncludesAndDefines;
 
-private:
     /// Split a compile-command template into shell-style tokens, honouring
     /// double quotes (which are stripped); whitespace outside quotes separates.
+    /// Two double quotes inside quotes stand for one that is part of the token.
     [[nodiscard]] static auto tokenizeTemplate(const wxString& compileTemplate) -> std::vector<wxString>;
 
+    /// The reverse of `tokenizeTemplate`: quotes the tokens that need it.
+    [[nodiscard]] static auto joinTokens(const std::vector<wxString>& tokens) -> wxString;
+
+private:
     wxString m_sourceFile; ///< Source file to compile.
 };
 

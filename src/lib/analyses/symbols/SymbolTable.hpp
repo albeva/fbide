@@ -58,6 +58,10 @@ struct Include {
     int line = 0;  ///< 0-based source line of the directive.
 };
 
+/// The targets of all `#include` directives in `tokens`, in order. Unlike
+/// `SymbolTable::getIncludes` this has those in inactive `#if` branches too.
+[[nodiscard]] auto findIncludes(std::span<const lexer::Token> tokens) -> std::vector<wxString>;
+
 /// One branch of a `#if` / `#elseif` / `#else` chain: its content span, the
 /// `#elseif`/`#else` child block (null for the leading `#if`), and whether it is
 /// live under the current defines. Cached per parse (see `m_ppCache`) so the

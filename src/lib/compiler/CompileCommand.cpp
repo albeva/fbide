@@ -47,8 +47,14 @@ auto CompileCommand::tokenizeTemplate(const wxString& compileTemplate) -> std::v
             hasToken = false;
         }
     };
-    for (const auto ch : compileTemplate) {
+    for (auto it = compileTemplate.begin(); it != compileTemplate.end(); ++it) {
+        const auto ch = *it;
         if (ch == '"') {
+            if (const auto next = std::next(it); inQuotes && next != compileTemplate.end() && *next == '"') {
+                current += ch;
+                it = next;
+                continue;
+            }
             inQuotes = !inQuotes;
             hasToken = true; // an opening quote begins a token, even if empty
         } else if (!inQuotes && (ch == ' ' || ch == '\t')) {
@@ -60,6 +66,18 @@ auto CompileCommand::tokenizeTemplate(const wxString& compileTemplate) -> std::v
     }
     flush();
     return tokens;
+}
+
+auto CompileCommand::joinTokens(const std::vector<wxString>& tokens) -> wxString {
+    wxString text;
+    for (auto token : tokens) {
+        if (token.empty() || token.find_first_of(" \t\"") != wxString::npos) {
+            token.Replace("\"", "\"\"");
+            token = "\"" + token + "\"";
+        }
+        text += text.empty() ? token : " " + token;
+    }
+    return text;
 }
 
 namespace {

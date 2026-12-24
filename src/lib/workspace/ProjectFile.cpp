@@ -8,6 +8,7 @@
 #include <wx/ffile.h>
 #include <wx/sstream.h>
 #include "Project.hpp"
+#include "compiler/CompileCommand.hpp"
 #include "config/Version.hpp"
 #include "document/Document.hpp"
 #include "document/DocumentPath.hpp"
@@ -21,6 +22,41 @@ using Error = ProjectFile::Error;
 constexpr auto kFolders = "/folders";
 constexpr auto kFiles = "/files";
 constexpr auto kOptions = "/options";
+constexpr auto kBuild = "/build/";
+constexpr auto kDependencies = "/dependencies";
+
+/// Names in the file, by the value of the enumeration.
+constexpr std::array<const char*, 3> kOutputTypes { "executable", "staticLibrary", "dynamicLibrary" };
+constexpr std::array<const char*, 2> kSubsystems { "console", "gui" };
+
+/// The value of `Enum` that `names` has `text` for.
+template<typename Enum, std::size_t N>
+auto parseName(const std::array<const char*, N>& names, const wxString& text) -> std::optional<Enum> {
+    const auto it = std::ranges::find_if(names, [&](const char* name) { return text == name; });
+    return it != names.end() ? std::optional { static_cast<Enum>(it - names.begin()) } : std::nullopt;
+}
+
+/// Calls `visit(key, value)` for each setting in `layer`, in the order in which
+/// they are written.
+template<typename Layer, typename Visit>
+void visitSettings(Layer& layer, const Visit& visit) {
+    visit("name", layer.name);
+    visit("output", layer.output);
+    visit("subsystem", layer.subsystem);
+    visit("includes", layer.includes);
+    visit("defines", layer.defines);
+    visit("flags", layer.flags);
+    visit("libraries", layer.libraries);
+    visit("libraryPaths", layer.libraryPaths);
+    visit("linkerFlags", layer.linkerFlags);
+    visit("assemblerFlags", layer.assemblerFlags);
+    visit("cFlags", layer.cFlags);
+    visit("runDir", layer.runDir);
+    visit("before", layer.before);
+    visit("after", layer.after);
+    visit("publicIncludes", layer.publicIncludes);
+    visit("publicDefines", layer.publicDefines);
+}
 
 // ---------------------------------------------------------------------------
 // Reading
@@ -73,6 +109,10 @@ public:
         if (auto result = readFolder(m_project.getRoot(), {}); !result) {
             return result;
         }
+        readBuildSettings();
+        if (auto result = readDependencies(); !result) {
+            return result;
+        }
         return checkAllSectionsUsed();
     }
 
@@ -96,6 +136,7 @@ private:
             m_cfg.SetPath(kOptions + ("/" + entry->key));
             node->document()->loadSessionAttributes(m_cfg, SessionScope::Project);
             m_cfg.SetPath("/");
+            node->excluded = isExcluded(*entry);
         }
 
         for (const auto& name : entryNames(m_cfg, kFolders + key)) {
@@ -109,6 +150,7 @@ private:
             auto* node = m_project.findByPath(path);
             if (node == nullptr) {
                 node = m_project.attachNode(folder, entry->id, path, Node::Folder {});
+                node->excluded = isExcluded(*entry);
             } else if (!node->isFolder()) {
                 return std::unexpected(invalidEntry(kFolders + key, name));
             }
@@ -127,6 +169,72 @@ private:
             return std::unexpected(invalidEntry(section, key));
         }
         return Entry { .key = key, .id = *id, .name = toFsPath(name) };
+    }
+
+    auto isExcluded(const Entry& entry) const -> bool {
+        return m_cfg.Read(kOptions + ("/" + entry.key) + "/build", wxEmptyString) == "no";
+    }
+
+    /// Values that are not valid are left at their default, like the options of a
+    /// file.
+    void readBuildSettings() {
+        auto& settings = m_project.m_buildSettings;
+        if (const auto id = Node::Id::parse(m_cfg.Read(kBuild + wxString("main"), wxEmptyString))) {
+            if (const auto* file = m_project.findNode(*id); file != nullptr && file->isFile()) {
+                m_project.m_mainFile = file;
+            }
+        }
+        const auto type = m_cfg.Read(kBuild + wxString("type"), wxEmptyString);
+        settings.type = parseName<BuildSettings::OutputType>(kOutputTypes, type).value_or(settings.type);
+        settings.oneCall = m_cfg.Read(kBuild + wxString("oneCall"), wxEmptyString) == "yes";
+
+        readLayer(kBuild, settings.all);
+        for (std::size_t i = 0; i < settings.profiles.size(); i++) {
+            readLayer(kBuild + wxString(kBuildProfileNames[i]) + "/", settings.profiles[i]);
+        }
+        for (std::size_t i = 0; i < settings.platforms.size(); i++) {
+            readLayer(kBuild + wxString(kBuildPlatformNames[i]) + "/", settings.platforms[i]);
+        }
+    }
+
+    void readLayer(const wxString& section, BuildLayer& layer) const {
+        const auto read = [&](const char* key, auto parse) {
+            // An empty value counts, as it may replace a default.
+            if (wxString text; m_cfg.Read(section + key, &text)) {
+                parse(text);
+            }
+        };
+        const auto visitor = Visitor {
+            [&](const char* key, wxString& value) {
+                read(key, [&](const wxString& text) { value = text; });
+            },
+            [&](const char* key, std::vector<wxString>& value) {
+                read(key, [&](const wxString& text) { value = CompileCommand::tokenizeTemplate(text); });
+            },
+            [&](const char* key, std::optional<BuildLayer::Subsystem>& value) {
+                read(key, [&](const wxString& text) { value = parseName<BuildLayer::Subsystem>(kSubsystems, text); });
+            },
+        };
+        visitSettings(layer, visitor);
+    }
+
+    /// Unlike a setting, a dependency that can't be read has no default. Dropping
+    /// it would remove it from the file on the next save.
+    auto readDependencies() -> std::expected<void, Error> {
+        auto& dependencies = m_project.m_buildSettings.dependencies;
+        std::unordered_set<wxString> paths;
+        for (const auto& key : entryNames(m_cfg, kDependencies)) {
+            const auto id = BuildDependency::Id::parse(key);
+            const auto path = m_cfg.Read(kDependencies + ("/" + key), wxEmptyString);
+            if (!id || path.empty()) {
+                return std::unexpected(invalidEntry(kDependencies, key));
+            }
+            // The same project may have been added on two merged branches.
+            if (paths.insert(spellingKey((m_project.getRoot()->path / toFsPath(path)).lexically_normal())).second) {
+                dependencies.push_back({ .id = *id, .path = path });
+            }
+        }
+        return {};
     }
 
     /// A section nothing refers to means its folder's own line is gone, as
@@ -257,10 +365,61 @@ void writeEntries(wxFileConfig& cfg, const Node& folder, const bool folders) {
     }
 }
 
-/// Write the options of every file below `node`; only what differs from the
-/// defaults is stored. Folders have none yet: their one option, the sort order,
-/// has a single value.
+/// Write the settings in `layer` that differ from `defaults` to `section`.
+void writeLayer(wxFileConfig& cfg, const wxString& section, const BuildLayer& layer, const BuildLayer& defaults) {
+    std::map<wxString, wxString> defaultTexts;
+    const auto visitTexts = [](const BuildLayer& from, auto visit) {
+        const auto visitor = Visitor {
+            [&](const char* key, const wxString& value) { visit(key, value); },
+            [&](const char* key, const std::vector<wxString>& value) { visit(key, CompileCommand::joinTokens(value)); },
+            [&](const char* key, const std::optional<BuildLayer::Subsystem>& value) {
+                visit(key, value ? wxString(kSubsystems[std::to_underlying(*value)]) : wxString {});
+            },
+        };
+        visitSettings(from, visitor);
+    };
+    visitTexts(defaults, [&](const char* key, const wxString& text) { defaultTexts[key] = text; });
+    visitTexts(layer, [&](const char* key, const wxString& text) {
+        if (text != defaultTexts[key]) {
+            cfg.Write(section + key, text);
+        }
+    });
+}
+
+void writeBuildSettings(wxFileConfig& cfg, const Project& project) {
+    const auto& settings = project.getBuildSettings();
+    const BuildSettings defaults;
+    if (const auto* main = project.getChosenMainFile()) {
+        cfg.Write(kBuild + wxString("main"), main->id.string());
+    }
+    if (settings.type != defaults.type) {
+        cfg.Write(kBuild + wxString("type"), wxString(kOutputTypes[std::to_underlying(settings.type)]));
+    }
+    if (settings.oneCall) {
+        cfg.Write(kBuild + wxString("oneCall"), wxString("yes"));
+    }
+    writeLayer(cfg, kBuild, settings.all, defaults.all);
+    for (std::size_t i = 0; i < settings.profiles.size(); i++) {
+        writeLayer(cfg, kBuild + wxString(kBuildProfileNames[i]) + "/", settings.profiles[i], defaults.profiles[i]);
+    }
+    for (std::size_t i = 0; i < settings.platforms.size(); i++) {
+        writeLayer(cfg, kBuild + wxString(kBuildPlatformNames[i]) + "/", settings.platforms[i], defaults.platforms[i]);
+    }
+
+    // By path, as wxFileConfig returns them in the order of their ids.
+    auto dependencies = settings.dependencies;
+    std::ranges::sort(dependencies, {}, &BuildDependency::path);
+    for (const auto& [id, path] : dependencies) {
+        cfg.Write(kDependencies + ("/" + id.string()), path);
+    }
+}
+
+/// Write the options of everything below `node`; only what differs from the
+/// defaults is stored. The order of a folder is not, as there is only one.
 void writeOptions(wxFileConfig& cfg, const Node& node) {
+    if (node.excluded) {
+        cfg.Write(kOptions + sectionKey(node) + "/build", wxString("no"));
+    }
     if (const auto* folder = node.getFolder()) {
         for (const auto* child : folder->children) {
             writeOptions(cfg, *child);
@@ -285,6 +444,7 @@ auto ProjectFile::format(const Project& project) -> wxString {
     const auto& root = *project.getRoot();
     writeEntries(cfg, root, true);
     writeEntries(cfg, root, false);
+    writeBuildSettings(cfg, project);
     writeOptions(cfg, root);
 
     wxString text;

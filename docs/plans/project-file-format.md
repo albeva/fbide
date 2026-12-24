@@ -2,17 +2,20 @@
 
 ## Goal
 
-Persist a Persistent project's tree to disk so it survives a restart and
-travels between machines via `git clone`. Two sibling files at the project
-root: one **committed** (`.fbp`) and one **per-user** (the session file).
+Persist a project's tree and build settings to disk so they survive a restart and
+travel between machines via `git clone`. One file is **committed** (`.fbp`). What
+belongs to the user is in the **state folder**: `session.ini` and `options.ini`.
 
 ## File layout
 
 ```
 project-root/
 ├── snake.fbp                  # committed: project structure
-├── .fbide/                    # IDE-state directory (users own their .gitignore)
-│   └── snake.session.ini      # auto: per-user UI state
+├── .fbide/                    # per-user state of all projects in this folder
+│   ├── .gitignore             # contains "*"
+│   └── snake/                 # state folder of snake.fbp
+│       ├── session.ini        # auto: per-user UI state
+│       └── options.ini        # choices of the user for this computer
 ├── src/
 ├── docs/
 └── inc/
@@ -35,7 +38,7 @@ Read and written by `ProjectFile`
 format=1
 version=0.6.0
 name=snake game
-session=.fbide/snake.session.ini
+session=.fbide/snake/session.ini
 [folders]
 aZ3kP9q=src
 b7Kt2mX=docs
@@ -48,6 +51,14 @@ d4Rb9nW=main.bas
 e8Tz3kP=util.bi
 [files/c1Qf8Lp]
 f2Yh7Qm=socket.bas
+[build]
+main=d4Rb9nW
+output=bin/<$profile>
+includes=inc "third party/inc"
+[build/windows]
+subsystem=gui
+[dependencies]
+h3Vn5Qs=../engine/engine.fbp
 [options]
 [options/f2Yh7Qm]
 encoding=UTF-16-LE
@@ -64,9 +75,11 @@ empty `docs` folder.
 - `name` — project's display name. Distinct from the root folder's
   display name (which mirrors the on-disk dir basename).
 - `session` — file with the per-user state, relative to the project root and
-  inside it, with `/` as separator. New projects use
-  `.fbide/<name of the .fbp>.session.ini`, so projects in one folder don't share a
-  session. `.fbide/session.ini` when missing or empty.
+  inside it, with `/` as separator. The folder it is in is the project's *state
+  folder*, which also has `options.ini`. New projects use
+  `.fbide/<name of the .fbp>/session.ini`, so projects in one folder don't share
+  their state. `.fbide/session.ini` when missing or empty. It can't be called
+  `options.ini`.
 
 ### Ids
 
@@ -99,6 +112,48 @@ as on Windows, items whose names differ in case only are read as one item.
 | Move a file | its line moves to another section |
 | Move a folder | its line moves; its contents stay as they are |
 
+### `[build]` and `[build/<layer>]`
+
+How to build the project. What the settings mean is described in
+[project-build.md](./project-build.md#build-settings). Only values that differ from
+the default are written, in the order of this table. A project with default settings
+has no `[build]`.
+
+| Key | Value | Default |
+|---|---|---|
+| `main` | id of the main file | none |
+| `type` | `executable`, `staticLibrary`, `dynamicLibrary` | `executable` |
+| `oneCall` | `yes` | no |
+| `name`, `output` | text | empty |
+| `subsystem` | `console`, `gui` | not set |
+| `includes`, `defines` | list | empty |
+| `flags` | text | empty; `-g -exx` in `debug`, `-O 2` in `release` |
+| `libraries`, `libraryPaths` | list | empty |
+| `linkerFlags`, `assemblerFlags`, `cFlags`, `runDir`, `before`, `after` | text | empty |
+| `publicIncludes`, `publicDefines` | list | empty |
+
+- `main`, `type` and `oneCall` are only in `[build]`. The others can also be in a layer:
+  `[build/debug]`, `[build/release]`, `[build/windows]`, `[build/linux]`,
+  `[build/macos]`, `[build/dos]`, `[build/freebsd]`, written in this order.
+- An empty text is the same as none, except that `flags=` in `debug` or `release`
+  replaces the default.
+- **Lists** are separated by spaces. An item with a space, a tab or a quote is in double
+  quotes, and a quote inside of these is doubled: `"TITLE=My app" "SAY=""hi"""`.
+- wxFileConfig writes a backslash as `\\`. A value that starts with a quote or a space is
+  put in quotes as a whole, with `\"` for those inside. This matters for editing the file
+  by hand: a single backslash is dropped, so use `/` in paths.
+- Unknown keys, layers and values are ignored and gone with the next save. So is `main`
+  when the id is not a file of the project.
+
+Read and written into `BuildSettings` (`src/lib/workspace/BuildSettings.hpp`).
+
+### `[dependencies]`
+
+`<id>=<path of a .fbp>`, one line per project that must be built first. The path is
+relative to the project root and may lead out of it, or it is absolute. The id is made
+like that of a file. Lines are ordered by path. The same path is listed once, and the
+first one read is kept.
+
 ### `[options/<id>]`
 
 Settings of one file or folder. Written only for values that differ from the
@@ -110,6 +165,7 @@ taken from the user's editor settings, so everyone reads and writes the same.
 | `encoding` | file | as in `TextEncoding`, e.g. `UTF-16-LE`; `UTF-8` when missing |
 | `eolMode` | file | as in `EolMode`, e.g. `CRLF`; `LF` when missing |
 | `type` | file | document type, when the user overrode the detected one |
+| `build` | file, folder | `no`: excluded from the build, with everything in it |
 | `sort` | folder | reserved: order of the folder's children |
 
 `sort` is not written or read yet, because sorting by name is the only order.
@@ -127,13 +183,13 @@ are loaded before the file is opened, because they decide how it is read:
 A file's **encoding**, **line endings**, and **type override** are stored
 here (not in the session) because they affect how the file builds and must
 be versioned with the project. Per-user runtime UI state — caret, scroll,
-and folds — lives in the session file instead. The compiler
-configuration selection is not persisted for project files.
+and folds — lives in the session file instead. The compiler configuration is in
+`options.ini`.
 
 ### Saving
 
-There is no command to save a project. Each change to its name or tree writes
-the file at once, and saving a member writes a changed option of it. The file is
+There is no command to save a project. Each change to its name, tree or build settings
+writes the file at once, and saving a member writes a changed option of it. The file is
 left alone when its text would stay the same, so opening a project never
 modifies it.
 
@@ -166,7 +222,7 @@ says what is wrong and names the line or section:
 | `NotAProject` | `format` is missing |
 | `NewerFormat` | `format` is higher than this FBIde knows |
 | `MergeConflict` | conflict markers are left in the file |
-| `InvalidEntry` | malformed id, id used twice, name that is not a single path component, file and folder with the same path, `session` that is outside the project or the `.fbp` itself |
+| `InvalidEntry` | malformed id, id used twice, name that is not a single path component, file and folder with the same path, dependency without a path, `session` that is outside the project or the `.fbp` itself |
 | `UnknownFolder` | entries under a folder id that is not in the project |
 
 Two branches may add the same folder or file, each with its own id. After a merge
@@ -174,18 +230,34 @@ the folders are joined into one and the file is listed once; the first id read i
 kept. An `[options/<id>]` section without its file is ignored and dropped on the
 next save.
 
-### Reserved (future) — `[build]` section
-
-Deferred for a separate design pass. Will cover: output kind
-(Executable / Library / StaticLib), build directory, artefact paths,
-executable to launch on Run, compile/run command overrides,
-pre/post hooks.
-
 ## Disk path composition
 
 An item's on-disk path is **derived**, not stored: the project root, then the
 names of its parent folders, then its own name. All folders are real folders on
 disk.
+
+## State folder
+
+Created with the first file written to it. If that creates `.fbide`, it gets a
+`.gitignore` with `*`. An existing `.fbide` is left as it is, and other folders never get
+one.
+
+### `options.ini` — choices of the user
+
+```ini
+configuration=cfg-2
+profile=release
+parameters=--level 3
+```
+
+- `configuration` — slug of the compiler configuration; empty for the active one.
+- `profile` — `debug` (default) or `release`.
+- `parameters` — command line parameters for the program.
+
+Written at once when a value changes, never otherwise. Read when the project is opened.
+Missing or invalid values have their default. The file is written as a whole, so the
+session file should be in a folder that FBIde has for itself. Read and written by
+`ProjectOptions` (`src/lib/workspace/ProjectOptions.cpp`).
 
 ## Session file — per-user runtime state
 
@@ -218,9 +290,9 @@ folds=12,34                ; collapsed lines, only when the fold margin is on
 
 Per-file content here is **only** per-user runtime UI state (scroll, caret,
 folds). Project-meaningful state — encoding, line endings, type override —
-lives in the `.fbp`, and the compiler configuration selection isn't
-persisted for project files. So deleting (or gitignoring) `.fbide/` loses
-only window/cursor positions; the project still builds correctly.
+lives in the `.fbp`. So deleting `session.ini` loses only tabs and cursor
+positions. Without `options.ini` the user has to choose the compiler configuration
+and profile again.
 
 - Keyed by `Project::Node::Id` (a short base-62 string). No paths; the
   project file is the source of truth for tree structure.
@@ -234,9 +306,3 @@ only window/cursor positions; the project still builds correctly.
 
 - With git's `core.autocrlf` the same file has `CRLF` on Windows and `LF` elsewhere,
   so `eolMode` changes with whoever saves the project.
-- `.fbide/` may host more than session state over time (build cache,
-  per-user notes, etc.). Convention is established now; specific
-  files come as needed.
-- `[build]` section needs its own design pass — at minimum:
-  output kind, build path, artefact path, executable path,
-  pre/post-build/run hooks, compile/run command overrides.

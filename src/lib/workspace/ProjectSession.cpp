@@ -7,6 +7,7 @@
 #include "ProjectSession.hpp"
 #include <wx/ffile.h>
 #include <wx/sstream.h>
+#include "ProjectOptions.hpp"
 #include "document/Document.hpp"
 #include "utils/PathConversions.hpp"
 
@@ -69,8 +70,7 @@ void ProjectSession::save() {
         return;
     }
 
-    std::error_code ec;
-    std::filesystem::create_directories(m_path.parent_path(), ec);
+    createStateFolder(m_path.parent_path());
     if (wxFFile out; !out.Open(toWxString(m_path), "wb") || !out.Write(text, wxConvUTF8) || !out.Close()) {
         wxLogError("Failed to write project session '%s'", toWxString(m_path));
         return;
